@@ -237,6 +237,12 @@ async function runAudit() {
   // ---------------------------------------------------------------------------
   console.log("[STAGE 4] Fallback Verification: Field Dead Zone & Edge Autonomy");
 
+  // Use the preserved demo fixture farm (6 pre-seeded zones) for this
+  // simulation - a real new farmer's own farm starts with zero zones until
+  // they add their own, so it can't be used to exercise a "6 zones" fallback.
+  mockFirestore.resetToDefault('farm-carlos-valley-1');
+  mockFirestore.currentFarmId = 'farm-carlos-valley-1';
+
   // Verify mockFirestore acts as autonomous zero-network store
   const offlinePlots = mockFirestore.getChannelSnapshot('plots');
   assert(offlinePlots.length === 6, "Edge store retrieves 6 zone plots with zero remote internet", `${offlinePlots.length} zones found`);
