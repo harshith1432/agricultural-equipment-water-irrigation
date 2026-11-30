@@ -24,6 +24,33 @@
  *   - CRC-16 Modbus checksum verification
  */
 
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+// Native Android USB-serial bridge (SoilUsbSerialPlugin.java) - Android WebView has
+// no WebUSB/WebSerial, so real hardware on-device goes through this instead.
+const SoilUsbSerial = registerPlugin('SoilUsbSerial');
+
+function isNativeAndroid() {
+  return typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform();
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function bytesToHex(bytes) {
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || '').replace(/\s+/g, '');
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < clean.length; i += 2) {
+    out[i / 2] = parseInt(clean.substring(i, i + 2), 16);
+  }
+  return out;
+}
+
 // Connection modes supported across field environments
 export const CONNECTION_MODES = {
   USB_TYPE_C: 'USB_TYPE_C',
@@ -456,6 +483,8 @@ export class LabartSoilSensorUSB {
     this.isConnected = false;
     this.isSimulated = false;
     this.device = null; // USBDevice, BluetoothDevice, or CloudPollingTimer
+    this.nativeUsbDeviceId = null; // Native Android SoilUsbSerial device handle
+    this.preferredBaud = null; // null = auto-probe 9600 then 4800; or a manual override
     this.interfaceNumber = 0;
     this.endpointIn = null;
     this.endpointOut = null;
@@ -506,6 +535,27 @@ export class LabartSoilSensorUSB {
         }
       });
     }
+
+    // Native Android hot-plug: plugging the probe in while the app is already
+    // open fires 'usbAttached' from SoilUsbSerialPlugin (via MainActivity.onNewIntent);
+    // unplugging fires 'usbDetached'. Neither requires an app restart to react.
+    if (isNativeAndroid()) {
+      SoilUsbSerial.addListener('usbAttached', async () => {
+        console.log('[LABART Native USB] Probe plugged in, auto-connecting...');
+        try {
+          await this.connect({ mode: CONNECTION_MODES.USB_TYPE_C, allowSimulationFallback: false });
+          this.emit('autoConnected', { mode: CONNECTION_MODES.USB_TYPE_C });
+        } catch (e) {
+          console.warn('[LABART Native USB] Auto-connect on plug-in notice:', e.message);
+        }
+      });
+
+      SoilUsbSerial.addListener('usbDetached', () => {
+        console.warn('[LABART Native USB] Probe physically disconnected.');
+        this.nativeUsbDeviceId = null;
+        this.handlePhysicalDisconnection('USB_DISCONNECT_EVENT');
+      });
+    }
   }
 
   on(event, callback) {
@@ -530,56 +580,17 @@ export class LabartSoilSensorUSB {
   }
 
   /**
-   * Auto-detect and connect to available physical interface (USB-C or Bluetooth BLE)
-   * If physical hardware is plugged in, it auto-detects and connects.
-   * If not physically attached, it seamlessly initializes the live continuous simulation
-   * so the farmer never sees a dead screen or has to manually switch options.
-   * @param {object} options
-   * @returns {Promise<object>}
-   */
-  async autoDetectAndConnect({ cropKey = 'DEFAULT' } = {}) {
-    // 1. Check if USB-C device is already paired / authorized
-    if (typeof navigator !== 'undefined' && navigator.usb && typeof navigator.usb.getDevices === 'function') {
-      try {
-        const devices = await navigator.usb.getDevices();
-        if (devices && devices.length > 0) {
-          console.log('[LABART Auto-Detect] Found authorized USB device:', devices[0]);
-          return await this.connect({ mode: CONNECTION_MODES.USB_TYPE_C, cropKey });
-        }
-      } catch (err) {
-        console.warn('[LABART Auto-Detect] USB device query warning:', err.message);
-      }
-    }
-
-    // 2. Check if Web Bluetooth device is already paired / authorized
-    if (typeof navigator !== 'undefined' && navigator.bluetooth && typeof navigator.bluetooth.getDevices === 'function') {
-      try {
-        const bleDevices = await navigator.bluetooth.getDevices();
-        if (bleDevices && bleDevices.length > 0) {
-          console.log('[LABART Auto-Detect] Found authorized BLE device:', bleDevices[0]);
-          return await this.connect({ mode: CONNECTION_MODES.BLUETOOTH_BLE, cropKey });
-        }
-      } catch (err) {
-        console.warn('[LABART Auto-Detect] BLE query warning:', err.message);
-      }
-    }
-
-    // 3. Fallback: Seamlessly connect using current mode with autoFallback so user gets live readings immediately
-    return await this.connect({
-      mode: this.connectionMode || CONNECTION_MODES.USB_TYPE_C,
-      cropKey
-    });
-  }
-
-  /**
    * Connect to the LABART 8-in-1 Hardware Sensor via the requested mode
    * @param {object} options
    * @param {'USB_TYPE_C'|'BLUETOOTH_BLE'|'WIFI_CLOUD'} options.mode - Connection interface mode
    * @param {boolean} options.forceSimulation - Force high-fidelity physics simulator
    * @param {string} options.cloudEndpoint - Custom REST/MQTT endpoint for WIFI_CLOUD mode
    * @param {string} options.cropKey - Crop type for interpretations
+   * @param {boolean} options.allowSimulationFallback - When false, a failed physical
+   *   connection throws instead of silently switching to simulated data. Defaults to
+   *   true to preserve existing zero-friction auto-detect behavior elsewhere in the app.
    */
-  async connect({ mode = CONNECTION_MODES.USB_TYPE_C, forceSimulation = false, cloudEndpoint = null, cropKey = 'DEFAULT' } = {}) {
+  async connect({ mode = CONNECTION_MODES.USB_TYPE_C, forceSimulation = false, cloudEndpoint = null, cropKey = 'DEFAULT', allowSimulationFallback = true } = {}) {
     this.connectionMode = mode;
 
     if (forceSimulation) {
@@ -588,7 +599,7 @@ export class LabartSoilSensorUSB {
 
     try {
       if (mode === CONNECTION_MODES.USB_TYPE_C) {
-        return await this._connectUSB();
+        return isNativeAndroid() ? await this._connectNativeUSB() : await this._connectUSB();
       } else if (mode === CONNECTION_MODES.BLUETOOTH_BLE) {
         return await this._connectBLE();
       } else if (mode === CONNECTION_MODES.WIFI_CLOUD) {
@@ -597,6 +608,10 @@ export class LabartSoilSensorUSB {
         throw new Error(`Unsupported connection mode: ${mode}`);
       }
     } catch (err) {
+      if (!allowSimulationFallback) {
+        this.emit('statusChange', { status: 'PROBE_NOT_CONNECTED', mode, error: err.message });
+        throw err;
+      }
       console.warn(`[LABART] Physical connection (${mode}) failed or unavailable: ${err.message}. Seamlessly falling back to simulation mode.`);
       return this._initializeSimulation(mode, err.message);
     }
@@ -664,6 +679,69 @@ export class LabartSoilSensorUSB {
   }
 
   /**
+   * Connect via the native Android USB-serial bridge (SoilUsbSerialPlugin.java).
+   * Android WebView has no WebUSB, so this is the only real-hardware path on-device.
+   * Auto-probes 9600 then 4800 bps since the probe's exact default can't be verified
+   * statically (see SOIL_USB_C_IMPLEMENTATION_GUIDE.pdf).
+   */
+  async _connectNativeUSB({ preferredBaud = null } = {}) {
+    this.emit('statusChange', { status: 'REQUESTING_USB_PERMISSION', mode: CONNECTION_MODES.USB_TYPE_C });
+
+    const { devices } = await SoilUsbSerial.listDevices();
+    if (!devices || devices.length === 0) {
+      throw new Error('NO_USB_SERIAL_DEVICE_ATTACHED');
+    }
+    const target = devices[0];
+
+    const effectivePreferredBaud = preferredBaud || this.preferredBaud;
+    const baudsToTry = effectivePreferredBaud ? [effectivePreferredBaud] : [9600, 4800];
+    const probeRequestHex = bytesToHex(buildModbusReadRequest(MODBUS_CONFIG.SLAVE_ADDRESS, MODBUS_CONFIG.START_REGISTER, MODBUS_CONFIG.REGISTER_COUNT));
+
+    for (const baudRate of baudsToTry) {
+      try {
+        await SoilUsbSerial.connect({ deviceId: target.deviceId, baudRate, dataBits: 8, stopBits: 1, parity: 0 });
+      } catch (connectErr) {
+        // Permission denied or device vanished - no point trying the other baud rate.
+        throw new Error(connectErr?.message || 'USB_PERMISSION_DENIED');
+      }
+
+      await sleep(220); // Let OTG 5V VBUS & the RS485 probe's microcontroller stabilize
+
+      try {
+        const rx = await SoilUsbSerial.transceive({ hex: probeRequestHex, timeoutMs: 850 });
+        if (rx && rx.hex) {
+          const parsed = parseModbusResponse(hexToBytes(rx.hex));
+          if (parsed.success) {
+            this.nativeUsbDeviceId = target.deviceId;
+            this.isConnected = true;
+            this.isSimulated = false;
+            this.connectionMode = CONNECTION_MODES.USB_TYPE_C;
+            this.deviceInfo.baudRate = baudRate;
+            this.deviceInfo.productName = target.productName || 'LABART 8-in-1 USB Probe';
+            this.deviceInfo.serialNumber = `LABART-USB-${(target.vendorId || 0).toString(16)}:${(target.productId || 0).toString(16)}`;
+
+            const statusPayload = {
+              status: 'CONNECTED',
+              mode: CONNECTION_MODES.USB_TYPE_C,
+              simulated: false,
+              baudRate,
+              device: this.deviceInfo
+            };
+            this.emit('statusChange', statusPayload);
+            return { success: true, ...statusPayload };
+          }
+        }
+      } catch (readErr) {
+        console.warn(`[LABART Native USB] Probe at ${baudRate}bps did not respond:`, readErr.message);
+      }
+
+      await SoilUsbSerial.disconnect().catch(() => {});
+    }
+
+    throw new Error('USB_DEVICE_FOUND_BUT_MODBUS_NO_RESPONSE');
+  }
+
+  /**
    * Connect via Web Bluetooth (BLE 5.0 GATT Profile)
    */
   async _connectBLE() {
@@ -708,7 +786,10 @@ export class LabartSoilSensorUSB {
    * Connect via Direct Cloud / Wi-Fi Gateway Ingestion
    */
   async _connectCloud(cloudEndpoint) {
-    const endpoint = cloudEndpoint || 'https://api.agrispectra.internal/v1/telemetry/labart-soil';
+    const endpoint = cloudEndpoint || this.cloudEndpoint;
+    if (!endpoint) {
+      throw new Error('NO_CLOUD_ENDPOINT_CONFIGURED');
+    }
     this.isConnected = true;
     this.isSimulated = false;
     this.cloudEndpoint = endpoint;
@@ -760,6 +841,11 @@ export class LabartSoilSensorUSB {
       this.pollingIntervalId = null;
     }
 
+    if (this.nativeUsbDeviceId !== undefined && this.nativeUsbDeviceId !== null) {
+      await SoilUsbSerial.disconnect().catch(() => {});
+      this.nativeUsbDeviceId = null;
+    }
+
     if (this.device) {
       try {
         if (this.connectionMode === CONNECTION_MODES.USB_TYPE_C && this.device.close) {
@@ -791,25 +877,38 @@ export class LabartSoilSensorUSB {
   /**
    * Seamless Auto-Detection:
    * Dynamically probes available hardware transports in order of priority:
-   * 1. USB-C OTG (WebUSB / Android USB Host)
-   * 2. Bluetooth Low Energy (BLE 5.0)
-   * 3. Wi-Fi Cloud Direct Telemetry Ingestion
-   * 4. Seamless Simulation Fallback with background plug-and-play listener
-   * 
-   * Requires ZERO manual toggling by the user.
+   * 1. Native Android USB Host (SoilUsbSerialPlugin - the only real-hardware path
+   *    inside the Capacitor app, since the WebView has no WebUSB)
+   * 2. WebUSB OTG (desktop browsers only)
+   * 3. Bluetooth Low Energy (BLE 5.0, desktop browsers only)
+   * 4. Wi-Fi Cloud Direct Telemetry Ingestion (only if an explicit, real endpoint was
+   *    configured - never just because the device happens to have internet access)
+   * 5. Simulation Fallback - only when allowSimulationFallback !== false
    */
-  async autoDetectAndConnect({ cropKey = 'DEFAULT', cloudEndpoint = null, forceMode = null } = {}) {
+  async autoDetectAndConnect({ cropKey = 'DEFAULT', cloudEndpoint = null, forceMode = null, allowSimulationFallback = true } = {}) {
     this.emit('autoDetectStart', { timestamp: new Date().toISOString() });
 
     if (forceMode) {
-      return await this.connect({ mode: forceMode, cropKey, cloudEndpoint });
+      return await this.connect({ mode: forceMode, cropKey, cloudEndpoint, allowSimulationFallback });
     }
 
-    // 1. Probe USB-C OTG (Physical connection priority)
-    if (typeof navigator !== 'undefined' && navigator.usb) {
+    // 1. Native Android USB Host (real hardware on-device)
+    if (isNativeAndroid()) {
+      try {
+        const result = await this._connectNativeUSB();
+        result.autoDetected = true;
+        result.detectedTransport = 'USB_TYPE_C_OTG_NATIVE';
+        return result;
+      } catch (nativeUsbErr) {
+        console.info('[LABART AutoDetect] Native USB probe note:', nativeUsbErr.message);
+      }
+    }
+
+    // 2. Probe WebUSB OTG (desktop browsers only - Android WebView has no navigator.usb)
+    if (!isNativeAndroid() && typeof navigator !== 'undefined' && navigator.usb) {
       try {
         const pairedDevices = await navigator.usb.getDevices().catch(() => []);
-        const matchingDevice = pairedDevices.find(d => 
+        const matchingDevice = pairedDevices.find(d =>
           USB_FILTERS.some(f => f.vendorId === d.vendorId && (!f.productId || f.productId === d.productId))
         );
 
@@ -825,7 +924,7 @@ export class LabartSoilSensorUSB {
             status: 'CONNECTED',
             mode: CONNECTION_MODES.USB_TYPE_C,
             autoDetected: true,
-            detectedTransport: 'USB_TYPE_C_OTG',
+            detectedTransport: 'USB_TYPE_C_OTG_WEBUSB',
             simulated: false,
             device: this.deviceInfo
           };
@@ -833,11 +932,11 @@ export class LabartSoilSensorUSB {
           return { success: true, ...statusPayload };
         }
       } catch (usbErr) {
-        console.info('[LABART AutoDetect] USB probe note:', usbErr.message);
+        console.info('[LABART AutoDetect] WebUSB probe note:', usbErr.message);
       }
     }
 
-    // 2. Probe Bluetooth BLE
+    // 3. Probe Bluetooth BLE
     if (typeof navigator !== 'undefined' && navigator.bluetooth) {
       try {
         const isBleAvailable = navigator.bluetooth.getAvailability 
@@ -877,25 +976,26 @@ export class LabartSoilSensorUSB {
       }
     }
 
-    // 3. Probe Wi-Fi Cloud Direct Telemetry Ingestion
-    if (cloudEndpoint || (typeof navigator !== 'undefined' && navigator.onLine)) {
+    // 4. Explicit Wi-Fi Cloud endpoint only - never trigger just because the device
+    // happens to be online. A placeholder/unset endpoint must not be treated as real.
+    const configuredCloudEndpoint = cloudEndpoint || this.cloudEndpoint;
+    if (configuredCloudEndpoint) {
       try {
-        const endpoint = cloudEndpoint || this.cloudEndpoint || 'https://api.agrispectra.internal/v1/telemetry/labart-soil';
         this.connectionMode = CONNECTION_MODES.WIFI_CLOUD;
         this.isConnected = true;
         this.isSimulated = false;
-        this.cloudEndpoint = endpoint;
+        this.cloudEndpoint = configuredCloudEndpoint;
         const statusPayload = {
           status: 'CONNECTED',
           mode: CONNECTION_MODES.WIFI_CLOUD,
           autoDetected: true,
           detectedTransport: 'WIFI_CLOUD',
           simulated: false,
-          endpoint,
+          endpoint: configuredCloudEndpoint,
           device: {
             ...this.deviceInfo,
             model: 'LABART Wi-Fi Direct Ingestion Gateway',
-            endpoint
+            endpoint: configuredCloudEndpoint
           }
         };
         this.emit('statusChange', statusPayload);
@@ -905,8 +1005,15 @@ export class LabartSoilSensorUSB {
       }
     }
 
-    // 4. Autonomous Simulation Fallback
-    // Enables zero-friction offline execution in headless, test, or disconnected mobile environments
+    // 5. Simulation Fallback - only when explicitly allowed. The Settings "Connect
+    // USB-C" button passes allowSimulationFallback: false so a failed physical
+    // connection surfaces a real error instead of quietly faking data.
+    if (!allowSimulationFallback) {
+      const err = new Error('NO_REAL_HARDWARE_DETECTED');
+      this.emit('statusChange', { status: 'PROBE_NOT_CONNECTED', error: err.message });
+      throw err;
+    }
+
     const fallbackResult = this._initializeSimulation(CONNECTION_MODES.USB_TYPE_C, 'AUTO_DETECTED_SIMULATION');
     fallbackResult.autoDetected = true;
     fallbackResult.detectedTransport = 'SIMULATED_AUTODETECT';
@@ -994,11 +1101,16 @@ export class LabartSoilSensorUSB {
   }
 
   /**
-   * Internal WebUSB Modbus Transfer
+   * Internal USB Modbus Transfer - routes to the native Android bridge (which
+   * owns the actual open port) or WebUSB on desktop browsers.
    */
   async _readUSBModbus() {
+    if (isNativeAndroid()) {
+      return await this._readNativeUSBModbus();
+    }
+
     const requestFrame = buildModbusReadRequest(MODBUS_CONFIG.SLAVE_ADDRESS, MODBUS_CONFIG.START_REGISTER, MODBUS_CONFIG.REGISTER_COUNT);
-    
+
     // Transfer request frame out
     await this.device.transferOut(this.endpointOut, requestFrame);
 
@@ -1012,6 +1124,20 @@ export class LabartSoilSensorUSB {
     const frameHex = Array.from(buffer).map(b => b.toString(16).padStart(2, '0')).join('');
     const parsed = parseModbusResponse(buffer);
     return { parsed, frameHex };
+  }
+
+  /**
+   * Internal Native Android USB-Serial Modbus Transfer (SoilUsbSerialPlugin).
+   */
+  async _readNativeUSBModbus() {
+    const requestHex = bytesToHex(buildModbusReadRequest(MODBUS_CONFIG.SLAVE_ADDRESS, MODBUS_CONFIG.START_REGISTER, MODBUS_CONFIG.REGISTER_COUNT));
+    const rx = await SoilUsbSerial.transceive({ hex: requestHex, timeoutMs: 900 });
+    if (!rx || !rx.hex) {
+      return { parsed: { success: false, error: 'PROBE_NO_RESPONSE' }, frameHex: '' };
+    }
+    const buffer = hexToBytes(rx.hex);
+    const parsed = parseModbusResponse(buffer);
+    return { parsed, frameHex: rx.hex };
   }
 
   /**
@@ -1056,6 +1182,9 @@ export class LabartSoilSensorUSB {
       };
     } catch (e) {
       console.warn('[LABART Cloud] Direct cloud fetch failed, falling back to simulated drift:', e.message);
+      // Honesty fix: the badge/history must reflect that this reading is simulated,
+      // not silently keep claiming WIFI_CLOUD with isSimulated still false.
+      this.isSimulated = true;
       const simulated = this._readSimulatedData();
       return { parsed: simulated, frameHex: this._encodeSimulatedModbusFrame(simulated.data) };
     }

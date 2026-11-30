@@ -13,11 +13,94 @@
 
 import { icon } from '../../utils/icons.js';
 import { t, onLocaleChange, getCropName } from '../../utils/i18n.js';
-import { 
-  labartSoilSensorUSB, 
-  CONNECTION_MODES, 
-  CROP_THRESHOLDS 
+import {
+  labartSoilSensorUSB,
+  CONNECTION_MODES,
+  CROP_THRESHOLDS
 } from '../../hardware/labartSoilSensorUSB.js';
+import { createSoilTestSessionModal, createSoilTestReportsModal } from '../SoilTestSessionModal.js';
+
+const SOIL_HISTORY_STORAGE_KEY = 'agrispectra_soil_history';
+const SOIL_HISTORY_MAX_ENTRIES = 50;
+
+function loadSoilHistory() {
+  try {
+    const raw = localStorage.getItem(SOIL_HISTORY_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function appendSoilHistory(reading) {
+  try {
+    const log = loadSoilHistory();
+    log.unshift({
+      time: new Date(reading.timestamp).toLocaleString(),
+      source: reading.source,
+      isSimulated: reading.isSimulated,
+      temp: reading.raw.temperature_c,
+      moisture: reading.raw.moisture_vwc,
+      ec: reading.raw.ec_us_cm,
+      ph: reading.raw.ph,
+      n: reading.raw.nitrogen_mg_kg,
+      p: reading.raw.phosphorus_mg_kg,
+      k: reading.raw.potassium_mg_kg,
+      fert: reading.raw.fertility_mg_kg
+    });
+    localStorage.setItem(SOIL_HISTORY_STORAGE_KEY, JSON.stringify(log.slice(0, SOIL_HISTORY_MAX_ENTRIES)));
+  } catch (e) {
+    console.warn('[SoilAnalysisView] Could not persist reading to history:', e.message);
+  }
+}
+
+/**
+ * Writes a text file via native Filesystem+Share on Capacitor (a blob
+ * <a download> link silently does nothing inside the Android WebView),
+ * falling back to a browser download link on desktop.
+ */
+async function downloadTextFile(filename, text, mimeType = 'text/csv') {
+  const isNativePlatform = typeof window !== 'undefined' &&
+    (window.Capacitor?.isNativePlatform?.() || window.Capacitor?.getPlatform?.() === 'android');
+
+  if (isNativePlatform) {
+    try {
+      const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
+      const { Share } = await import('@capacitor/share');
+      const writeResult = await Filesystem.writeFile({
+        path: filename,
+        data: text,
+        directory: Directory.Documents,
+        encoding: Encoding.UTF8
+      });
+      await Share.share({
+        title: filename,
+        text: `AgriSpectra export: ${filename}`,
+        url: writeResult.uri
+      });
+      return true;
+    } catch (e) {
+      console.warn('[SoilAnalysisView] Native Filesystem/Share export failed, falling back to blob link:', e);
+    }
+  }
+
+  if (typeof document === 'undefined') return false;
+  try {
+    const blob = new Blob([text], { type: mimeType });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.setAttribute('download', filename);
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+    return true;
+  } catch (e) {
+    console.warn('[SoilAnalysisView] File download failed:', e);
+    return false;
+  }
+}
 
 export function createSoilAnalysisView({
   plot = null
@@ -30,13 +113,10 @@ export function createSoilAnalysisView({
   let currentReading = null;
   let pollingIntervalId = null;
   let isSettingsOpen = false;
+  let connectError = null;
 
-  // History buffer for 'Data History' modal
-  const historyLog = [
-    { time: '10:45 AM', temp: 12.5, moisture: 42.2, ec: 1378, ph: 7.9, n: 68, p: 96, k: 220, fert: 757 },
-    { time: '08:30 AM', temp: 11.8, moisture: 41.5, ec: 1350, ph: 7.8, n: 65, p: 94, k: 215, fert: 742 },
-    { time: 'Yesterday', temp: 13.2, moisture: 38.4, ec: 1310, ph: 7.8, n: 70, p: 95, k: 210, fert: 735 }
-  ];
+  // History buffer for 'Data History' modal - real past readings, persisted locally.
+  let historyLog = loadSoilHistory();
 
   async function loadReading() {
     try {
@@ -49,9 +129,29 @@ export function createSoilAnalysisView({
       }
       currentReading = await labartSoilSensorUSB.readData({ cropKey: selectedCropKey });
       connectionMode = labartSoilSensorUSB.connectionMode || connectionMode;
+      appendSoilHistory(currentReading);
+      historyLog = loadSoilHistory();
     } catch (e) {
       console.warn("Soil read error:", e);
     } finally {
+      render();
+    }
+  }
+
+  /**
+   * Explicit "Connect USB-C" action (as opposed to the always-succeeds
+   * loadReading() auto-detect path) - a real failed connection surfaces a
+   * real error here instead of quietly handing back simulated data.
+   */
+  async function connectRealHardware() {
+    connectError = null;
+    render();
+    try {
+      await labartSoilSensorUSB.autoDetectAndConnect({ cropKey: selectedCropKey, allowSimulationFallback: false });
+      connectionMode = labartSoilSensorUSB.connectionMode || connectionMode;
+      await loadReading();
+    } catch (e) {
+      connectError = e.message || 'PROBE_NOT_FOUND';
       render();
     }
   }
@@ -97,6 +197,24 @@ export function createSoilAnalysisView({
     }
   }
 
+  /**
+   * Honest status pill: never claims a live hardware source while actually
+   * serving simulated data (the bug the physical probe audit flagged).
+   */
+  function getConnectionStatus() {
+    if (!labartSoilSensorUSB.isConnected) {
+      return { label: t('probe_not_connected', 'PROBE NOT CONNECTED'), color: 'amber', dot: 'bg-amber-400' };
+    }
+    if (labartSoilSensorUSB.isSimulated) {
+      return { label: t('demo_simulated', 'DEMO SIMULATED'), color: 'amber', dot: 'bg-amber-400' };
+    }
+    if (connectionMode === CONNECTION_MODES.USB_TYPE_C) {
+      const baud = labartSoilSensorUSB.deviceInfo?.baudRate;
+      return { label: baud ? `${t('mode_usb')} LIVE (${baud})` : `${t('mode_usb')} LIVE`, color: 'emerald', dot: 'bg-emerald-400 animate-pulse' };
+    }
+    return { label: `${getReadableModeLabel(connectionMode)} LIVE`, color: 'emerald', dot: 'bg-emerald-400 animate-pulse' };
+  }
+
   function render() {
     try {
       const scrollParent = container.closest('main') || container.parentElement;
@@ -140,7 +258,7 @@ export function createSoilAnalysisView({
 
       const activeCrop = CROP_THRESHOLDS[selectedCropKey] || CROP_THRESHOLDS.POTATO;
       const isConnected = labartSoilSensorUSB.isConnected;
-      const modeLabel = getReadableModeLabel(connectionMode);
+      const status = getConnectionStatus();
 
       container.innerHTML = `
         <!-- 1. Sleek Forest Green Header Card (NO huge 3-button switcher, compact 3-dots button) -->
@@ -151,17 +269,18 @@ export function createSoilAnalysisView({
               <p class="text-[10px] text-emerald-200/80 leading-normal break-words mt-0.5">${t('soil_subtitle')}</p>
             </div>
 
-            <!-- Header Controls: Compact Auto-Detected Status Badge & 3-Dots Settings Button -->
+            <!-- Header Controls: Honest Status Badge & 3-Dots Settings Button -->
             <div class="flex items-center gap-2 flex-shrink-0">
-              <!-- Auto-Detected Hardware Pill -->
-              <div 
+              <!-- Connection Status Pill - never claims live hardware while serving simulated data -->
+              <button
+                type="button"
                 id="soil-connection-pill"
-                class="px-2.5 py-1 rounded-full text-xs font-semibold bg-white/15 border border-white/20 text-emerald-100 flex items-center gap-1.5 shadow-sm"
-                title="Hardware Auto-Detected Interface"
+                class="px-2.5 py-1 rounded-full text-xs font-semibold bg-white/15 border border-white/20 text-emerald-100 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                title="${isConnected ? 'Tap for connection details' : 'Tap to connect USB-C hardware'}"
               >
-                <span class="w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></span>
-                <span class="font-mono text-[11px]">${modeLabel}</span>
-              </div>
+                <span class="w-2 h-2 rounded-full ${status.dot}"></span>
+                <span class="font-mono text-[11px]">${status.label}</span>
+              </button>
 
               <!-- 3-Dots Settings Overflow Button -->
               <button 
@@ -340,24 +459,43 @@ export function createSoilAnalysisView({
           </div>
         </div>
 
-        <!-- 4. Action Buttons: 'Save to file' & 'Data History' -->
-        <div class="grid grid-cols-2 gap-3">
-          <button 
-            type="button" 
+        <!-- 4. Guided Soil Test Session: multi-spot survey -> one named Excel/CSV report -->
+        <button
+          type="button"
+          id="btn-new-soil-test"
+          class="w-full py-3.5 px-4 rounded-full bg-gradient-to-r from-[#0E5431] to-[#083820] hover:brightness-110 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md transition active:scale-95"
+        >
+          ${icon('sprout', 'w-4 h-4')}
+          <span>${t('new_soil_test_btn', 'New Soil Test (Multi-Spot Survey)')}</span>
+        </button>
+
+        <!-- 5. Action Buttons: 'Save to file', 'Data History' & 'Soil Test Reports' -->
+        <div class="grid grid-cols-3 gap-2">
+          <button
+            type="button"
             id="btn-save-to-file"
-            class="py-3 px-4 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition transform active:scale-95"
+            class="py-3 px-2 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-sm transition transform active:scale-95"
           >
-            ${icon('download', 'w-4 h-4')}
+            ${icon('download', 'w-3.5 h-3.5')}
             <span>${t('save_to_file')}</span>
           </button>
 
-          <button 
-            type="button" 
+          <button
+            type="button"
             id="btn-data-history"
-            class="py-3 px-4 rounded-full bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition border border-slate-200 dark:border-slate-700 hover:bg-slate-50 active:scale-95"
+            class="py-3 px-2 rounded-full bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-sm transition border border-slate-200 dark:border-slate-700 hover:bg-slate-50 active:scale-95"
           >
-            ${icon('history', 'w-4 h-4')}
+            ${icon('history', 'w-3.5 h-3.5')}
             <span>${t('data_history')}</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-soil-test-reports"
+            class="py-3 px-2 rounded-full bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-sm transition border border-slate-200 dark:border-slate-700 hover:bg-slate-50 active:scale-95"
+          >
+            ${icon('fileText', 'w-3.5 h-3.5')}
+            <span>${t('soil_test_reports_btn', 'Reports')}</span>
           </button>
         </div>
 
@@ -384,6 +522,22 @@ export function createSoilAnalysisView({
                 ${t('soil_auto_detect_desc', 'Connect your USB-C probe or turn on Bluetooth; the app automatically detects the hardware and streams telemetry with zero configuration needed.')}
               </p>
             </div>
+
+            ${connectError ? `
+              <div class="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-700/50 text-xs space-y-1">
+                <span class="font-bold text-rose-700 dark:text-rose-300">${t('soil_connect_failed', 'Connection failed')}</span>
+                <p class="font-mono text-[11px] text-rose-600 dark:text-rose-300/90 break-words">${connectError}</p>
+              </div>
+            ` : ''}
+
+            <button
+              type="button"
+              id="btn-connect-usb-real"
+              class="w-full py-2.5 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95"
+            >
+              ${icon('usb', 'w-3.5 h-3.5')}
+              <span>${t('connect_usb_c_btn', 'Connect USB-C')}</span>
+            </button>
 
             <!-- Manual Override Interface (Compact options if needed) -->
             <div class="space-y-1.5">
@@ -436,13 +590,25 @@ export function createSoilAnalysisView({
                 <span>${t('protocol_label', 'Protocol:')}</span>
                 <span class="font-bold text-slate-800 dark:text-white">Modbus RTU RS485</span>
               </div>
-              <div class="flex justify-between">
+              <div class="flex justify-between items-center">
                 <span>${t('baud_rate_label', 'Baud Rate:')}</span>
-                <span class="font-bold text-slate-800 dark:text-white">9600 bps (8-N-1)</span>
+                <select id="soil-baud-select" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-[11px] font-bold text-slate-800 dark:text-white px-1.5 py-0.5">
+                  <option value="auto" ${!labartSoilSensorUSB.preferredBaud ? 'selected' : ''}>${t('baud_auto', 'Auto (9600/4800)')}</option>
+                  <option value="9600" ${labartSoilSensorUSB.preferredBaud === 9600 ? 'selected' : ''}>9600 bps</option>
+                  <option value="4800" ${labartSoilSensorUSB.preferredBaud === 4800 ? 'selected' : ''}>4800 bps</option>
+                </select>
               </div>
               <div class="flex justify-between">
                 <span>${t('probe_label', 'Probe:')}</span>
                 <span class="font-bold text-slate-800 dark:text-white">${t('probe_material', '5-Prong 316L Steel')}</span>
+              </div>
+            </div>
+
+            <!-- Raw Modbus Frame Diagnostic -->
+            <div class="space-y-1">
+              <span class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('raw_modbus_frame_label', 'Raw Modbus Frame (RX Hex):')}</span>
+              <div class="p-2.5 rounded-xl bg-slate-900 text-emerald-300 font-mono text-[10px] break-all min-h-[2.5rem]">
+                ${currentReading?.modbusFrameHex ? currentReading.modbusFrameHex : t('no_frame_yet', 'No frame captured yet - take a reading first.')}
               </div>
             </div>
 
@@ -515,6 +681,27 @@ export function createSoilAnalysisView({
       });
     });
 
+    // Baud Rate Override (auto-probe vs manual 9600/4800)
+    container.querySelector('#soil-baud-select')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      labartSoilSensorUSB.preferredBaud = val === 'auto' ? null : Number(val);
+    });
+
+    // Explicit "Connect USB-C" - fails honestly instead of silently simulating
+    container.querySelector('#btn-connect-usb-real')?.addEventListener('click', () => {
+      connectRealHardware();
+    });
+
+    // Connection pill: tap to connect when not connected, open settings otherwise
+    container.querySelector('#soil-connection-pill')?.addEventListener('click', () => {
+      if (!labartSoilSensorUSB.isConnected) {
+        connectRealHardware();
+      } else {
+        isSettingsOpen = true;
+        render();
+      }
+    });
+
     // Crop Selector Dropdown
     container.querySelector('#soil-crop-select')?.addEventListener('change', (e) => {
       selectedCropKey = e.target.value;
@@ -524,6 +711,22 @@ export function createSoilAnalysisView({
     // Read Sensor Button
     container.querySelector('#btn-take-soil-reading')?.addEventListener('click', () => {
       loadReading();
+    });
+
+    // New Guided Soil Test (multi-spot survey)
+    container.querySelector('#btn-new-soil-test')?.addEventListener('click', () => {
+      const modal = createSoilTestSessionModal({
+        cropKey: selectedCropKey,
+        onClose: () => {},
+        onSessionSaved: () => render()
+      });
+      document.body.appendChild(modal);
+    });
+
+    // Saved Soil Test Reports (view / re-export)
+    container.querySelector('#btn-soil-test-reports')?.addEventListener('click', () => {
+      const modal = createSoilTestReportsModal({ onClose: () => {} });
+      document.body.appendChild(modal);
     });
 
     // Save to File (CSV Download)
@@ -537,29 +740,18 @@ export function createSoilAnalysisView({
     });
   }
 
-  function exportSoilReadingCSV() {
-    const p = currentReading?.parameters || {
-      temperatureC: 12.5,
-      moistureVwc: 42.2,
-      ecUsCm: 1378,
-      ph: 7.9,
-      nitrogenMgKg: 68,
-      phosphorusMgKg: 96,
-      potassiumMgKg: 220,
-      fertilityMgKg: 757
-    };
+  async function exportSoilReadingCSV() {
+    const r = currentReading?.raw;
+    if (!r) {
+      console.warn('[SoilAnalysisView] No reading to export yet.');
+      return;
+    }
 
-    const csvContent = "data:text/csv;charset=utf-8," +
-      "Timestamp,Crop,Temperature_C,Moisture_VWC_Percent,EC_uS_cm,pH,Nitrogen_mg_kg,Phosphorus_mg_kg,Potassium_mg_kg,Fertility_mg_kg\n" +
-      `${new Date().toISOString()},${selectedCropKey},${p.temperatureC},${p.moistureVwc},${p.ecUsCm},${p.ph},${p.nitrogenMgKg},${p.phosphorusMgKg},${p.potassiumMgKg},${p.fertilityMgKg}\n`;
+    const csvContent =
+      "Timestamp,Crop,Source,Simulated,Temperature_C,Moisture_VWC_Percent,EC_uS_cm,pH,Nitrogen_mg_kg,Phosphorus_mg_kg,Potassium_mg_kg,Fertility_mg_kg\n" +
+      `${currentReading.timestamp},${selectedCropKey},${currentReading.source},${currentReading.isSimulated ? 'YES' : 'NO'},${r.temperature_c},${r.moisture_vwc},${r.ec_us_cm},${r.ph},${r.nitrogen_mg_kg},${r.phosphorus_mg_kg},${r.potassium_mg_kg},${r.fertility_mg_kg}\n`;
 
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `LABART_Soil_Reading_${selectedCropKey}_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    await downloadTextFile(`LABART_Soil_Reading_${selectedCropKey}_${Date.now()}.csv`, csvContent);
   }
 
   function openHistoryModal() {
