@@ -7,6 +7,7 @@ import { enterpriseStore, VALID_ROLES } from '../services/enterpriseStore.js';
 import { authenticate, requireAdmin, requireRole, sanitizeUserInput } from '../middleware/authMiddleware.js';
 import { adminLimiter, standardApiLimiter, loginLimiter } from '../middleware/rateLimiter.js';
 import { adminCredentials } from '../services/adminCredentials.js';
+import { firestoreClient } from '../services/firestoreClient.js';
 
 const router = Router();
 
@@ -224,6 +225,130 @@ router.get('/admin/audit-logs', requireAdmin, async (req, res) => {
       count: logs.length,
       data: logs
     });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * GET /api/admin/devices
+ * Lists every ESP32 valve controller that has self-registered via
+ * functions/valveDeviceBridge.js (registerDevice). Never exposes authToken.
+ * Requires: Admin or Superadmin
+ */
+router.get('/admin/devices', requireAdmin, async (req, res) => {
+  try {
+    const devices = await firestoreClient.getCollection('devices');
+    const list = (devices || [])
+      .map(d => ({
+        deviceId: d.id,
+        status: d.status || 'UNASSIGNED',
+        blocked: d.blocked === true,
+        farmId: d.farmId || null,
+        plotId: d.plotId || null,
+        firmwareVersion: d.firmwareVersion || null,
+        registeredAt: d.registeredAt || null,
+        assignedAt: d.assignedAt || null,
+        lastSeenAt: d.lastSeenAt || null
+      }))
+      .sort((a, b) => String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || '')));
+
+    res.status(200).json({ success: true, count: list.length, data: list });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/admin/devices/:deviceId/assign
+ * Body: { farmId, plotId }
+ * Claims a self-registered ESP32 onto a real farm/plot (or reassigns an
+ * already-claimed one) - no firmware reflash required either way.
+ * Requires: Superadmin
+ */
+router.post('/admin/devices/:deviceId/assign', requireAdmin, async (req, res) => {
+  try {
+    const { deviceId } = req.params;
+    const { farmId, plotId } = req.body || {};
+    if (!farmId || !plotId) {
+      return res.status(400).json({ success: false, error: "farmId and plotId are required." });
+    }
+
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) {
+      return res.status(404).json({ success: false, error: `Device ${deviceId} has not registered itself yet.` });
+    }
+
+    const plotExists = await firestoreClient.docExists(`farms/${farmId}/plots/${plotId}`);
+    if (!plotExists) {
+      return res.status(404).json({ success: false, error: `Plot ${plotId} not found in farm ${farmId}.` });
+    }
+
+    await firestoreClient.updateDocument(`devices/${deviceId}`, {
+      status: 'ASSIGNED',
+      farmId,
+      plotId,
+      assignedAt: new Date().toISOString()
+    });
+    // Nested object, not a dotted key - see note in valveDeviceRoutes.js ack
+    // handler: set(..., {merge:true}) deep-merges nested maps but does not
+    // parse dotted string keys as field paths the way update() does.
+    await firestoreClient.updateDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: { deviceId }
+    });
+
+    res.status(200).json({ success: true, message: `Device ${deviceId} assigned to ${farmId}/${plotId}.` });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/admin/devices/:deviceId/block
+ * Immediately disables a device: the bridge tells it to stay CLOSED and
+ * stops accepting its state reports, without deleting its registration
+ * or auth token (so it can be unblocked later without re-provisioning).
+ * Requires: Superadmin
+ */
+router.post('/admin/devices/:deviceId/block', requireAdmin, async (req, res) => {
+  try {
+    const { deviceId } = req.params;
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) {
+      return res.status(404).json({ success: false, error: `Device ${deviceId} not found.` });
+    }
+
+    await firestoreClient.updateDocument(`devices/${deviceId}`, {
+      blocked: true,
+      blockedAt: new Date().toISOString(),
+      blockedBy: req.user?.uid || 'ADMIN_DASHBOARD'
+    });
+
+    res.status(200).json({ success: true, message: `Device ${deviceId} blocked - it will stay closed and stop reporting state.` });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/admin/devices/:deviceId/unblock
+ * Requires: Superadmin
+ */
+router.post('/admin/devices/:deviceId/unblock', requireAdmin, async (req, res) => {
+  try {
+    const { deviceId } = req.params;
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) {
+      return res.status(404).json({ success: false, error: `Device ${deviceId} not found.` });
+    }
+
+    await firestoreClient.updateDocument(`devices/${deviceId}`, {
+      blocked: false,
+      blockedAt: null,
+      blockedBy: null
+    });
+
+    res.status(200).json({ success: true, message: `Device ${deviceId} unblocked.` });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

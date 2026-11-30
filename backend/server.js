@@ -22,6 +22,7 @@ import environmentRoutes from './routes/environmentRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import platformRoutes from './routes/platformRoutes.js';
+import valveDeviceRoutes from './routes/valveDeviceRoutes.js';
 import { adminCredentials } from './services/adminCredentials.js';
 import { authLimiter } from './middleware/rateLimiter.js';
 import { firestoreClient } from './services/firestoreClient.js';
@@ -128,7 +129,7 @@ app.use(cors({
     return callback(new Error(`Origin ${origin} not permitted by CORS policy`), false);
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Enterprise-Secret', 'X-Farm-Id', 'x-telemetry-api-key'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Enterprise-Secret', 'X-Farm-Id', 'x-telemetry-api-key', 'X-Enrollment-Key', 'X-Device-Api-Key'],
   credentials: true
 }));
 
@@ -199,6 +200,7 @@ app.use('/api', spectroRoutes);
 app.use('/api', environmentRoutes);
 app.use('/api', aiRoutes);
 app.use('/api', platformRoutes);
+app.use('/api', valveDeviceRoutes);
 
 // 404 Handler
 app.use((req, res) => {

@@ -184,7 +184,7 @@ export class FirestoreClient {
   buildSafeFirestoreUrl(relativePath, queryParams = {}) {
     if (!relativePath || typeof relativePath !== 'string') return null;
     const segments = relativePath.split('/').filter(Boolean);
-    const ALLOWED_ROOT_COLLECTIONS = new Set(['farms', 'users', 'irrigation_logs', 'telemetry_logs', 'soil_scans', 'spectral_scans', 'crops', 'plots']);
+    const ALLOWED_ROOT_COLLECTIONS = new Set(['farms', 'users', 'irrigation_logs', 'telemetry_logs', 'soil_scans', 'spectral_scans', 'crops', 'plots', 'devices']);
     if (segments.length === 0 || !ALLOWED_ROOT_COLLECTIONS.has(segments[0])) {
       return null;
     }

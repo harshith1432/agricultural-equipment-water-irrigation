@@ -145,6 +145,7 @@ document.querySelectorAll('.admin-tab-btn').forEach(btn => {
 // Dashboard Loading (Tab 1 + Tab 2 scan data)
 // ---------------------------------------------------------------------------
 let allUsers = [];
+let allDevices = [];
 
 async function loadDashboard() {
   adminMain.classList.add('active');
@@ -152,13 +153,14 @@ async function loadDashboard() {
   adminLoading.textContent = 'Loading platform data… (waking up the server if it was idle, this can take up to a minute)';
   adminContent.style.display = 'none';
 
-  let overviewRes, usersRes, fleetRes, auditRes;
+  let overviewRes, usersRes, fleetRes, auditRes, devicesRes;
   try {
-    [overviewRes, usersRes, fleetRes, auditRes] = await Promise.all([
+    [overviewRes, usersRes, fleetRes, auditRes, devicesRes] = await Promise.all([
       apiFetch('/api/admin/platform-overview'),
       apiFetch('/api/admin/users'),
       apiFetch('/api/admin/fleet'),
-      apiFetch('/api/admin/audit-logs?limit=30')
+      apiFetch('/api/admin/audit-logs?limit=30'),
+      apiFetch('/api/admin/devices')
     ]);
   } catch (err) {
     adminLoading.textContent = err.name === 'AbortError'
@@ -167,7 +169,7 @@ async function loadDashboard() {
     return;
   }
 
-  if ([overviewRes, usersRes, fleetRes, auditRes].some(r => r.status === 401 || r.status === 403)) {
+  if ([overviewRes, usersRes, fleetRes, auditRes, devicesRes].some(r => r.status === 401 || r.status === 403)) {
     adminLoading.style.display = 'none';
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -180,12 +182,15 @@ async function loadDashboard() {
   const usersData = await usersRes.json();
   const fleetData = (await fleetRes.json()).data;
   const auditData = await auditRes.json();
+  const devicesData = await devicesRes.json();
 
   allUsers = usersData.data || [];
+  allDevices = devicesData.data || [];
 
   renderIdentityTab(overview, usersData);
   renderFleetTab(overview, fleetData);
   renderHydraulicTab(auditData, overview);
+  renderDeviceRegistry(allDevices);
 
   adminLoading.style.display = 'none';
   adminContent.style.display = 'block';
@@ -395,6 +400,117 @@ document.getElementById('killswitchModalConfirmBtn').addEventListener('click', a
     btn.textContent = 'Confirm Shutdown';
   }
 });
+
+// ---------------------------------------------------------------------------
+// Tab 4: ESP32 Device Registry (provisioning / block / unblock)
+// ---------------------------------------------------------------------------
+function renderDeviceRegistry(devices) {
+  const body = document.getElementById('deviceRegistryBody');
+  body.innerHTML = devices.length
+    ? devices.map(d => {
+        const statusLabel = d.blocked ? 'BLOCKED' : (d.status || 'UNASSIGNED');
+        const plotLabel = (d.farmId && d.plotId) ? `${d.farmId} / ${d.plotId}` : '—';
+        const lastSeen = d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : '—';
+        return `
+          <tr>
+            <td style="font-family:var(--font-mono);font-size:0.78rem;">${escapeHtml(d.deviceId)}</td>
+            <td><span class="device-status-badge ${statusLabel}">${escapeHtml(statusLabel)}</span></td>
+            <td>${escapeHtml(plotLabel)}</td>
+            <td>${escapeHtml(d.firmwareVersion || '—')}</td>
+            <td>${escapeHtml(lastSeen)}</td>
+            <td style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-outline btn-xs device-assign-btn" data-device-id="${escapeHtml(d.deviceId)}" data-farm-id="${escapeHtml(d.farmId || '')}" data-plot-id="${escapeHtml(d.plotId || '')}">
+                ${d.status === 'ASSIGNED' ? 'Reassign' : 'Assign'}
+              </button>
+              <button class="btn btn-xs device-block-btn" data-device-id="${escapeHtml(d.deviceId)}" data-blocked="${d.blocked ? '1' : '0'}" style="${d.blocked ? 'background:var(--emerald-600);border-color:var(--emerald-600);color:white;' : 'background:#dc2626;border-color:#dc2626;color:white;'}">
+                ${d.blocked ? 'Unblock' : 'Block'}
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="6" class="admin-empty">No devices have registered yet</td></tr>`;
+
+  body.querySelectorAll('.device-assign-btn').forEach(btn => {
+    btn.addEventListener('click', () => openAssignModal(btn.dataset.deviceId, btn.dataset.farmId, btn.dataset.plotId));
+  });
+  body.querySelectorAll('.device-block-btn').forEach(btn => {
+    btn.addEventListener('click', () => toggleDeviceBlock(btn.dataset.deviceId, btn.dataset.blocked === '1'));
+  });
+}
+
+document.getElementById('refreshDevicesBtn').addEventListener('click', async () => {
+  const res = await apiFetch('/api/admin/devices');
+  const body = await res.json();
+  if (res.ok && body.success) {
+    allDevices = body.data || [];
+    renderDeviceRegistry(allDevices);
+  }
+});
+
+const assignModalOverlay = document.getElementById('assignModalOverlay');
+let assignModalDeviceId = null;
+
+function openAssignModal(deviceId, farmId, plotId) {
+  assignModalDeviceId = deviceId;
+  document.getElementById('assignModalDeviceLabel').textContent = `Assigning device: ${deviceId}`;
+  document.getElementById('assignModalFarmId').value = farmId || 'farm-valley-1';
+  document.getElementById('assignModalPlotId').value = plotId || '';
+  assignModalOverlay.classList.add('open');
+}
+
+document.getElementById('assignModalCancelBtn').addEventListener('click', () => assignModalOverlay.classList.remove('open'));
+
+document.getElementById('assignModalConfirmBtn').addEventListener('click', async () => {
+  const farmId = document.getElementById('assignModalFarmId').value.trim();
+  const plotId = document.getElementById('assignModalPlotId').value.trim();
+  if (!farmId || !plotId) {
+    alert('Farm ID and Plot ID are both required.');
+    return;
+  }
+
+  const btn = document.getElementById('assignModalConfirmBtn');
+  btn.disabled = true;
+  btn.textContent = 'Assigning…';
+  try {
+    const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(assignModalDeviceId)}/assign`, {
+      method: 'POST',
+      body: { farmId, plotId }
+    });
+    const body = await res.json();
+    if (!res.ok || !body.success) {
+      alert(body.error || 'Failed to assign device.');
+      return;
+    }
+    assignModalOverlay.classList.remove('open');
+    await loadDashboard();
+    document.querySelector('.admin-tab-btn[data-tab="commercial"]').click();
+  } catch (err) {
+    alert(`Failed to assign device: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Assign';
+  }
+});
+
+async function toggleDeviceBlock(deviceId, isCurrentlyBlocked) {
+  const action = isCurrentlyBlocked ? 'unblock' : 'block';
+  if (!isCurrentlyBlocked && !confirm(`Block device ${deviceId}? It will be forced closed and stop reporting state until unblocked.`)) {
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(deviceId)}/${action}`, { method: 'POST' });
+    const body = await res.json();
+    if (!res.ok || !body.success) {
+      alert(body.error || `Failed to ${action} device.`);
+      return;
+    }
+    await loadDashboard();
+    document.querySelector('.admin-tab-btn[data-tab="commercial"]').click();
+  } catch (err) {
+    alert(`Failed to ${action} device: ${err.message}`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Auto-login if a remembered token exists

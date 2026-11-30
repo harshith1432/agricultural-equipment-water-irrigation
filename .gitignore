@@ -30,6 +30,7 @@ google-services.json
 android/app/google-services.json
 *.pem
 *.key
+firmware/**/secrets.h
 
 # Android Native Build & Local Config
 .idea/
@@ -64,4 +65,5 @@ yarn-error.log*
 Thumbs.db
 .vercel
 .env*
+!functions/.env.example
 scratch/
