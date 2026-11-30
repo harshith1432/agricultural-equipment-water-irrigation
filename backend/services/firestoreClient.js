@@ -14,6 +14,124 @@ import crypto from 'crypto';
 let adminApp = null;
 let adminFirestore = null;
 
+export const ALLOWED_ROOT_COLLECTIONS = new Set([
+  'farms',
+  'users',
+  'irrigation_logs',
+  'telemetry_logs',
+  'soil_scans',
+  'spectral_scans',
+  'crops',
+  'plots',
+  'devices',
+  'appEvents',
+  'audit_logs',
+  'downloadEvents',
+  'platformStats',
+  'platformConfig',
+  'irrigation_schedules',
+  'safety_incidents',
+  'subscription_plans',
+  'subscriptions',
+  'support_tickets',
+  'firmware_releases',
+  'ota_jobs',
+  'peripherals',
+  'environment_readings'
+]);
+
+function toMillis(v) {
+  if (v === null || v === undefined) return 0;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (typeof v._seconds === 'number') {
+    return (v._seconds * 1000) + Math.floor((v._nanoseconds || 0) / 1e6);
+  }
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const t = new Date(v).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function normalizeComparable(v) {
+  if (v && (typeof v.toMillis === 'function' || typeof v._seconds === 'number')) {
+    return toMillis(v);
+  }
+  return v;
+}
+
+function matchesWhereClauses(doc, whereClauses = []) {
+  if (!Array.isArray(whereClauses) || whereClauses.length === 0) return true;
+  for (const [field, op, expected] of whereClauses) {
+    const parts = String(field).split('.');
+    let actual = doc;
+    for (const part of parts) {
+      actual = actual && typeof actual === 'object' ? actual[part] : undefined;
+    }
+    const lhs = normalizeComparable(actual);
+    const rhs = normalizeComparable(expected);
+    switch (op) {
+      case '==':
+        if (lhs !== rhs) return false;
+        break;
+      case '!=':
+        if (lhs === rhs) return false;
+        break;
+      case '<':
+        if (!(lhs < rhs)) return false;
+        break;
+      case '<=':
+        if (!(lhs <= rhs)) return false;
+        break;
+      case '>':
+        if (!(lhs > rhs)) return false;
+        break;
+      case '>=':
+        if (!(lhs >= rhs)) return false;
+        break;
+      case 'in':
+        if (!Array.isArray(expected) || !expected.includes(actual)) return false;
+        break;
+      case 'not-in':
+        if (Array.isArray(expected) && expected.includes(actual)) return false;
+        break;
+      case 'array-contains':
+        if (!Array.isArray(actual) || !actual.includes(expected)) return false;
+        break;
+      case 'array-contains-any':
+        if (!Array.isArray(actual) || !Array.isArray(expected) || !expected.some(v => actual.includes(v))) return false;
+        break;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
+function sortAndSliceDocs(docs, { whereClauses = [], orderByField = null, direction = 'desc', limit = 100, startAfterValue = null } = {}) {
+  let filtered = whereClauses.length > 0 ? docs.filter(d => matchesWhereClauses(d, whereClauses)) : [...docs];
+  if (orderByField) {
+    filtered.sort((a, b) => {
+      const av = a[orderByField];
+      const bv = b[orderByField];
+      const am = toMillis(av);
+      const bm = toMillis(bv);
+      if (am !== 0 || bm !== 0) {
+        return direction === 'desc' ? bm - am : am - bm;
+      }
+      return direction === 'desc'
+        ? String(bv ?? '').localeCompare(String(av ?? ''))
+        : String(av ?? '').localeCompare(String(bv ?? ''));
+    });
+  }
+  let startIdx = 0;
+  if (orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+    const idx = filtered.findIndex(d => String(d[orderByField]) === String(startAfterValue));
+    startIdx = idx >= 0 ? idx + 1 : 0;
+  }
+  const parsedLimit = limit ? Math.max(Number(limit), 1) : filtered.length;
+  return filtered.slice(startIdx, startIdx + parsedLimit);
+}
+
 async function loadFirebaseAdmin() {
   if (!adminApp) {
     try {
@@ -184,7 +302,6 @@ export class FirestoreClient {
   buildSafeFirestoreUrl(relativePath, queryParams = {}) {
     if (!relativePath || typeof relativePath !== 'string') return null;
     const segments = relativePath.split('/').filter(Boolean);
-    const ALLOWED_ROOT_COLLECTIONS = new Set(['farms', 'users', 'irrigation_logs', 'telemetry_logs', 'soil_scans', 'spectral_scans', 'crops', 'plots', 'devices', 'appEvents', 'audit_logs', 'downloadEvents', 'platformStats']);
     if (segments.length === 0 || !ALLOWED_ROOT_COLLECTIONS.has(segments[0])) {
       return null;
     }
@@ -218,6 +335,7 @@ export class FirestoreClient {
    * Fetch documents from a collection in Firestore
    */
   async getCollection(collectionPath) {
+    await this.ensureReady();
     if (this.adminDb) {
       try {
         const snap = await this.adminDb.collection(collectionPath).get();
@@ -275,7 +393,8 @@ export class FirestoreClient {
     // a full fetch rather than fail outright (acceptable since this path
     // only runs when the Admin SDK itself is unavailable).
     const docs = await this.getCollection(collectionPath);
-    return (docs || []).length;
+    if (!docs) return 0;
+    return whereClauses.length > 0 ? docs.filter(d => matchesWhereClauses(d, whereClauses)).length : docs.length;
   }
 
   /**
@@ -309,29 +428,221 @@ export class FirestoreClient {
         const nextCursor = lastDoc ? (lastDoc.get(orderByField) ?? null) : null;
         return { docs, nextCursor, hasMore: docs.length === limit };
       } catch (err) {
-        console.warn(`[FirestoreClient] queryPage error: ${err.message}`);
+        if (err.code !== 9 && !String(err.message).includes('FAILED_PRECONDITION')) {
+          console.warn(`[FirestoreClient] queryPage error: ${err.message}`);
+        }
+        // If composite index is missing for whereClauses + orderByField, retry with whereClauses only and sort in memory
+        if (whereClauses.length > 0) {
+          try {
+            let ref = this.adminDb.collection(collectionPath);
+            for (const [field, op, value] of whereClauses) {
+              ref = ref.where(field, op, value);
+            }
+            const snap = await ref.get();
+            const allFiltered = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            const page = sortAndSliceDocs(allFiltered, { orderByField, direction, limit, startAfterValue });
+            const nextCursor = page.length ? (page[page.length - 1][orderByField] ?? null) : null;
+            return { docs: page, nextCursor, hasMore: page.length === limit };
+          } catch {
+            // Fall through to full fetch fallback
+          }
+        }
       }
     }
-    // REST/offline fallback: full fetch + in-memory sort/slice. Not scalable,
-    // but only runs when the Admin SDK itself is unavailable.
+    // REST/offline fallback: full fetch + in-memory filter/sort/slice.
     const all = (await this.getCollection(collectionPath)) || [];
-    const toMillis = (v) => {
-      if (v && typeof v.toMillis === 'function') return v.toMillis();
-      const t = new Date(v || 0).getTime();
-      return Number.isNaN(t) ? 0 : t;
-    };
-    all.sort((a, b) => direction === 'desc'
-      ? toMillis(b[orderByField]) - toMillis(a[orderByField])
-      : toMillis(a[orderByField]) - toMillis(b[orderByField]));
-
-    let startIdx = 0;
-    if (startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
-      const idx = all.findIndex(d => String(d[orderByField]) === String(startAfterValue));
-      startIdx = idx >= 0 ? idx + 1 : 0;
-    }
-    const page = all.slice(startIdx, startIdx + limit);
-    const nextCursor = page.length ? page[page.length - 1][orderByField] : null;
+    const page = sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit, startAfterValue });
+    const nextCursor = page.length ? (page[page.length - 1][orderByField] ?? null) : null;
     return { docs: page, nextCursor, hasMore: page.length === limit };
+  }
+
+  /**
+   * Query across all subcollections sharing a collectionId via Firestore collectionGroup().
+   */
+  async queryCollectionGroup(collectionId, {
+    whereClauses = [],
+    orderByField = null,
+    direction = 'desc',
+    limit = 100,
+    startAfterValue = null
+  } = {}) {
+    await this.ensureReady();
+    if (!collectionId || typeof collectionId !== 'string' || collectionId.includes('/')) {
+      return [];
+    }
+
+    if (this.adminDb) {
+      const mapSnapDocs = (snap) => snap.docs.map(doc => {
+        const pathParts = doc.ref.path.split('/');
+        const parentFarmId = pathParts[0] === 'farms' && pathParts.length >= 4 ? pathParts[1] : undefined;
+        const data = doc.data();
+        return {
+          id: doc.id,
+          ...(parentFarmId && !data.farmId ? { farmId: parentFarmId } : {}),
+          ...(data.docPath ? {} : { docPath: doc.ref.path }),
+          ...data
+        };
+      });
+
+      try {
+        let ref = this.adminDb.collectionGroup(collectionId);
+        for (const [field, op, value] of whereClauses) {
+          ref = ref.where(field, op, value);
+        }
+        if (orderByField) {
+          ref = ref.orderBy(orderByField, direction);
+        }
+        if (limit) {
+          ref = ref.limit(Number(limit));
+        }
+        if (orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+          ref = ref.startAfter(startAfterValue);
+        }
+        const snap = await ref.get();
+        this.isConnected = true;
+        return mapSnapDocs(snap);
+      } catch (err) {
+        if (err.code !== 9 && !String(err.message).includes('FAILED_PRECONDITION')) {
+          console.warn(`[FirestoreClient] queryCollectionGroup(${collectionId}) error: ${err.message}`);
+        }
+        // Defensive fallback if collectionGroup index override is not yet deployed on GCP
+        try {
+          const snap = await this.adminDb.collectionGroup(collectionId).get();
+          const all = mapSnapDocs(snap);
+          return sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit, startAfterValue });
+        } catch (fallbackErr) {
+          console.warn(`[FirestoreClient] queryCollectionGroup(${collectionId}) fallback error: ${fallbackErr.message}`);
+        }
+      }
+    }
+
+    // REST fallback across known farms subcollections if ADC token is available
+    const token = this.getAccessToken();
+    if (token && token.startsWith('ya29.')) {
+      try {
+        const farms = (await this.getCollection('farms')) || [];
+        const collected = [];
+        for (const farm of farms) {
+          const subDocs = (await this.getCollection(`farms/${farm.id}/${collectionId}`)) || [];
+          for (const d of subDocs) {
+            collected.push({
+              ...d,
+              farmId: d.farmId || farm.id,
+              docPath: d.docPath || `farms/${farm.id}/${collectionId}/${d.id}`
+            });
+          }
+        }
+        return sortAndSliceDocs(collected, { whereClauses, orderByField, direction, limit, startAfterValue });
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Server-side aggregation count across a collectionGroup().
+   */
+  async countCollectionGroup(collectionId, whereClauses = []) {
+    await this.ensureReady();
+    if (!collectionId || typeof collectionId !== 'string' || collectionId.includes('/')) {
+      return 0;
+    }
+
+    if (this.adminDb) {
+      try {
+        let ref = this.adminDb.collectionGroup(collectionId);
+        for (const [field, op, value] of whereClauses) {
+          ref = ref.where(field, op, value);
+        }
+        const snap = await ref.count().get();
+        return snap.data().count;
+      } catch (err) {
+        console.warn(`[FirestoreClient] countCollectionGroup(${collectionId}) error: ${err.message}`);
+      }
+    }
+
+    const docs = await this.queryCollectionGroup(collectionId, { whereClauses, limit: 5000 });
+    return (docs || []).length;
+  }
+
+  /**
+   * Lightweight latency probe against Firestore (reads platformStats/downloads).
+   */
+  async pingLatencyMs() {
+    const start = Date.now();
+    await this.ensureReady();
+    let ok = false;
+
+    try {
+      if (this.adminDb) {
+        await this.adminDb.doc('platformStats/downloads').get();
+        this.isConnected = true;
+        ok = true;
+      } else {
+        const token = this.getAccessToken();
+        const url = this.buildSafeFirestoreUrl('platformStats/downloads');
+        if (token && token.startsWith('ya29.') && url) {
+          const res = await fetch(url, {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          ok = res.ok || res.status === 404;
+          if (ok) this.isConnected = true;
+        }
+      }
+    } catch (err) {
+      console.warn(`[FirestoreClient] pingLatencyMs error: ${err.message}`);
+      ok = false;
+    }
+
+    const latencyMs = Date.now() - start;
+    const mode = this.adminDb
+      ? 'LIVE_CLOUD_FIRESTORE'
+      : (this.isConnected ? 'GOOGLE_CLOUD_ADC_REST' : 'OFFLINE_FALLBACK');
+
+    return {
+      ok,
+      latencyMs,
+      mode,
+      projectId: this.projectId,
+      authProvider: this.authProvider
+    };
+  }
+
+  /**
+   * Delete a document from Firestore
+   */
+  async deleteDocument(docPath) {
+    await this.ensureReady();
+    if (!docPath || typeof docPath !== 'string') return false;
+
+    if (this.adminDb) {
+      try {
+        await this.adminDb.doc(docPath).delete();
+        this.isConnected = true;
+        return true;
+      } catch (err) {
+        console.warn(`[FirestoreClient] Admin SDK deleteDocument error: ${err.message}`);
+      }
+    }
+
+    const token = this.getAccessToken();
+    if (!token || !token.startsWith('ya29.')) return false;
+
+    const url = this.buildSafeFirestoreUrl(docPath);
+    if (!url || typeof url !== 'string' || !url.startsWith('https://firestore.googleapis.com/')) return false;
+
+    try {
+      const response = await fetch(url, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      return response.ok || response.status === 404;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -477,6 +788,7 @@ export class FirestoreClient {
    * Update or write document in Firestore
    */
   async updateDocument(docPath, fields) {
+    await this.ensureReady();
     if (this.adminDb) {
       try {
         await this.adminDb.doc(docPath).set(fields, { merge: true });

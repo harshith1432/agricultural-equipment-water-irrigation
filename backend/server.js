@@ -9,6 +9,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -165,6 +166,19 @@ app.use(express.json({ limit: '500kb' }));
 // served from here instead and linked to from the marketing website.
 app.use('/downloads', express.static(path.join(__dirname, 'public', 'downloads')));
 
+// Optional static serving for local Super Admin Portal (/landing/admin.html + ES modules)
+const websiteLandingDir = path.resolve(__dirname, '../website/landing');
+const websiteIconsDir = path.resolve(__dirname, '../website/icons');
+if (fs.existsSync(websiteLandingDir)) {
+  app.get(['/landing/admin', '/landing/admin/'], (_req, res) => {
+    res.sendFile(path.join(websiteLandingDir, 'admin.html'));
+  });
+  app.use('/landing', express.static(websiteLandingDir, { extensions: ['html'], redirect: false }));
+}
+if (fs.existsSync(websiteIconsDir)) {
+  app.use('/icons', express.static(websiteIconsDir));
+}
+
 // Request Logging Middleware
 app.use((req, res, next) => {
   const start = Date.now();
@@ -213,7 +227,9 @@ app.use((req, res) => {
 // Global Error Handler
 app.use((err, req, res, next) => {
   console.error('[Enterprise Server Error]:', err.stack || err);
-  res.status(500).json({
+  const status = err.status || err.statusCode || 500;
+  res.status(status).json({
+    ok: false,
     success: false,
     error: err.message || 'Internal Server Error'
   });

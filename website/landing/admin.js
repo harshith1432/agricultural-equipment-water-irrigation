@@ -1,626 +1,635 @@
 /**
- * AgriSpectra Admin Portal
- * Username/password login (checked server-side against ADMIN_USERNAME /
- * ADMIN_PASSWORD env vars, synced into Firestore) backed by real
- * Firestore-durable endpoints. 4 sections via sidebar nav: Identity & Access,
- * Hardware Fleet, Hydraulic Safety, ESP32 Devices. Every list table uses
- * server-side pagination (20 rows per page, "Load 20 more") instead of
- * downloading full collections - see backend/services/firestoreClient.js
- * (countCollection/queryPage) for why that mattered at 800+ scans.
+ * AgriSpectra Flow & Field — Super Admin Console Bootstrap & Orchestration
  */
-const BACKEND_URL = 'https://agricultural-equipment-water-irrigation.onrender.com';
-const TOKEN_STORAGE_KEY = 'agrispectra_admin_token';
-const PAGE_SIZE = 20;
+import {
+  resolveBackendUrl,
+  loginAdmin,
+  apiRequest,
+  setAuthToken,
+  restoreStoredToken,
+  clearAuthToken,
+  setUnauthorizedHandler,
+  createAdminStreamController
+} from './admin/api.js';
+import {
+  clear,
+  el,
+  fmtInt,
+  initDialogSystem,
+  openDialog,
+  closeDialog,
+  showToast,
+  announcePolite,
+  announceAlert
+} from './admin/dom.js';
+import { createIcon, hydrateIcons } from './admin/icons.js';
+import {
+  state,
+  refreshFarmsCache,
+  getFarmLabel,
+  pushLiveEvent,
+  triggerSectionRefresh,
+  onGlobalRefresh
+} from './admin/state.js';
+import { initCommandSearch, resetCommandSearch } from './admin/commandSearch.js';
 
-const loginWrap = document.getElementById('loginWrap');
-const adminMain = document.getElementById('adminMain');
-const adminLoading = document.getElementById('adminLoading');
-const adminContent = document.getElementById('adminContent');
-const signOutBtn = document.getElementById('signOutBtn');
+import { renderOverviewSection } from './admin/sections/overview.js';
+import { renderIdentitySection } from './admin/sections/identity.js';
+import { renderFarmsSection } from './admin/sections/farms.js';
+import { renderFleetSection } from './admin/sections/fleet.js';
+import { renderIrrigationSection } from './admin/sections/irrigation.js';
+import { renderAgronomySection } from './admin/sections/agronomy.js';
+import { renderSafetySection } from './admin/sections/safety.js';
+import { renderCommercialSection } from './admin/sections/commercial.js';
+import { renderSystemSection } from './admin/sections/system.js';
+
+const SECTION_META = {
+  overview: {
+    title: 'Command Overview',
+    subtitle: 'Real-time platform telemetry across managed farms, hydraulic valves, and leaf spectrometers.'
+  },
+  identity: {
+    title: 'Identity & RBAC',
+    subtitle: 'Manage enterprise operators, role grants, farm tenant isolation, and active sessions.'
+  },
+  farms: {
+    title: 'Farms & Plots',
+    subtitle: 'Provision agricultural farm chambers, canonical plot configurations, and crop catalogs.'
+  },
+  fleet: {
+    title: 'Hardware Fleet',
+    subtitle: 'ESP32 valve controller digital twins, provisioning, credentials, and optical peripherals.'
+  },
+  irrigation: {
+    title: 'Irrigation & Water',
+    subtitle: 'Live bi-stable solenoid actuation, automated schedules, and immutable water volume ledgers.'
+  },
+  agronomy: {
+    title: 'Spectroscopy & AI',
+    subtitle: '76-band VIS-NIR leaf scans, LABART soil probes, calibration drift audits, and AI recommendations.'
+  },
+  safety: {
+    title: 'Hydraulic Safety',
+    subtitle: 'Emergency killswitch blast radius control, safety incident triage, and immutable audit logs.'
+  },
+  commercial: {
+    title: 'Commercial & Support',
+    subtitle: 'Subscription plans, tenant quota utilization meters, and customer hardware support triage.'
+  },
+  system: {
+    title: 'System & OTA',
+    subtitle: 'Staged firmware OTA rollouts, backend health telemetry, and global governance thresholds.'
+  }
+};
+
+// ---------------------------------------------------------------------------
+// DOM References
+// ---------------------------------------------------------------------------
+const loginView = document.getElementById('loginView');
+const appShell = document.getElementById('appShell');
 const loginForm = document.getElementById('loginForm');
 const loginErrorMsg = document.getElementById('loginErrorMsg');
+const loginSubmitBtn = document.getElementById('loginSubmitBtn');
+const loginPassword = document.getElementById('loginPassword');
+const togglePasswordBtn = document.getElementById('togglePasswordBtn');
 const rememberMeCheckbox = document.getElementById('rememberMeCheckbox');
+const authEndpointHint = document.getElementById('authEndpointHint');
 
-let currentToken = null;
+const sidebar = document.getElementById('sidebar');
+const sidebarScrim = document.getElementById('sidebarScrim');
+const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+const signOutBtn = document.getElementById('signOutBtn');
+const scopeFarmSelect = document.getElementById('scopeFarmSelect');
+const scopeChip = document.getElementById('scopeChip');
+const scopeChipLabel = document.getElementById('scopeChipLabel');
+const clearScopeBtn = document.getElementById('clearScopeBtn');
+const timeWindowGroup = document.getElementById('timeWindowGroup');
+const streamToggleBtn = document.getElementById('streamToggleBtn');
+const streamDot = document.getElementById('streamDot');
+const streamLabel = document.getElementById('streamLabel');
+const forceRefreshBtn = document.getElementById('forceRefreshBtn');
+const themeToggleBtn = document.getElementById('themeToggleBtn');
+const loginThemeBtn = document.getElementById('loginThemeBtn');
+const globalKillswitchBtn = document.getElementById('globalKillswitchBtn');
+const globalLoadingBar = document.getElementById('globalLoadingBar');
 
-function showError(message) {
-  loginErrorMsg.textContent = message;
-  loginErrorMsg.style.display = 'block';
+// ---------------------------------------------------------------------------
+// Theme Toggle (color-scheme: dark light + localStorage persistence)
+// ---------------------------------------------------------------------------
+const THEME_KEY = 'agrispectra_admin_theme';
+
+function getSystemPrefersDark() {
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-function hideError() {
-  loginErrorMsg.style.display = 'none';
-}
-
-function escapeHtml(str) {
-  return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
-function authHeaders(token) {
-  return { 'X-Enterprise-Secret': token, 'Authorization': `Bearer ${token}` };
-}
-
-async function apiFetch(path, { method = 'GET', body, timeoutMs = 45000 } = {}) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+function getEffectiveTheme() {
   try {
-    const res = await fetch(`${BACKEND_URL}${path}`, {
-      method,
-      headers: { 'Content-Type': 'application/json', ...authHeaders(currentToken) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal
-    });
-    return res;
-  } finally {
-    clearTimeout(timeoutId);
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'dark' || stored === 'light') return stored;
+  } catch (_) {}
+  return getSystemPrefersDark() ? 'dark' : 'light';
+}
+
+function applyTheme(storedValue) {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (storedValue === 'light' || storedValue === 'dark') {
+    if (meta) meta.content = storedValue;
+    document.documentElement.dataset.theme = storedValue;
+  } else {
+    if (meta) meta.content = 'dark light';
+    delete document.documentElement.dataset.theme;
+  }
+  const effective = getEffectiveTheme();
+  if (themeToggleBtn) {
+    themeToggleBtn.replaceChildren(createIcon(effective === 'dark' ? 'sun' : 'moon', 16));
+    themeToggleBtn.setAttribute('aria-label', effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+    themeToggleBtn.title = effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
   }
 }
 
-function showLoggedOut() {
-  loginWrap.style.display = 'flex';
-  signOutBtn.style.display = 'none';
-  adminMain.classList.remove('active');
-}
-
-function showLoggedIn() {
-  loginWrap.style.display = 'none';
-  signOutBtn.style.display = 'inline-flex';
-}
-
-// ---------------------------------------------------------------------------
-// Login
-// ---------------------------------------------------------------------------
-loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  hideError();
-
-  const username = document.getElementById('loginUsername').value;
-  const password = document.getElementById('loginPassword').value;
-  const submitBtn = loginForm.querySelector('button[type="submit"]');
-  const originalBtnText = submitBtn.textContent;
-
-  submitBtn.disabled = true;
-  submitBtn.textContent = 'Signing in… (waking up server if idle)';
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45000);
-
+function toggleTheme() {
+  const current = getEffectiveTheme();
+  const target = current === 'dark' ? 'light' : 'dark';
+  const systemDark = getSystemPrefersDark();
+  const matchesSystem = (target === 'dark' && systemDark) || (target === 'light' && !systemDark);
   try {
-    const res = await fetch(`${BACKEND_URL}/api/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-      signal: controller.signal
-    });
-    const body = await res.json();
+    if (matchesSystem) localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, target);
+  } catch (_) {}
+  applyTheme(matchesSystem ? null : target);
+}
 
-    if (!res.ok || !body.success) {
-      showError(body.error || 'Invalid username or password.');
+themeToggleBtn?.addEventListener('click', toggleTheme);
+loginThemeBtn?.addEventListener('click', toggleTheme);
+window.addEventListener('storage', (ev) => {
+  if (ev.key === THEME_KEY) applyTheme(ev.newValue);
+});
+
+// ---------------------------------------------------------------------------
+// Initial Icon Hydration & Static Chrome Wiring
+// ---------------------------------------------------------------------------
+hydrateIcons(document);
+applyTheme((() => {
+  try { return localStorage.getItem(THEME_KEY); } catch (_) { return null; }
+})());
+initDialogSystem();
+
+if (authEndpointHint) {
+  authEndpointHint.textContent = resolveBackendUrl() || window.location.origin;
+}
+
+mobileMenuBtn?.replaceChildren(createIcon('menu', 18));
+forceRefreshBtn?.replaceChildren(createIcon('refresh-cw', 16));
+clearScopeBtn?.replaceChildren(createIcon('x', 12));
+togglePasswordBtn?.replaceChildren(createIcon('eye', 16));
+document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
+  if (!btn.textContent.trim()) btn.replaceChildren(createIcon('x', 16));
+});
+
+togglePasswordBtn?.addEventListener('click', () => {
+  const isShown = loginPassword.type === 'text';
+  loginPassword.type = isShown ? 'password' : 'text';
+  togglePasswordBtn.setAttribute('aria-pressed', String(!isShown));
+  togglePasswordBtn.setAttribute('aria-label', isShown ? 'Show password' : 'Hide password');
+  togglePasswordBtn.replaceChildren(createIcon(isShown ? 'eye' : 'eye-off', 16));
+});
+
+// Mobile Sidebar Drawer
+function setMobileSidebar(open) {
+  sidebar.classList.toggle('is-open', open);
+  sidebarScrim.hidden = !open;
+  mobileMenuBtn?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    sidebar.querySelector('.nav-item')?.focus();
+  }
+}
+
+mobileMenuBtn?.addEventListener('click', () => setMobileSidebar(!sidebar.classList.contains('is-open')));
+sidebarScrim?.addEventListener('click', () => {
+  setMobileSidebar(false);
+  mobileMenuBtn?.focus();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && sidebar.classList.contains('is-open')) {
+    setMobileSidebar(false);
+    mobileMenuBtn?.focus();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// SSE Real-Time Stream
+// ---------------------------------------------------------------------------
+let streamRefreshTimer = null;
+let pendingSseRefresh = false;
+
+function isEditingOrDialogOpen() {
+  if (document.querySelector('dialog[open]')) return true;
+  const active = document.activeElement;
+  if (active && active.closest('#main-content') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
+    return true;
+  }
+  return false;
+}
+
+function flushDeferredSseRefresh() {
+  if (!pendingSseRefresh || isEditingOrDialogOpen() || appShell.hidden) return;
+  pendingSseRefresh = false;
+  triggerSectionRefresh(state.activeSection);
+}
+
+document.addEventListener('admin:dialog-closed', () => {
+  setTimeout(flushDeferredSseRefresh, 120);
+});
+
+document.getElementById('main-content')?.addEventListener('focusout', () => {
+  setTimeout(flushDeferredSseRefresh, 150);
+});
+
+function setStreamBadge(status) {
+  state.streamStatus = status;
+  if (!streamDot || !streamLabel) return;
+  if (status === 'live') {
+    streamDot.className = 'status-dot ok';
+    streamLabel.textContent = 'Live SSE';
+    streamToggleBtn?.setAttribute('aria-pressed', 'false');
+    streamToggleBtn?.setAttribute('title', 'Pause real-time SSE stream');
+  } else if (status === 'paused') {
+    streamDot.className = 'status-dot neutral';
+    streamLabel.textContent = 'Paused';
+    streamToggleBtn?.setAttribute('aria-pressed', 'true');
+    streamToggleBtn?.setAttribute('title', 'Resume real-time SSE stream');
+  } else if (status === 'error') {
+    streamDot.className = 'status-dot critical';
+    streamLabel.textContent = 'Disconnected';
+    streamToggleBtn?.setAttribute('aria-pressed', 'false');
+    streamToggleBtn?.setAttribute('title', 'Stream disconnected');
+  } else if (status === 'reconnecting') {
+    streamDot.className = 'status-dot warn';
+    streamLabel.textContent = 'Reconnecting';
+    streamToggleBtn?.setAttribute('aria-pressed', 'false');
+    streamToggleBtn?.setAttribute('title', 'Reconnecting to SSE stream');
+  } else {
+    streamDot.className = 'status-dot warn';
+    streamLabel.textContent = 'Connecting';
+    streamToggleBtn?.setAttribute('aria-pressed', 'false');
+    streamToggleBtn?.setAttribute('title', 'Connecting to SSE stream');
+  }
+}
+
+const sseStream = createAdminStreamController({
+  onStatus: setStreamBadge,
+  onEvent: (eventType, payload) => {
+    if (eventType === 'hello') {
+      if (payload && typeof payload.clientsOnline === 'number') {
+        state.clientsOnline = payload.clientsOnline;
+      }
+      return;
+    }
+    if (eventType === 'heartbeat') {
+      if (payload && typeof payload.openValves === 'number') {
+        state.openValvesCount = payload.openValves;
+      }
+      if (payload && typeof payload.clientsOnline === 'number') {
+        state.clientsOnline = payload.clientsOnline;
+      }
       return;
     }
 
-    currentToken = body.token;
-    if (rememberMeCheckbox.checked) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, body.token);
-    } else {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, body.token);
+    pushLiveEvent(eventType, payload);
+
+    if (eventType === 'safety_incident') {
+      const msg = payload?.message || `Safety incident: ${payload?.type || 'Alert'}`;
+      showToast(msg, 'critical');
+      announceAlert(msg);
+    } else if (eventType === 'valve_ack') {
+      const target = [payload?.farmId, payload?.plotId].filter(Boolean).join('/');
+      showToast(`Valve${target ? ` ${target}` : ''} hardware ACK: ${payload?.hardwareState || payload?.state || 'OK'}`, 'ok');
+    } else if (eventType === 'metrics_invalidate' && ['farms', 'plots'].includes(payload?.scope)) {
+      populateScopeSelect().catch(() => {});
     }
 
-    showLoggedIn();
-    await loadDashboard();
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      showError('The server took too long to respond (it may be waking up from sleep). Please try again.');
-    } else {
-      showError(`Sign-in failed: ${err.message}`);
-    }
-  } finally {
-    clearTimeout(timeoutId);
-    submitBtn.disabled = false;
-    submitBtn.textContent = originalBtnText;
+    clearTimeout(streamRefreshTimer);
+    streamRefreshTimer = setTimeout(() => {
+      if (isEditingOrDialogOpen()) {
+        pendingSseRefresh = true;
+        return;
+      }
+      const scope = payload?.scope;
+      const shouldRefresh =
+        ['overview', 'fleet', 'irrigation', 'safety', 'commercial'].includes(state.activeSection) ||
+        (eventType === 'metrics_invalidate' && (
+          (scope === 'users' && state.activeSection === 'identity') ||
+          ((scope === 'farms' || scope === 'plots') && state.activeSection === 'farms') ||
+          (scope === 'settings' && state.activeSection === 'system')
+        )) ||
+        (eventType === 'device_event' && state.activeSection === 'system');
+      if (shouldRefresh) {
+        triggerSectionRefresh(state.activeSection);
+      }
+    }, 350);
   }
 });
 
-signOutBtn.addEventListener('click', () => {
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  currentToken = null;
-  showLoggedOut();
+streamToggleBtn?.addEventListener('click', () => {
+  if (sseStream.isPaused()) sseStream.resume();
+  else sseStream.pause();
 });
 
-function getStoredToken() {
-  return localStorage.getItem(TOKEN_STORAGE_KEY) || sessionStorage.getItem(TOKEN_STORAGE_KEY);
+// ---------------------------------------------------------------------------
+// Navigation & Section Rendering
+// ---------------------------------------------------------------------------
+const sectionRenderers = {
+  overview: (c) => renderOverviewSection(c, { onNavigate: navigateTo }),
+  identity: (c) => renderIdentitySection(c),
+  farms: (c) => renderFarmsSection(c, { onFarmsChanged: populateScopeSelect }),
+  fleet: (c) => renderFleetSection(c),
+  irrigation: (c) => renderIrrigationSection(c),
+  agronomy: (c) => renderAgronomySection(c),
+  safety: (c) => renderSafetySection(c, { onOpenKillswitchModal: openKillswitchModal }),
+  commercial: (c) => renderCommercialSection(c),
+  system: (c) => renderSystemSection(c)
+};
+
+async function renderCurrentSection() {
+  const id = state.activeSection;
+  const meta = SECTION_META[id] || SECTION_META.overview;
+  document.getElementById('viewTitle').textContent = meta.title;
+  document.getElementById('viewSubtitle').textContent = meta.subtitle;
+  document.title = `${meta.title} — AgriSpectra Super Admin`;
+
+  for (const panel of document.querySelectorAll('.section-panel')) {
+    const isTarget = panel.id === `section-${id}`;
+    panel.hidden = !isTarget;
+    if (isTarget) {
+      panel.classList.remove('is-entering');
+      void panel.offsetWidth;
+      panel.classList.add('is-entering');
+    }
+  }
+
+  const mount = document.getElementById(`section-${id}`);
+  const renderFn = sectionRenderers[id];
+  if (mount && renderFn) {
+    globalLoadingBar.hidden = false;
+    try {
+      await renderFn(mount);
+    } finally {
+      globalLoadingBar.hidden = true;
+    }
+  }
 }
 
+function navigateTo(sectionId) {
+  if (!SECTION_META[sectionId]) return;
+  state.activeSection = sectionId;
+  document.querySelectorAll('#sidebarNav .nav-item').forEach((btn) => {
+    if (btn.dataset.section === sectionId) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  setMobileSidebar(false);
+  renderCurrentSection();
+}
+
+document.querySelectorAll('#sidebarNav .nav-item').forEach((btn) => {
+  btn.addEventListener('click', () => navigateTo(btn.dataset.section));
+});
+
+onGlobalRefresh(() => renderCurrentSection());
+forceRefreshBtn?.addEventListener('click', async () => {
+  await populateScopeSelect();
+  await renderCurrentSection();
+  announcePolite('Console refreshed');
+});
+
 // ---------------------------------------------------------------------------
-// Sidebar Navigation
+// Tenant Scope & Time Window Selectors
 // ---------------------------------------------------------------------------
-document.querySelectorAll('.ops-nav-btn').forEach(btn => {
+async function populateScopeSelect() {
+  await refreshFarmsCache();
+  const prev = state.scopeFarmId;
+  clear(scopeFarmSelect);
+  scopeFarmSelect.appendChild(el('option', { value: '' }, 'All farms (global)'));
+  for (const f of state.farms) {
+    scopeFarmSelect.appendChild(el('option', { value: f.id, selected: prev === f.id }, `${f.name} (${f.id})`));
+  }
+  if (prev && !state.farms.some(f => f.id === prev)) {
+    state.scopeFarmId = '';
+  }
+  updateScopeChip();
+}
+
+function updateScopeChip() {
+  if (state.scopeFarmId) {
+    scopeChipLabel.textContent = getFarmLabel(state.scopeFarmId);
+    scopeChip.hidden = false;
+  } else {
+    scopeChip.hidden = true;
+  }
+}
+
+scopeFarmSelect?.addEventListener('change', () => {
+  state.scopeFarmId = scopeFarmSelect.value;
+  updateScopeChip();
+  sseStream.setFarmId(state.scopeFarmId);
+  renderCurrentSection();
+});
+
+clearScopeBtn?.addEventListener('click', () => {
+  state.scopeFarmId = '';
+  scopeFarmSelect.value = '';
+  updateScopeChip();
+  sseStream.setFarmId('');
+  renderCurrentSection();
+});
+
+timeWindowGroup?.querySelectorAll('.seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.ops-nav-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.admin-tab-panel').forEach(p => p.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+    state.timeWindow = btn.dataset.window || '24h';
+    timeWindowGroup.querySelectorAll('.seg-btn').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b === btn));
+    });
+    renderCurrentSection();
   });
 });
 
-function statusDot(label) {
-  return `<span class="status-dot-row ${escapeHtml(label)}"><span class="status-dot ${escapeHtml(label)}"></span>${escapeHtml(label)}</span>`;
-}
-
 // ---------------------------------------------------------------------------
-// Generic "load 20 more" pagination controller
-// Each section owns its own fetchPage(param) -> {items, nextParam, hasMore, total}
-// and supplies a renderRow(item) -> <tr>...</tr>. This controller just wires
-// the button/count-label/append mechanics shared by every paginated table.
+// Global 2-Step Emergency Killswitch Modal
 // ---------------------------------------------------------------------------
-function createPagination({ tbodyId, loadMoreBtnId, countLabelId, colSpan, emptyMessage, fetchPage, renderRow, onRendered }) {
-  const tbody = document.getElementById(tbodyId);
-  const loadMoreBtn = document.getElementById(loadMoreBtnId);
-  const countLabel = document.getElementById(countLabelId);
-  let items = [];
-  let param = null;
-  let hasMore = false;
-  let loading = false;
+const killswitchForm = document.getElementById('killswitchForm');
+const ksBlastRadius = document.getElementById('ksBlastRadius');
+const ksReasonInput = document.getElementById('ksReasonInput');
+const ksConfirmPhraseInput = document.getElementById('ksConfirmPhraseInput');
+const ksFormError = document.getElementById('ksFormError');
+const ksConfirmSubmitBtn = document.getElementById('ksConfirmSubmitBtn');
+let killswitchAfterCallback = null;
 
-  function updateCountLabel(total) {
-    if (!countLabel) return;
-    countLabel.textContent = typeof total === 'number'
-      ? `Showing ${items.length} of ${total}`
-      : `${items.length} loaded`;
-  }
+async function openKillswitchModal(onDone = null) {
+  killswitchAfterCallback = onDone;
+  ksFormError.hidden = true;
+  ksConfirmPhraseInput.value = '';
+  ksReasonInput.value = '';
+  ksBlastRadius.textContent = `Checking live open valves for ${getFarmLabel(state.scopeFarmId)}…`;
+  openDialog('confirmKillswitchDialog');
 
-  async function loadPage(isFirstPage) {
-    if (loading) return;
-    loading = true;
-    if (loadMoreBtn) { loadMoreBtn.disabled = true; loadMoreBtn.textContent = 'Loading…'; }
-    try {
-      const { newItems, nextParam, more, total } = await fetchPage(isFirstPage ? null : param);
-      if (isFirstPage) {
-        items = [];
-        tbody.innerHTML = '';
-      }
-      if (items.length === 0 && newItems.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="admin-empty">${emptyMessage}</td></tr>`;
-      } else {
-        tbody.insertAdjacentHTML('beforeend', newItems.map(renderRow).join(''));
-      }
-      items = items.concat(newItems);
-      param = nextParam;
-      hasMore = Boolean(more);
-      updateCountLabel(total);
-      if (loadMoreBtn) loadMoreBtn.hidden = !hasMore;
-      if (onRendered) onRendered(items);
-    } catch (err) {
-      console.error(`[AdminPortal] Pagination failed for ${tbodyId}:`, err);
-      if (items.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="admin-empty">Failed to load - try refreshing.</td></tr>`;
-      }
-    } finally {
-      loading = false;
-      if (loadMoreBtn) { loadMoreBtn.disabled = false; loadMoreBtn.textContent = `Load ${PAGE_SIZE} more`; }
-    }
-  }
-
-  if (loadMoreBtn) loadMoreBtn.addEventListener('click', () => loadPage(false));
-
-  return { reload: () => loadPage(true), getItems: () => items };
-}
-
-// ---------------------------------------------------------------------------
-// Dashboard Loading
-// ---------------------------------------------------------------------------
-async function loadDashboard() {
-  adminMain.classList.add('active');
-  adminLoading.style.display = 'block';
-  adminLoading.textContent = 'Loading platform data… (waking up the server if it was idle, this can take up to a minute)';
-  adminContent.style.display = 'none';
-
-  let overviewRes, fleetRes;
   try {
-    [overviewRes, fleetRes] = await Promise.all([
-      apiFetch('/api/admin/platform-overview'),
-      apiFetch('/api/admin/fleet')
-    ]);
-  } catch (err) {
-    adminLoading.textContent = err.name === 'AbortError'
-      ? 'The server took too long to respond. Please reload this page and try again.'
-      : `Failed to load dashboard: ${err.message}`;
+    const fleet = await apiRequest('/api/admin/fleet', { query: { farmId: state.scopeFarmId } });
+    const openCount = fleet.openValves ?? (fleet.plots || []).filter(p => p.valve?.state === 'OPEN').length;
+    state.openValvesCount = Number(openCount) || 0;
+    const totalZones = fleet.total ?? (fleet.plots || []).length;
+    ksBlastRadius.textContent = `Target: ${getFarmLabel(state.scopeFarmId)}. Blast radius: ${fmtInt(state.openValvesCount)} currently OPEN valves across ${fmtInt(totalZones)} zones will be latched CLOSED (-12V pulse) and active schedules disabled.`;
+  } catch (_) {
+    ksBlastRadius.textContent = `Target: ${getFarmLabel(state.scopeFarmId)}. Estimated open valves: ${fmtInt(state.openValvesCount)}.`;
+  }
+}
+
+globalKillswitchBtn?.addEventListener('click', () => openKillswitchModal(null));
+
+killswitchForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  ksFormError.hidden = true;
+  const phrase = ksConfirmPhraseInput.value.trim();
+  const reason = ksReasonInput.value.trim();
+  if (phrase !== 'EMERGENCY STOP') {
+    ksFormError.textContent = 'Type EMERGENCY STOP exactly to authorize hydraulic shutdown.';
+    ksFormError.hidden = false;
+    ksConfirmPhraseInput.focus();
+    return;
+  }
+  if (!reason) {
+    ksFormError.textContent = 'Provide an operational reason for the immutable audit log.';
+    ksFormError.hidden = false;
+    ksReasonInput.focus();
     return;
   }
 
-  if ([overviewRes, fleetRes].some(r => r.status === 401 || r.status === 403)) {
-    adminLoading.style.display = 'none';
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    showLoggedOut();
-    showError('Session expired or invalid. Please sign in again.');
-    return;
-  }
-
-  const overview = (await overviewRes.json()).data;
-  const fleetData = (await fleetRes.json()).data;
-
-  renderKpis(overview);
-  renderFleetTab(overview, fleetData);
-
-  await Promise.all([
-    usersPagination.reload(),
-    auditPagination.reload(),
-    devicesPagination.reload(),
-    scansPagination.reload()
-  ]);
-
-  adminLoading.style.display = 'none';
-  adminContent.style.display = 'block';
-}
-
-function renderKpis(overview) {
-  document.getElementById('kpiDownloads').textContent = overview.totalDownloads ?? 0;
-  document.getElementById('kpiUsers').textContent = overview.totalRegisteredUsers ?? 0;
-  document.getElementById('kpiFarmers').textContent = overview.totalFarmers ?? 0;
-  document.getElementById('kpiScans').textContent = overview.totalScans ?? 0;
-  document.getElementById('kpiEvents').textContent = overview.totalAppEvents ?? 0;
-
-  const eventsBody = document.getElementById('recentEventsBody');
-  const events = overview.recentAppEvents || [];
-  eventsBody.innerHTML = events.length
-    ? events.map(e => `
-        <tr>
-          <td>${escapeHtml(e.eventType)}</td>
-          <td class="mono">${escapeHtml(e.email || '—')}</td>
-          <td class="mono">${escapeHtml(e.clientTimestamp || e.createdAt || '—')}</td>
-        </tr>
-      `).join('')
-    : `<tr><td colspan="3" class="admin-empty">No app events logged yet</td></tr>`;
-}
-
-// ---------------------------------------------------------------------------
-// User Directory (20 at a time; search re-queries the server, not a
-// client-side filter over already-loaded rows, since the full list is no
-// longer downloaded up front)
-// ---------------------------------------------------------------------------
-let currentUserSearch = '';
-
-const usersPagination = createPagination({
-  tbodyId: 'userDirectoryBody',
-  loadMoreBtnId: 'usersLoadMoreBtn',
-  countLabelId: 'usersCountLabel',
-  colSpan: 6,
-  emptyMessage: 'No users found',
-  renderRow: (u) => `
-    <tr>
-      <td>${escapeHtml(u.name || u.displayName || '—')}</td>
-      <td class="mono">${escapeHtml(u.email || '—')}</td>
-      <td><span class="role-badge">${escapeHtml(u.role || 'unknown')}</span></td>
-      <td class="mono">${escapeHtml((u.assignedFarms || []).join(', ') || '—')}</td>
-      <td class="mono">${escapeHtml(u.lastActive ? new Date(u.lastActive).toLocaleString() : '—')}</td>
-      <td><button class="btn btn-outline btn-xs role-change-btn" data-uid="${escapeHtml(u.uid || u.id)}" data-name="${escapeHtml(u.name || u.email)}" data-role="${escapeHtml(u.role)}">Change role</button></td>
-    </tr>
-  `,
-  fetchPage: async (offset) => {
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset || 0) });
-    if (currentUserSearch) params.set('search', currentUserSearch);
-    const res = await apiFetch(`/api/admin/users?${params.toString()}`);
-    const body = await res.json();
-
-    const roleEl = document.getElementById('roleBreakdown');
-    const roles = body.rolesBreakdown || {};
-    roleEl.innerHTML = Object.entries(roles).map(([role, count]) =>
-      `<span class="breakdown-pill">${escapeHtml(role)}: <b>${count}</b></span>`).join('') || '<span class="admin-empty">No data</span>';
-
-    return {
-      newItems: body.data || [],
-      nextParam: (Number(body.offset) || 0) + (Number(body.limit) || PAGE_SIZE),
-      more: Boolean(body.hasMore),
-      total: body.totalMatching
-    };
-  },
-  onRendered: () => {
-    document.querySelectorAll('.role-change-btn').forEach(btn => {
-      btn.onclick = () => openRoleModal(btn.dataset.uid, btn.dataset.name, btn.dataset.role);
-    });
-  }
-});
-
-let userSearchDebounceId = null;
-document.getElementById('userSearchInput').addEventListener('input', (e) => {
-  clearTimeout(userSearchDebounceId);
-  userSearchDebounceId = setTimeout(() => {
-    currentUserSearch = e.target.value.trim();
-    usersPagination.reload();
-  }, 300);
-});
-
-// ---------------------------------------------------------------------------
-// Role Change Modal
-// ---------------------------------------------------------------------------
-const roleModalOverlay = document.getElementById('roleModalOverlay');
-let roleModalTargetUid = null;
-
-function openRoleModal(uid, name, currentRole) {
-  roleModalTargetUid = uid;
-  document.getElementById('roleModalUserLabel').textContent = `Changing role for: ${name}`;
-  document.getElementById('roleModalSelect').value = (currentRole || 'field_operator').toLowerCase();
-  roleModalOverlay.classList.add('open');
-}
-
-document.getElementById('roleModalCancelBtn').addEventListener('click', () => roleModalOverlay.classList.remove('open'));
-
-document.getElementById('roleModalConfirmBtn').addEventListener('click', async () => {
-  const newRole = document.getElementById('roleModalSelect').value;
-  const btn = document.getElementById('roleModalConfirmBtn');
-  btn.disabled = true;
-  btn.textContent = 'Saving…';
+  ksConfirmSubmitBtn.disabled = true;
   try {
-    const res = await apiFetch('/api/admin/users/role', {
+    const res = await apiRequest('/api/admin/emergency-killswitch', {
       method: 'POST',
-      body: { userId: roleModalTargetUid, newRole, updatedBy: 'admin_dashboard' }
+      body: {
+        farmId: state.scopeFarmId || undefined,
+        reason,
+        confirmPhrase: phrase
+      }
     });
-    const body = await res.json();
-    if (!res.ok || !body.success) {
-      alert(body.error || 'Failed to update role.');
-      return;
-    }
-    roleModalOverlay.classList.remove('open');
-    await usersPagination.reload();
+    closeDialog('confirmKillswitchDialog');
+    const summary = `Emergency stop executed: ${fmtInt(res.closedValvesCount)} valves closed across ${fmtInt(res.affectedFarmsCount)} farm(s). Incident ${res.incidentId || ''}`;
+    showToast(summary, 'critical');
+    announceAlert(summary);
+    state.openValvesCount = 0;
+    if (killswitchAfterCallback) killswitchAfterCallback();
+    await renderCurrentSection();
   } catch (err) {
-    alert(`Failed to update role: ${err.message}`);
+    ksFormError.textContent = err.message;
+    ksFormError.hidden = false;
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Save role';
+    ksConfirmSubmitBtn.disabled = false;
   }
 });
 
 // ---------------------------------------------------------------------------
-// Tab 2: Hardware Fleet - scans (paginated) + valve zone grid
+// Auth Flow & Session Lifecycle
 // ---------------------------------------------------------------------------
-function renderFleetTab(overview, fleetData) {
-  const zoneGrid = document.getElementById('zoneGrid');
-  const zones = fleetData?.zones || [];
-  zoneGrid.innerHTML = zones.length
-    ? zones.map(z => `
-        <div class="zone-card">
-          <h4>${escapeHtml(z.zoneName || z.plotId)}</h4>
-          ${statusDot(z.valve?.state || 'CLOSED')}
-          <div class="zone-meta">Valve ${escapeHtml(z.valve?.id || '')} · Delivered ${(z.totalLitersDelivered ?? 0).toLocaleString()} L</div>
-        </div>
-      `).join('')
-    : '<div class="admin-empty">No zones configured</div>';
+function showLoginError(msg) {
+  loginErrorMsg.textContent = msg;
+  loginErrorMsg.hidden = false;
 }
 
-const scansPagination = createPagination({
-  tbodyId: 'recentScansBody',
-  loadMoreBtnId: 'scansLoadMoreBtn',
-  countLabelId: 'scansCountLabel',
-  colSpan: 5,
-  emptyMessage: 'No scans recorded yet',
-  renderRow: (s) => `
-    <tr>
-      <td class="mono">${escapeHtml(s.scanId || s.id)}</td>
-      <td class="mono">${escapeHtml(s.farmId || '—')}</td>
-      <td>${escapeHtml(s.plantNumber || s.plantName || '—')}</td>
-      <td class="mono">${escapeHtml(s.timestamp || s.syncedAt || '—')}</td>
-      <td class="mono">${escapeHtml(s.chemometrics?.vitalityScore ?? '—')}</td>
-    </tr>
-  `,
-  fetchPage: async (cursor) => {
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-    if (cursor) params.set('cursor', cursor);
-    const res = await apiFetch(`/api/admin/scan-reports?${params.toString()}`);
-    const body = await res.json();
-
-    const sourceEl = document.getElementById('scanSourceBreakdown');
-    const sources = body.bySource || {};
-    sourceEl.innerHTML = Object.entries(sources).map(([src, count]) =>
-      `<span class="breakdown-pill">${escapeHtml(src)}: <b>${count}</b></span>`).join('');
-
-    return { newItems: body.data || [], nextParam: body.cursor, more: Boolean(body.hasMore), total: body.totalScans };
-  }
-});
-
-document.getElementById('downloadCsvBtn').addEventListener('click', async () => {
-  if (!currentToken) return;
-  const res = await apiFetch('/api/admin/scan-reports?format=csv&limit=1000');
-  if (!res.ok) {
-    alert('Failed to download scan report CSV.');
-    return;
-  }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `agrispectra_scan_reports_${Date.now()}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-});
-
-// ---------------------------------------------------------------------------
-// Tab 3: Hydraulic Safety - killswitch + paginated audit trail
-// ---------------------------------------------------------------------------
-const auditPagination = createPagination({
-  tbodyId: 'auditLogBody',
-  loadMoreBtnId: 'auditLoadMoreBtn',
-  countLabelId: 'auditCountLabel',
-  colSpan: 5,
-  emptyMessage: 'No audit events yet',
-  renderRow: (l) => `
-    <tr>
-      <td>${escapeHtml(l.severity)}</td>
-      <td>${escapeHtml(l.category)}</td>
-      <td>${escapeHtml(l.action)}</td>
-      <td class="mono">${escapeHtml(l.actor)}</td>
-      <td class="mono">${escapeHtml(l.timestamp ? new Date(l.timestamp).toLocaleString() : '—')}</td>
-    </tr>
-  `,
-  fetchPage: async (cursor) => {
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-    if (cursor) params.set('before', cursor);
-    const res = await apiFetch(`/api/admin/audit-logs?${params.toString()}`);
-    const body = await res.json();
-    return { newItems: body.data || [], nextParam: body.nextCursor, more: Boolean(body.hasMore) };
-  }
-});
-
-const killswitchModalOverlay = document.getElementById('killswitchModalOverlay');
-document.getElementById('killswitchBtn').addEventListener('click', () => killswitchModalOverlay.classList.add('open'));
-document.getElementById('killswitchModalCancelBtn').addEventListener('click', () => killswitchModalOverlay.classList.remove('open'));
-
-document.getElementById('killswitchModalConfirmBtn').addEventListener('click', async () => {
-  const btn = document.getElementById('killswitchModalConfirmBtn');
-  btn.disabled = true;
-  btn.textContent = 'Shutting down…';
-  try {
-    const res = await apiFetch('/api/admin/emergency-killswitch', {
-      method: 'POST',
-      body: { operatorId: 'admin_dashboard', reason: 'Manual 1-tap killswitch via Admin Portal' }
-    });
-    const body = await res.json();
-    if (!res.ok || !body.success) {
-      alert(body.error || 'Killswitch failed.');
-      return;
-    }
-    document.getElementById('lastKillswitchInfo').textContent =
-      `Last triggered: ${new Date(body.data.timestamp).toLocaleString()} — ${body.data.closedCount} zones closed.`;
-    killswitchModalOverlay.classList.remove('open');
-    await auditPagination.reload();
-    document.querySelector('.ops-nav-btn[data-tab="hydraulic"]').click();
-  } catch (err) {
-    alert(`Killswitch request failed: ${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Confirm shutdown';
-  }
-});
-
-// ---------------------------------------------------------------------------
-// Tab 4: ESP32 Device Registry (provisioning / block / unblock)
-// ---------------------------------------------------------------------------
-const devicesPagination = createPagination({
-  tbodyId: 'deviceRegistryBody',
-  loadMoreBtnId: 'devicesLoadMoreBtn',
-  countLabelId: 'devicesCountLabel',
-  colSpan: 6,
-  emptyMessage: 'No devices have registered yet',
-  renderRow: (d) => {
-    const statusLabel = d.blocked ? 'BLOCKED' : (d.status || 'UNASSIGNED');
-    const plotLabel = (d.farmId && d.plotId) ? `${d.farmId} / ${d.plotId}` : '—';
-    const lastSeen = d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : '—';
-    return `
-      <tr>
-        <td class="mono">${escapeHtml(d.deviceId)}</td>
-        <td>${statusDot(statusLabel)}</td>
-        <td class="mono">${escapeHtml(plotLabel)}</td>
-        <td class="mono">${escapeHtml(d.firmwareVersion || '—')}</td>
-        <td class="mono">${escapeHtml(lastSeen)}</td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-outline btn-xs device-assign-btn" data-device-id="${escapeHtml(d.deviceId)}" data-farm-id="${escapeHtml(d.farmId || '')}" data-plot-id="${escapeHtml(d.plotId || '')}">
-            ${d.status === 'ASSIGNED' ? 'Reassign' : 'Assign'}
-          </button>
-          <button class="btn btn-outline btn-xs device-block-btn" data-device-id="${escapeHtml(d.deviceId)}" data-blocked="${d.blocked ? '1' : '0'}">
-            ${d.blocked ? 'Unblock' : 'Block'}
-          </button>
-        </td>
-      </tr>
-    `;
-  },
-  fetchPage: async (offset) => {
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset || 0) });
-    const res = await apiFetch(`/api/admin/devices?${params.toString()}`);
-    const body = await res.json();
-    return {
-      newItems: body.data || [],
-      nextParam: (Number(body.offset) || 0) + (Number(body.limit) || PAGE_SIZE),
-      more: Boolean(body.hasMore),
-      total: body.totalMatching
-    };
-  },
-  onRendered: () => {
-    document.querySelectorAll('.device-assign-btn').forEach(btn => {
-      btn.onclick = () => openAssignModal(btn.dataset.deviceId, btn.dataset.farmId, btn.dataset.plotId);
-    });
-    document.querySelectorAll('.device-block-btn').forEach(btn => {
-      btn.onclick = () => toggleDeviceBlock(btn.dataset.deviceId, btn.dataset.blocked === '1');
-    });
-  }
-});
-
-document.getElementById('refreshDevicesBtn').addEventListener('click', () => devicesPagination.reload());
-
-const assignModalOverlay = document.getElementById('assignModalOverlay');
-let assignModalDeviceId = null;
-
-function openAssignModal(deviceId, farmId, plotId) {
-  assignModalDeviceId = deviceId;
-  document.getElementById('assignModalDeviceLabel').textContent = `Assigning device: ${deviceId}`;
-  document.getElementById('assignModalFarmId').value = farmId || 'farm-valley-1';
-  document.getElementById('assignModalPlotId').value = plotId || '';
-  assignModalOverlay.classList.add('open');
+function showAuthenticatedShell() {
+  loginView.hidden = true;
+  appShell.hidden = false;
 }
 
-document.getElementById('assignModalCancelBtn').addEventListener('click', () => assignModalOverlay.classList.remove('open'));
-
-document.getElementById('assignModalConfirmBtn').addEventListener('click', async () => {
-  const farmId = document.getElementById('assignModalFarmId').value.trim();
-  const plotId = document.getElementById('assignModalPlotId').value.trim();
-  if (!farmId || !plotId) {
-    alert('Farm ID and Plot ID are both required.');
-    return;
+function showLoginScreen(errorMessage = '') {
+  sseStream.stop();
+  clearTimeout(streamRefreshTimer);
+  pendingSseRefresh = false;
+  setMobileSidebar(false);
+  for (const dlg of document.querySelectorAll('dialog[open]')) {
+    dlg.close('logout');
   }
+  loginPassword.value = '';
+  appShell.hidden = true;
+  loginView.hidden = false;
+  if (errorMessage) showLoginError(errorMessage);
+}
 
-  const btn = document.getElementById('assignModalConfirmBtn');
-  btn.disabled = true;
-  btn.textContent = 'Assigning…';
-  try {
-    const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(assignModalDeviceId)}/assign`, {
-      method: 'POST',
-      body: { farmId, plotId }
-    });
-    const body = await res.json();
-    if (!res.ok || !body.success) {
-      alert(body.error || 'Failed to assign device.');
-      return;
-    }
-    assignModalOverlay.classList.remove('open');
-    await devicesPagination.reload();
-    document.querySelector('.ops-nav-btn[data-tab="commercial"]').click();
-  } catch (err) {
-    alert(`Failed to assign device: ${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Assign device';
-  }
+setUnauthorizedHandler(() => {
+  clearAuthToken();
+  if (!loginView.hidden) return;
+  showLoginScreen('Your administrator session expired or was revoked. Please sign in again.');
 });
 
-async function toggleDeviceBlock(deviceId, isCurrentlyBlocked) {
-  const action = isCurrentlyBlocked ? 'unblock' : 'block';
-  if (!isCurrentlyBlocked && !confirm(`Block device ${deviceId}? It will be forced closed and stop reporting state until unblocked.`)) {
-    return;
-  }
+let commandSearchInitialized = false;
+
+async function bootstrapConsole() {
+  showAuthenticatedShell();
+  globalLoadingBar.hidden = false;
   try {
-    const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(deviceId)}/${action}`, { method: 'POST' });
-    const body = await res.json();
-    if (!res.ok || !body.success) {
-      alert(body.error || `Failed to ${action} device.`);
-      return;
+    const me = await apiRequest('/api/admin/me');
+    state.user = me.user || { name: 'Platform Admin', role: 'superadmin' };
+    document.getElementById('sidebarUserName').textContent = state.user.name || state.user.email || 'Platform Admin';
+    document.getElementById('sidebarUserRole').textContent = state.user.role || 'superadmin';
+
+    await populateScopeSelect();
+    sseStream.start(state.scopeFarmId);
+    if (!commandSearchInitialized) {
+      initCommandSearch({ onNavigate: navigateTo });
+      commandSearchInitialized = true;
     }
-    await devicesPagination.reload();
-    document.querySelector('.ops-nav-btn[data-tab="commercial"]').click();
+    await renderCurrentSection();
   } catch (err) {
-    alert(`Failed to ${action} device: ${err.message}`);
+    clearAuthToken();
+    showLoginScreen(err.message);
+  } finally {
+    globalLoadingBar.hidden = true;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Auto-login if a remembered token exists
-// ---------------------------------------------------------------------------
-const existingToken = getStoredToken();
+loginForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  loginErrorMsg.hidden = true;
+  const username = document.getElementById('loginUsername').value.trim();
+  const password = loginPassword.value;
+  if (!username || !password) {
+    showLoginError('Enter both administrator username and password.');
+    return;
+  }
+
+  const orig = loginSubmitBtn.textContent;
+  loginSubmitBtn.disabled = true;
+  loginSubmitBtn.textContent = 'Signing in…';
+
+  try {
+    const res = await loginAdmin(username, password);
+    loginPassword.value = '';
+    setAuthToken(res.token, rememberMeCheckbox.checked);
+    await bootstrapConsole();
+  } catch (err) {
+    showLoginError(err.name === 'AbortError'
+      ? 'The backend server took too long to respond while waking up. Try again.'
+      : err.message);
+  } finally {
+    loginSubmitBtn.disabled = false;
+    loginSubmitBtn.textContent = orig;
+  }
+});
+
+signOutBtn?.addEventListener('click', () => {
+  clearAuthToken();
+  state.user = null;
+  state.farms = [];
+  state.crops = [];
+  state.liveFeed = [];
+  state.openValvesCount = 0;
+  resetCommandSearch();
+  showLoginScreen();
+});
+
+// Auto-restore remembered session without altering storage persistence
+const existingToken = restoreStoredToken();
 if (existingToken) {
-  currentToken = existingToken;
-  showLoggedIn();
-  loadDashboard();
+  bootstrapConsole();
 } else {
-  showLoggedOut();
+  showLoginScreen();
 }

@@ -17,6 +17,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { firestoreClient } from '../services/firestoreClient.js';
+import { adminConsoleService } from '../services/adminConsoleService.js';
 import { deviceLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
@@ -59,14 +60,14 @@ async function resolveDevice(req, res) {
 
 /**
  * POST /api/devices/register
- * Body: { deviceId, firmwareVersion? }
+ * Body: { deviceId, firmwareVersion?, macAddress? }
  * Header: X-Enrollment-Key (shared, low-privilege - only creates a dormant record)
  * Idempotent: calling again for an already-known device just returns its existing token.
  */
 router.post('/devices/register', deviceLimiter, async (req, res) => {
   if (!checkEnrollmentKey(req, res)) return;
 
-  const { deviceId, firmwareVersion } = req.body || {};
+  const { deviceId, firmwareVersion, macAddress } = req.body || {};
   if (!deviceId) {
     return res.status(400).json({ success: false, error: 'deviceId is required.' });
   }
@@ -74,11 +75,13 @@ router.post('/devices/register', deviceLimiter, async (req, res) => {
   try {
     const cleanId = String(deviceId).slice(0, 80);
     const existing = await firestoreClient.getDoc(`devices/${cleanId}`);
+    const nowIso = new Date().toISOString();
 
     if (existing) {
       await firestoreClient.updateDocument(`devices/${cleanId}`, {
-        lastSeenAt: new Date().toISOString(),
-        firmwareVersion: firmwareVersion || existing.firmwareVersion || null
+        lastSeenAt: nowIso,
+        firmwareVersion: firmwareVersion || existing.firmwareVersion || null,
+        ...(macAddress ? { macAddress } : {})
       });
       return res.status(200).json({
         success: true,
@@ -96,11 +99,21 @@ router.post('/devices/register', deviceLimiter, async (req, res) => {
       blocked: false,
       farmId: null,
       plotId: null,
+      macAddress: macAddress || null,
       firmwareVersion: firmwareVersion || null,
-      registeredAt: new Date().toISOString(),
+      registeredAt: nowIso,
       assignedAt: null,
-      lastSeenAt: new Date().toISOString()
+      lastSeenAt: nowIso
     }, { merge: true });
+
+    adminConsoleService.emitEvent('device_event', {
+      deviceId: cleanId,
+      action: 'REGISTERED',
+      farmId: null,
+      plotId: null,
+      status: 'UNASSIGNED'
+    });
+    adminConsoleService.emitInvalidation('devices', null, 'device_registered');
 
     res.status(201).json({ success: true, status: 'UNASSIGNED', authToken, farmId: null, plotId: null });
   } catch (error) {
@@ -121,7 +134,17 @@ router.get('/devices/command', deviceLimiter, async (req, res) => {
   const { deviceId, deviceData } = resolved;
 
   try {
-    await firestoreClient.updateDocument(`devices/${deviceId}`, { lastSeenAt: new Date().toISOString() });
+    const devPatch = { lastSeenAt: new Date().toISOString() };
+    if (req.query.rssiDbm !== undefined && Number.isFinite(Number(req.query.rssiDbm))) {
+      devPatch.rssiDbm = Number(req.query.rssiDbm);
+    }
+    if (req.query.batteryMv !== undefined && Number.isFinite(Number(req.query.batteryMv))) {
+      devPatch.batteryMv = Number(req.query.batteryMv);
+    }
+    if (req.query.uptimeSeconds !== undefined && Number.isFinite(Number(req.query.uptimeSeconds))) {
+      devPatch.uptimeSeconds = Number(req.query.uptimeSeconds);
+    }
+    await firestoreClient.updateDocument(`devices/${deviceId}`, devPatch);
 
     if (deviceData.blocked === true || deviceData.status !== 'ASSIGNED' || !deviceData.farmId || !deviceData.plotId) {
       return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
@@ -139,6 +162,7 @@ router.get('/devices/command', deviceLimiter, async (req, res) => {
       farmId: deviceData.farmId,
       plotId: deviceData.plotId,
       valveState: valve.state === 'OPEN' ? 'OPEN' : 'CLOSED',
+      commandNonce: valve.commandNonce ?? 0,
       timerEnd: valve.timerEnd || null,
       serverTime: new Date().toISOString()
     });
@@ -149,7 +173,7 @@ router.get('/devices/command', deviceLimiter, async (req, res) => {
 
 /**
  * POST /api/devices/ack
- * Body: { deviceId, hardwareState: "OPEN"|"CLOSED", batteryMv?, rssiDbm? }
+ * Body: { deviceId, hardwareState: "OPEN"|"CLOSED", batteryMv?, rssiDbm?, pressureBar?, uptimeSeconds?, ackLatencyMs? }
  * Header: X-Device-Api-Key: <device's own authToken>
  * Reported by the ESP32 right after it actuates the relay. farmId/plotId are
  * resolved server-side from the device's assignment - never trusted from the client.
@@ -159,7 +183,7 @@ router.post('/devices/ack', deviceLimiter, async (req, res) => {
   if (!resolved) return;
   const { deviceId, deviceData } = resolved;
 
-  const { hardwareState, batteryMv, rssiDbm } = req.body || {};
+  const { hardwareState, batteryMv, rssiDbm, pressureBar, uptimeSeconds, ackLatencyMs } = req.body || {};
   if (!hardwareState) {
     return res.status(400).json({ success: false, error: 'hardwareState is required.' });
   }
@@ -169,25 +193,141 @@ router.post('/devices/ack', deviceLimiter, async (req, res) => {
   }
 
   const normalizedState = String(hardwareState).toUpperCase() === 'OPEN' ? 'OPEN' : 'CLOSED';
+  const nowIso = new Date().toISOString();
 
   try {
+    const [plot, settingsRes] = await Promise.all([
+      firestoreClient.getDoc(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`).catch(() => null),
+      adminConsoleService.getSettings().catch(() => ({ settings: {} }))
+    ]);
+
+    const settings = settingsRes?.settings || {};
+    const overpressureMaxBar = Number(settings.overpressureMaxBar) || 3.2;
+    const lowPressureMinBar = Number(settings.lowPressureMinBar) || 0.4;
+    const offlineThresholdMs = (Number(settings.offlineThresholdSec) || 180) * 1000;
+    const desiredState = plot?.valve?.desiredState || plot?.valve?.state || null;
+    const commandNonce = plot?.valve?.commandNonce ?? null;
+
     const valveUpdate = {
       hardwareState: normalizedState,
       deviceOnline: true,
       deviceId,
-      lastDeviceAckAt: new Date().toISOString()
+      lastDeviceAckAt: nowIso
     };
-    if (batteryMv !== undefined) valveUpdate.batteryMv = Number(batteryMv);
-    if (rssiDbm !== undefined) valveUpdate.rssiDbm = Number(rssiDbm);
+    const devicePatch = {
+      lastSeenAt: nowIso,
+      lastAckAt: nowIso,
+      hardwareState: normalizedState,
+      desiredState,
+      updatedAt: nowIso
+    };
+
+    if (batteryMv !== undefined && Number.isFinite(Number(batteryMv))) {
+      valveUpdate.batteryMv = Number(batteryMv);
+      devicePatch.batteryMv = Number(batteryMv);
+    }
+    if (rssiDbm !== undefined && Number.isFinite(Number(rssiDbm))) {
+      valveUpdate.rssiDbm = Number(rssiDbm);
+      devicePatch.rssiDbm = Number(rssiDbm);
+    }
+    if (pressureBar !== undefined && Number.isFinite(Number(pressureBar))) {
+      valveUpdate.pressureBar = Number(pressureBar);
+      devicePatch.pressureBar = Number(pressureBar);
+    }
+    if (uptimeSeconds !== undefined && Number.isFinite(Number(uptimeSeconds))) {
+      devicePatch.uptimeSeconds = Number(uptimeSeconds);
+    }
+
+    const telId = `tel_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const telemetryRecord = {
+      id: telId,
+      deviceId,
+      farmId: deviceData.farmId,
+      plotId: deviceData.plotId,
+      hardwareState: normalizedState,
+      desiredState,
+      batteryMv: devicePatch.batteryMv ?? null,
+      rssiDbm: devicePatch.rssiDbm ?? null,
+      pressureBar: devicePatch.pressureBar ?? null,
+      uptimeSeconds: devicePatch.uptimeSeconds ?? null,
+      ackLatencyMs: ackLatencyMs !== undefined && Number.isFinite(Number(ackLatencyMs)) ? Number(ackLatencyMs) : null,
+      source: 'ESP32_ACK',
+      timestamp: nowIso
+    };
 
     // Nested object, not a dotted key: firestoreClient.updateDocument() uses
-    // set(..., {merge:true}), which deep-merges nested maps - a dotted string
-    // key like 'valve.hardwareState' would instead create a literal top-level
-    // field containing a dot, since merge (unlike update()) doesn't parse
-    // dotted strings as field paths.
-    await firestoreClient.updateDocument(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`, { valve: valveUpdate });
+    // set(..., {merge:true}), which deep-merges nested maps.
+    await Promise.all([
+      firestoreClient.updateDocument(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`, { valve: valveUpdate }),
+      firestoreClient.setDocument(`devices/${deviceId}`, devicePatch, { merge: true }),
+      firestoreClient.setDocument(`telemetry_logs/${telId}`, telemetryRecord, { merge: false })
+    ]);
 
-    res.status(200).json({ success: true, message: `Hardware ack recorded: ${normalizedState}` });
+    adminConsoleService.emitEvent('valve_ack', {
+      farmId: deviceData.farmId,
+      plotId: deviceData.plotId,
+      deviceId,
+      state: normalizedState,
+      desiredState: desiredState || normalizedState,
+      hardwareState: normalizedState,
+      commandNonce
+    });
+
+    adminConsoleService.emitEvent('device_event', {
+      deviceId,
+      action: 'ACK',
+      farmId: deviceData.farmId,
+      plotId: deviceData.plotId,
+      status: deviceData.status
+    });
+
+    // Anomaly safety checks (overpressure, low pressure while open, offline-while-open / mismatch)
+    const parsedPressure = devicePatch.pressureBar;
+    if (parsedPressure !== undefined) {
+      if (parsedPressure > overpressureMaxBar) {
+        await adminConsoleService.createSafetyIncident({
+          severity: 'CRITICAL',
+          type: 'OVERPRESSURE',
+          farmId: deviceData.farmId,
+          plotId: deviceData.plotId,
+          deviceId,
+          message: `Mainline overpressure (${parsedPressure} Bar > ${overpressureMaxBar} Bar max) reported by ${deviceId}`
+        }, deviceId).catch(() => {});
+      } else if (normalizedState === 'OPEN' && parsedPressure < lowPressureMinBar) {
+        await adminConsoleService.createSafetyIncident({
+          severity: 'HIGH',
+          type: 'LOW_PRESSURE',
+          farmId: deviceData.farmId,
+          plotId: deviceData.plotId,
+          deviceId,
+          message: `Low line pressure (${parsedPressure} Bar < ${lowPressureMinBar} Bar min) while valve OPEN on ${deviceId}`
+        }, deviceId).catch(() => {});
+      }
+    }
+
+    const prevSeenMs = deviceData.lastSeenAt ? new Date(deviceData.lastSeenAt).getTime() : 0;
+    const wasOffline = prevSeenMs > 0 && (Date.now() - prevSeenMs) > offlineThresholdMs;
+    if (normalizedState === 'OPEN' && wasOffline) {
+      await adminConsoleService.createSafetyIncident({
+        severity: 'HIGH',
+        type: 'OFFLINE_WHILE_OPEN',
+        farmId: deviceData.farmId,
+        plotId: deviceData.plotId,
+        deviceId,
+        message: `Device ${deviceId} reconnected after offline gap while valve reported OPEN`
+      }, deviceId).catch(() => {});
+    } else if (normalizedState === 'OPEN' && desiredState === 'CLOSED') {
+      await adminConsoleService.createSafetyIncident({
+        severity: 'HIGH',
+        type: 'VALVE_STATE_MISMATCH',
+        farmId: deviceData.farmId,
+        plotId: deviceData.plotId,
+        deviceId,
+        message: `Hardware mismatch on ${deviceId}: hardwareState=OPEN while desiredState=CLOSED`
+      }, deviceId).catch(() => {});
+    }
+
+    res.status(200).json({ success: true, message: `Hardware ack recorded: ${normalizedState}`, telemetryId: telId });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

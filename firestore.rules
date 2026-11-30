@@ -110,6 +110,66 @@ rules_version = '2';
 //    - status: string (1..50 chars) [optional]
 //    - createdAt: timestamp [optional, immutable]
 //    - updatedAt: timestamp [optional]
+//
+// 8. Collection: userPreferences/{userId}
+//    - userId: string (UID, 1..128 chars, == userId) [required, immutable]
+//    - theme: string (1..40 chars) [optional]
+//    - telemetryRefreshRateMs: number (250..3600000) [optional]
+//    - preferredPlotId: string (1..50 chars) [optional]
+//    - notificationsEnabled: bool [optional]
+//    - offlineAutoSync: bool [optional]
+//    - unitSystem: string ('metric' | 'imperial') [optional]
+//    - language: string (2..20 chars) [optional]
+//    - autoRecommendationApproval: bool [optional]
+//    - hapticFeedback: bool [optional]
+//    - farmTargets: map { targetVwcPercent: 0..100, dailyWaterBudgetLiters: 0..10000000 } [optional]
+//    - solenoidPulseMs: number (10..5000) [optional]
+//    - minOpenValves: int (0..6) [optional]
+//    - glareMode: bool [optional]
+//    - createdAt: timestamp [optional, immutable]
+//    - updatedAt: timestamp [required]
+//
+// 9. Collection: support_tickets/{ticketId}
+//    - ticketId: string (1..100 chars) [optional]
+//    - reporterUid: string (UID, 1..128 chars) [required, immutable]
+//    - reporterEmail: string (RFC regex validated, 5..254 chars) [optional]
+//    - reporterName: string (0..100 chars) [optional]
+//    - farmId: string (1..100 chars) [optional, immutable for non-admin]
+//    - plotId: string (1..50 chars) [optional]
+//    - deviceId: string (1..100 chars) [optional]
+//    - category: string (1..50 chars) [optional]
+//    - priority: string ('LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | lowercase equivalents) [optional]
+//    - subject: string (1..200 chars) [required]
+//    - description: string (1..4000 chars) [required]
+//    - status: string ('OPEN' | 'IN_PROGRESS' | 'WAITING_ON_USER' | 'RESOLVED' | 'CLOSED' | lowercase equivalents) [required]
+//    - assignedTo: string (0..128 chars) [optional, admin-only]
+//    - resolution: string (0..2000 chars) [optional, admin-only]
+//    - adminNotes: string (0..2000 chars) [optional, admin-only]
+//    - attachments: list of https:// or gs:// URLs (max 5, each <= 500 chars) [optional]
+//    - createdAt: timestamp [required, immutable]
+//    - updatedAt: timestamp [optional]
+//    - resolvedAt: timestamp [optional, admin-only]
+//
+// 10. Collection: subscriptions/{farmId}
+//    - farmId: string (1..100 chars, == farmId) [required, immutable]
+//    - planId: string (1..100 chars) [required]
+//    - status: string ('ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'EXPIRED' | 'CANCELLED' | lowercase equivalents) [required]
+//    - tier, billingCycle, amountInr, amountUsd, currency, maxZones, maxScansPerMonth, seats, trialEndsAt, currentPeriodStart, currentPeriodEnd, autoRenew, paymentProvider, externalSubscriptionId, updatedBy, createdAt, updatedAt
+//
+// 11. Server / Admin-Only Collections (Admin SDK writes only; read restricted to isAdmin()):
+//    - audit_logs/{logId}
+//    - safety_incidents/{incidentId}
+//    - subscription_plans/{planId}
+//    - firmware_releases/{releaseId}
+//    - ota_jobs/{jobId}
+//    - platformConfig/{docId} (adminCredentials doc additionally blocked from client SDK reads)
+//    - devices/{deviceId}
+//    - telemetry_logs/{logId}
+//    - irrigation_schedules/{scheduleId}
+//    - peripherals/{peripheralId}
+//
+// 12. Health Probe / Unknown Collections:
+//    - _healthCheck and any unmapped collection paths remain denied by root default-deny.
 // ===============================================================
 
 service cloud.firestore {
@@ -483,6 +543,130 @@ service cloud.firestore {
              (!('uid' in data) || data.uid == userId);
     }
 
+    // User Preferences Validator (userPreferences/{userId})
+    function isValidFarmTargets(targets) {
+      return targets is map &&
+             targets.keys().hasOnly(['targetVwcPercent', 'dailyWaterBudgetLiters']) &&
+             (!('targetVwcPercent' in targets) || (targets.targetVwcPercent is number && targets.targetVwcPercent >= 0.0 && targets.targetVwcPercent <= 100.0)) &&
+             (!('dailyWaterBudgetLiters' in targets) || (targets.dailyWaterBudgetLiters is number && targets.dailyWaterBudgetLiters >= 0.0 && targets.dailyWaterBudgetLiters <= 10000000.0));
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['userId', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'theme', 'telemetryRefreshRateMs', 'preferredPlotId',
+               'notificationsEnabled', 'offlineAutoSync', 'unitSystem', 'language',
+               'autoRecommendationApproval', 'hapticFeedback', 'farmTargets',
+               'solenoidPulseMs', 'minOpenValves', 'glareMode', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId &&
+             data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.updatedAt is timestamp &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+             (!('theme' in data) || data.theme == null || (data.theme is string && data.theme.size() >= 1 && data.theme.size() <= 40)) &&
+             (!('telemetryRefreshRateMs' in data) || data.telemetryRefreshRateMs == null || (data.telemetryRefreshRateMs is number && data.telemetryRefreshRateMs >= 250 && data.telemetryRefreshRateMs <= 3600000)) &&
+             (!('preferredPlotId' in data) || data.preferredPlotId == null || (data.preferredPlotId is string && data.preferredPlotId.size() >= 1 && data.preferredPlotId.size() <= 50)) &&
+             (!('notificationsEnabled' in data) || data.notificationsEnabled == null || data.notificationsEnabled is bool) &&
+             (!('offlineAutoSync' in data) || data.offlineAutoSync == null || data.offlineAutoSync is bool) &&
+             (!('unitSystem' in data) || data.unitSystem == null || data.unitSystem in ['metric', 'imperial']) &&
+             (!('language' in data) || data.language == null || (data.language is string && data.language.size() >= 2 && data.language.size() <= 20)) &&
+             (!('autoRecommendationApproval' in data) || data.autoRecommendationApproval == null || data.autoRecommendationApproval is bool) &&
+             (!('hapticFeedback' in data) || data.hapticFeedback == null || data.hapticFeedback is bool) &&
+             (!('farmTargets' in data) || data.farmTargets == null || isValidFarmTargets(data.farmTargets)) &&
+             (!('solenoidPulseMs' in data) || data.solenoidPulseMs == null || (data.solenoidPulseMs is number && data.solenoidPulseMs >= 10 && data.solenoidPulseMs <= 5000)) &&
+             (!('minOpenValves' in data) || data.minOpenValves == null || (data.minOpenValves is int && data.minOpenValves >= 0 && data.minOpenValves <= 6)) &&
+             (!('glareMode' in data) || data.glareMode == null || data.glareMode is bool);
+    }
+
+    // Support Ticket Validators (support_tickets/{ticketId})
+    function isValidTicketAttachmentUrl(url) {
+      return url is string &&
+             url.size() >= 1 &&
+             url.size() <= 500 &&
+             (url.matches('^https://.*') || url.matches('^gs://.*'));
+    }
+
+    function isValidTicketAttachments(arr) {
+      return arr is list &&
+             arr.size() <= 5 &&
+             (arr.size() < 1 || isValidTicketAttachmentUrl(arr[0])) &&
+             (arr.size() < 2 || isValidTicketAttachmentUrl(arr[1])) &&
+             (arr.size() < 3 || isValidTicketAttachmentUrl(arr[2])) &&
+             (arr.size() < 4 || isValidTicketAttachmentUrl(arr[3])) &&
+             (arr.size() < 5 || isValidTicketAttachmentUrl(arr[4]));
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['reporterUid', 'subject', 'description', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'ticketId', 'reporterUid', 'reporterEmail', 'reporterName',
+               'farmId', 'plotId', 'deviceId', 'category', 'priority',
+               'subject', 'description', 'status', 'assignedTo',
+               'resolution', 'adminNotes', 'attachments',
+               'createdAt', 'updatedAt', 'resolvedAt'
+             ]) &&
+             data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 4000 &&
+             data.status in ['OPEN', 'IN_PROGRESS', 'WAITING_ON_USER', 'RESOLVED', 'CLOSED', 'open', 'in_progress', 'waiting_on_user', 'resolved', 'closed'] &&
+             data.createdAt is timestamp &&
+             (!('ticketId' in data) || data.ticketId == null || (data.ticketId is string && data.ticketId.size() >= 1 && data.ticketId.size() <= 100)) &&
+             (!('reporterEmail' in data) || data.reporterEmail == null || isValidEmail(data.reporterEmail)) &&
+             (!('reporterName' in data) || data.reporterName == null || (data.reporterName is string && data.reporterName.size() <= 100)) &&
+             (!('farmId' in data) || data.farmId == null || (data.farmId is string && data.farmId.size() >= 1 && data.farmId.size() <= 100)) &&
+             (!('plotId' in data) || data.plotId == null || (data.plotId is string && data.plotId.size() >= 1 && data.plotId.size() <= 50)) &&
+             (!('deviceId' in data) || data.deviceId == null || (data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 100)) &&
+             (!('category' in data) || data.category == null || (data.category is string && data.category.size() >= 1 && data.category.size() <= 50)) &&
+             (!('priority' in data) || data.priority == null || data.priority in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'low', 'medium', 'high', 'critical']) &&
+             (!('assignedTo' in data) || data.assignedTo == null || (data.assignedTo is string && data.assignedTo.size() <= 128)) &&
+             (!('resolution' in data) || data.resolution == null || (data.resolution is string && data.resolution.size() <= 2000)) &&
+             (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 2000)) &&
+             (!('attachments' in data) || data.attachments == null || isValidTicketAttachments(data.attachments)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+             (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp);
+    }
+
+    function isValidSupportTicketStatusTransition() {
+      let prevStatus = resource.data.status;
+      let newStatus = request.resource.data.status;
+      return prevStatus == newStatus ||
+             (prevStatus in ['OPEN', 'open', 'IN_PROGRESS', 'in_progress', 'WAITING_ON_USER', 'waiting_on_user'] &&
+              newStatus in ['CLOSED', 'closed']);
+    }
+
+    // Subscription Validator (subscriptions/{farmId})
+    function isValidSubscription(data, farmId) {
+      return data.keys().hasAll(['farmId', 'planId', 'status']) &&
+             data.keys().hasOnly([
+               'farmId', 'planId', 'tier', 'status', 'billingCycle',
+               'amountInr', 'amountUsd', 'currency', 'maxZones', 'maxScansPerMonth',
+               'seats', 'trialEndsAt', 'currentPeriodStart', 'currentPeriodEnd',
+               'autoRenew', 'paymentProvider', 'externalSubscriptionId',
+               'updatedBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.farmId is string && data.farmId == farmId &&
+             data.farmId.size() >= 1 && data.farmId.size() <= 100 &&
+             data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 100 &&
+             data.status in ['ACTIVE', 'TRIAL', 'PAST_DUE', 'EXPIRED', 'CANCELLED', 'active', 'trial', 'past_due', 'expired', 'cancelled'] &&
+             (!('tier' in data) || data.tier == null || (data.tier is string && data.tier.size() >= 1 && data.tier.size() <= 50)) &&
+             (!('billingCycle' in data) || data.billingCycle == null || data.billingCycle in ['monthly', 'annual', 'custom', 'MONTHLY', 'ANNUAL', 'CUSTOM']) &&
+             (!('amountInr' in data) || data.amountInr == null || (data.amountInr is number && data.amountInr >= 0.0 && data.amountInr <= 100000000.0)) &&
+             (!('amountUsd' in data) || data.amountUsd == null || (data.amountUsd is number && data.amountUsd >= 0.0 && data.amountUsd <= 10000000.0)) &&
+             (!('currency' in data) || data.currency == null || (data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 10)) &&
+             (!('maxZones' in data) || data.maxZones == null || (data.maxZones is int && data.maxZones >= 0 && data.maxZones <= 10000)) &&
+             (!('maxScansPerMonth' in data) || data.maxScansPerMonth == null || (data.maxScansPerMonth is int && data.maxScansPerMonth >= -1 && data.maxScansPerMonth <= 10000000)) &&
+             (!('seats' in data) || data.seats == null || (data.seats is int && data.seats >= 1 && data.seats <= 10000)) &&
+             (!('trialEndsAt' in data) || data.trialEndsAt == null || data.trialEndsAt is timestamp) &&
+             (!('currentPeriodStart' in data) || data.currentPeriodStart == null || data.currentPeriodStart is timestamp) &&
+             (!('currentPeriodEnd' in data) || data.currentPeriodEnd == null || data.currentPeriodEnd is timestamp) &&
+             (!('autoRenew' in data) || data.autoRenew == null || data.autoRenew is bool) &&
+             (!('paymentProvider' in data) || data.paymentProvider == null || (data.paymentProvider is string && data.paymentProvider.size() <= 50)) &&
+             (!('externalSubscriptionId' in data) || data.externalSubscriptionId == null || (data.externalSubscriptionId is string && data.externalSubscriptionId.size() <= 150)) &&
+             (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128)) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+    }
+
     // ===============================================================
     // Root Match & Collection Rules
     // ===============================================================
@@ -687,6 +871,154 @@ service cloud.firestore {
 
         allow delete: if isFarmManager(farmId);
       }
+    }
+
+    // -------------------------------------------------------------
+    // User Preferences: userPreferences/{userId}
+    // Owner or verified platform Admin only.
+    // -------------------------------------------------------------
+    match /userPreferences/{userId} {
+      allow read: if isAuthenticated() &&
+                     (request.auth.uid == userId || isAdmin());
+
+      allow create: if isAuthenticated() &&
+                       (request.auth.uid == userId || isAdmin()) &&
+                       isValidUserPreferences(request.resource.data, userId);
+
+      allow update: if isAuthenticated() &&
+                       (request.auth.uid == userId || isAdmin()) &&
+                       isValidUserPreferences(request.resource.data, userId) &&
+                       areImmutableFieldsUnchanged(['userId', 'createdAt']);
+
+      allow delete: if isAuthenticated() &&
+                       (request.auth.uid == userId || isAdmin());
+    }
+
+    // -------------------------------------------------------------
+    // Support Tickets: support_tickets/{ticketId}
+    // Reporters & farm members can read; creators can open tickets
+    // for themselves or their farm; only Admins can assign, resolve,
+    // reassign across farms, or delete tickets.
+    // -------------------------------------------------------------
+    match /support_tickets/{ticketId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        resource.data.reporterUid == request.auth.uid ||
+        ('farmId' in resource.data &&
+         resource.data.farmId is string &&
+         resource.data.farmId.size() >= 1 &&
+         isFarmMember(resource.data.farmId))
+      );
+
+      allow create: if isAuthenticated() &&
+                       isValidSupportTicket(request.resource.data) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.resource.data.reporterUid == request.auth.uid &&
+                           (!('farmId' in request.resource.data) || request.resource.data.farmId == null || (
+                             request.resource.data.farmId is string &&
+                             request.resource.data.farmId.size() >= 1 &&
+                             isFarmMember(request.resource.data.farmId)
+                           )) &&
+                           request.resource.data.status in ['OPEN', 'open'] &&
+                           !('assignedTo' in request.resource.data && request.resource.data.assignedTo != null) &&
+                           !('resolution' in request.resource.data && request.resource.data.resolution != null) &&
+                           !('adminNotes' in request.resource.data && request.resource.data.adminNotes != null) &&
+                           !('resolvedAt' in request.resource.data && request.resource.data.resolvedAt != null) &&
+                           request.resource.data.createdAt > request.time - duration.value(5, 'm') &&
+                           request.resource.data.createdAt <= request.time + duration.value(1, 'm')
+                         )
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidSupportTicket(request.resource.data) &&
+                       (
+                         (
+                           isAdmin() &&
+                           areImmutableFieldsUnchanged(['reporterUid', 'createdAt'])
+                         ) ||
+                         (
+                           resource.data.reporterUid == request.auth.uid &&
+                           areImmutableFieldsUnchanged(['reporterUid', 'farmId', 'createdAt', 'assignedTo', 'resolution', 'adminNotes', 'resolvedAt']) &&
+                           isValidSupportTicketStatusTransition()
+                         )
+                       );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // Subscriptions: subscriptions/{farmId}
+    // Readable by farm members or Admins; writable exclusively by Admins.
+    // -------------------------------------------------------------
+    match /subscriptions/{farmId} {
+      allow read: if isAuthenticated() &&
+                     (isFarmMember(farmId) || isAdmin());
+
+      allow create: if isAdmin() &&
+                       isValidSubscription(request.resource.data, farmId);
+
+      allow update: if isAdmin() &&
+                       isValidSubscription(request.resource.data, farmId) &&
+                       areImmutableFieldsUnchanged(['farmId', 'createdAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------
+    // Server / Admin-Only Collections
+    // Written exclusively via Firebase Admin SDK / Cloud Functions;
+    // client-side writes are permanently disabled.
+    // -------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /safety_incidents/{incidentId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /subscription_plans/{planId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /firmware_releases/{releaseId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /ota_jobs/{jobId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /platformConfig/{docId} {
+      allow read: if isAdmin() && docId != 'adminCredentials';
+      allow write: if false;
+    }
+
+    match /devices/{deviceId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /telemetry_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /irrigation_schedules/{scheduleId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /peripherals/{peripheralId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }

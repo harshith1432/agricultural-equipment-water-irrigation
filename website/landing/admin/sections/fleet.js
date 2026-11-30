@@ -1,0 +1,692 @@
+/**
+ * Section 4: Hardware Fleet & Provisioning
+ */
+import { apiRequest } from '../api.js';
+import {
+  el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
+  statusBadge, buildTabGroup, createSortableTable,
+  openFormModal, closeDialog, openDrawer, showToast, errorBox
+} from '../dom.js';
+import { renderDeviceTelemetryChart } from '../charts.js';
+import { createIcon } from '../icons.js';
+import { state, refreshFarmsCache } from '../state.js';
+
+export async function renderFleetSection(container) {
+  clear(container);
+  await refreshFarmsCache();
+
+  const tabs = buildTabGroup({
+    label: 'Hardware fleet views',
+    activeId: state.subTabs.fleet || 'twins',
+    tabs: [
+      { id: 'matrix', label: '4-Line Fleet Matrix' },
+      { id: 'twins', label: 'ESP32 Provisioning & Twins' },
+      { id: 'peripherals', label: 'Spectrometers & Probes' }
+    ],
+    onChange: (id) => {
+      state.subTabs.fleet = id;
+      loadActiveTab(id);
+    }
+  });
+  container.appendChild(tabs.root);
+
+  async function loadActiveTab(id) {
+    const panel = tabs.getPanel(id);
+    if (!panel) return;
+    if (id === 'matrix') await renderMatrixTab(panel, () => tabs.selectTab('twins'));
+    if (id === 'twins') await renderTwinsTab(panel);
+    if (id === 'peripherals') await renderPeripheralsTab(panel);
+  }
+
+  await loadActiveTab(state.subTabs.fleet || 'twins');
+}
+
+async function renderMatrixTab(panel, onOpenTwins) {
+  clear(panel);
+  panel.appendChild(el('div', { className: 'panel' }, el('p', { className: 'mono-meta' }, 'Loading hardware matrix…')));
+  try {
+    const [devRes, periphRes, calRes] = await Promise.all([
+      apiRequest('/api/admin/devices', { query: { farmId: state.scopeFarmId, limit: 1 } }),
+      apiRequest('/api/admin/peripherals', { query: { farmId: state.scopeFarmId } }),
+      apiRequest('/api/admin/calibration-health', { query: { farmId: state.scopeFarmId } })
+    ]);
+
+    clear(panel);
+    const sum = devRes.summary || {};
+    const periphs = periphRes.peripherals || [];
+    const calDevices = calRes.devices || [];
+
+    const hasType = (p, needles) => needles.some(n => String(p.type || '').toLowerCase().includes(n));
+    const spectroCount = periphs.filter(p => hasType(p, ['spectro'])).length || calDevices.length;
+    const soilCount = periphs.filter(p => hasType(p, ['soil'])).length;
+    const weatherCount = periphs.filter(p => hasType(p, ['weather', 'env'])).length;
+    const staleCount = calDevices.filter(d => {
+      const st = String(d.status || '').toLowerCase();
+      return st.includes('stale') || st.includes('drift') || st.includes('due');
+    }).length;
+
+    const grid = el('div', { className: 'grid-2' },
+      matrixCard(
+        'Line 1 · ESP32 LoRa32 Valve Controllers',
+        statusBadge(sum.online > 0 ? 'Online' : sum.total > 0 ? 'Offline / standby' : '0 registered', sum.online > 0 ? 'ok' : sum.total > 0 ? 'warn' : 'neutral'),
+        'Self-registering bi-stable +12V/-12V solenoid bridge devices.',
+        [
+          ['Total devices', fmtInt(sum.total)],
+          ['Online', fmtInt(sum.online)],
+          ['Offline', fmtInt(sum.offline)],
+          ['Unassigned', fmtInt(sum.unassigned)],
+          ['Assigned', fmtInt(sum.assigned)],
+          ['Blocked', fmtInt(sum.blocked)]
+        ],
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: onOpenTwins }, 'Manage ESP32 twins')
+      ),
+      matrixCard(
+        'Line 2 · AS7265x Leaf Spectroscopes',
+        statusBadge(spectroCount > 0 ? 'Active line' : '0 paired', spectroCount > 0 ? 'ok' : 'neutral'),
+        '18-channel VIS-NIR optical clip units syncing via BLE NUS / USB-C.',
+        [
+          ['Known units', fmtInt(spectroCount)],
+          ['Calibration records', fmtInt(calDevices.length)],
+          ['Stale calibration', fmtInt(staleCount)]
+        ]
+      ),
+      matrixCard(
+        'Line 3 · LABART 8-in-1 Soil Probes',
+        statusBadge(soilCount > 0 ? 'Active line' : '0 units', soilCount > 0 ? 'ok' : 'neutral'),
+        'Modbus RS-485 multi-depth VWC, temperature, EC, pH, and NPK probes.',
+        [['Registered probes', fmtInt(soilCount)]]
+      ),
+      matrixCard(
+        'Line 4 · Canopy Microclimate Stations',
+        statusBadge(weatherCount > 0 ? 'Active line' : '0 units', weatherCount > 0 ? 'ok' : 'neutral'),
+        'Aspirated canopy ambient temperature, RH, and VPD sensor nodes.',
+        [['Registered stations', fmtInt(weatherCount)]]
+      )
+    );
+    panel.appendChild(grid);
+  } catch (err) {
+    clear(panel);
+    panel.appendChild(errorBox(`Failed to load hardware matrix: ${err.message}`, () => renderMatrixTab(panel, onOpenTwins)));
+  }
+}
+
+function matrixCard(title, badge, desc, pairs, footerBtn = null) {
+  return el('div', { className: 'panel' },
+    el('div', { className: 'panel-head' },
+      el('div', null,
+        el('h2', { className: 'panel-title' }, title),
+        el('p', { className: 'panel-note' }, desc)
+      ),
+      badge
+    ),
+    el('div', { className: 'kv-grid', style: 'margin-bottom:0;' },
+      pairs.map(([k, v]) => el('div', { className: 'kv-item' },
+        el('span', { className: 'kv-label' }, k),
+        el('span', { className: 'kv-val mono' }, v)
+      ))
+    ),
+    footerBtn ? el('div', { style: 'margin-top:16px;' }, footerBtn) : null
+  );
+}
+
+/* --------------------------------------------------------------------------
+   Sub-tab 2: ESP32 Provisioning & Twins
+   -------------------------------------------------------------------------- */
+async function renderTwinsTab(panel) {
+  clear(panel);
+  const summaryStrip = el('div', { className: 'stat-summary-row' });
+  const statusSelect = el('select', { 'aria-label': 'Filter devices by status' },
+    el('option', { value: '' }, 'All statuses'),
+    el('option', { value: 'online' }, 'Online'),
+    el('option', { value: 'offline' }, 'Offline'),
+    el('option', { value: 'unassigned' }, 'Unassigned'),
+    el('option', { value: 'assigned' }, 'Assigned'),
+    el('option', { value: 'blocked' }, 'Blocked')
+  );
+  const farmSelect = el('select', { 'aria-label': 'Filter devices by farm' },
+    el('option', { value: '' }, 'All farms'),
+    state.farms.map(f => el('option', { value: f.id, selected: state.scopeFarmId === f.id }, `${f.name} (${f.id})`))
+  );
+  const searchIn = el('input', { type: 'search', placeholder: 'Search device ID or MAC', 'aria-label': 'Search ESP32 devices' });
+  const tableMount = el('div');
+  const footerMount = el('div', { className: 'table-footer' });
+
+  const wrap = el('div', { className: 'panel' },
+    summaryStrip,
+    el('div', { className: 'filter-bar' },
+      el('search', null, searchIn),
+      statusSelect,
+      farmSelect,
+      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: () => reload(true) }, 'Refresh fleet')
+    ),
+    tableMount,
+    footerMount
+  );
+  panel.appendChild(wrap);
+
+  const tableObj = createSortableTable({
+    caption: 'ESP32 valve controller digital twins',
+    columns: [
+      { label: 'Device ID', type: 'text' },
+      { label: 'Status', type: 'text' },
+      { label: 'Assignment', type: 'text' },
+      { label: 'Desired / reported', type: 'text' },
+      { label: 'RSSI / mV / Bar', type: 'number', numeric: true },
+      { label: 'Last seen', type: 'date' },
+      { label: 'Firmware', type: 'text' },
+      { label: 'Actions', sortable: false }
+    ],
+    emptyTitle: '0 ESP32 devices registered yet',
+    emptyDesc: 'Devices appear automatically here after calling POST /api/devices/register with an enrollment key.'
+  });
+  tableMount.appendChild(tableObj.region);
+
+  let offset = 0;
+  const limit = 20;
+  let loaded = [];
+
+  async function reload(reset = true) {
+    if (reset) {
+      offset = 0;
+      loaded = [];
+    }
+    try {
+      const res = await apiRequest('/api/admin/devices', {
+        query: {
+          status: statusSelect.value,
+          farmId: farmSelect.value,
+          search: searchIn.value.trim(),
+          limit,
+          offset
+        }
+      });
+      if (tableObj.region.parentElement !== tableMount) {
+        tableMount.replaceChildren(tableObj.region);
+      }
+      const items = res.devices || [];
+      loaded = reset ? items : loaded.concat(items);
+
+      const s = res.summary || {};
+      clear(summaryStrip);
+      [
+        ['Total', s.total],
+        ['Online', s.online],
+        ['Offline', s.offline],
+        ['Unassigned', s.unassigned],
+        ['Assigned', s.assigned],
+        ['Blocked', s.blocked]
+      ].forEach(([lbl, val]) => {
+        summaryStrip.appendChild(el('span', { className: 'stat-summary-item' }, `${lbl}: `, el('strong', null, fmtInt(val))));
+      });
+
+      tableObj.setRows(loaded.map((d) => {
+        const statusText = String(d.status || '').toUpperCase() === 'DECOMMISSIONED'
+          ? 'decommissioned'
+          : (d.blocked ? 'blocked' : (d.connectivity || d.status || 'unassigned'));
+        const assignText = (d.assignedFarmId && d.assignedPlotId)
+          ? `${d.assignedFarmId} / ${d.assignedPlotId}${d.gateId ? ` (${d.gateId})` : ''}`
+          : 'Unassigned';
+        const twinDesired = d.desiredState || '—';
+        const twinHw = d.hardwareState || '—';
+        const rssiNum = Number(d.rssiDbm ?? -999);
+        const lastMs = d.lastSeenAt ? new Date(d.lastSeenAt).getTime() : 0;
+
+        return el('tr', null,
+          el('th', { scope: 'row' },
+            el('div', { className: 'mono' }, d.deviceId),
+            d.macAddress ? el('div', { className: 'mono-meta' }, d.macAddress) : null
+          ),
+          el('td', null,
+            statusBadge(statusText),
+            d.blocked && d.blockReason ? el('div', { className: 'mono-meta' }, d.blockReason) : null
+          ),
+          el('td', { className: 'mono' }, assignText),
+          el('td', { className: 'mono' },
+            el('div', null, `${twinDesired} / ${twinHw}`),
+            twinDesired !== '—' && twinHw !== '—' && twinDesired !== twinHw
+              ? el('div', { className: 'mono-meta', style: 'color:var(--warn);' }, 'Mismatch')
+              : null
+          ),
+          el('td', { className: 'num mono', dataset: { value: String(rssiNum) } },
+            `${d.rssiDbm != null ? `${d.rssiDbm} dBm` : '—'} · ${d.batteryMv != null ? `${d.batteryMv} mV` : '—'} · ${d.pressureBar != null ? `${fmtNum(d.pressureBar, 2)} bar` : '—'}`
+          ),
+          el('td', { className: 'mono', dataset: { value: String(lastMs) } }, fmtRelativeAge(d.lastSeenAt)),
+          el('td', { className: 'mono' },
+            el('div', null, d.firmwareVersion || '—'),
+            d.otaStatus ? el('div', { className: 'mono-meta' }, `OTA: ${d.otaStatus} (${d.otaTargetVersion || ''})`) : null
+          ),
+          el('td', null,
+            el('div', { className: 'cell-actions' },
+              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openDeviceInspector(d) }, 'Telemetry'),
+              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openAssignDeviceModal(d, () => reload(true)) }, d.assignedFarmId ? 'Reassign' : 'Assign'),
+              d.assignedFarmId
+                ? el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openUnassignModal(d, () => reload(true)) }, 'Unassign')
+                : null,
+              el('button', {
+                type: 'button',
+                className: d.blocked ? 'btn btn-outline btn-xs' : 'btn btn-danger-outline btn-xs',
+                onClick: () => openBlockDeviceModal(d, () => reload(true))
+              }, d.blocked ? 'Unblock' : 'Block'),
+              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => handleRotateKey(d) }, 'Rotate key'),
+              el('button', { type: 'button', className: 'btn btn-danger-outline btn-xs', onClick: () => openDecommissionModal(d, () => reload(true)) }, 'Decommission')
+            )
+          )
+        );
+      }));
+
+      clear(footerMount);
+      const total = res.total ?? loaded.length;
+      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
+      if (loaded.length < total) {
+        footerMount.appendChild(el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          onClick: () => {
+            offset += limit;
+            reload(false);
+          }
+        }, `Load ${limit} more`));
+      }
+    } catch (err) {
+      clear(footerMount);
+      clear(tableMount);
+      tableMount.appendChild(errorBox(`Failed to load ESP32 devices: ${err.message}`, () => reload(true)));
+    }
+  }
+
+  let debounce = null;
+  searchIn.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => reload(true), 280);
+  });
+  statusSelect.addEventListener('change', () => reload(true));
+  farmSelect.addEventListener('change', () => reload(true));
+
+  await reload(true);
+}
+
+export async function openDeviceInspector(device) {
+  const chartMount = el('div', null, el('p', { className: 'mono-meta' }, 'Loading device telemetry…'));
+  const twinJson = el('pre', { className: 'json-pre' }, JSON.stringify(device, null, 2));
+
+  const bodyNode = el('div', { className: 'stack-form' },
+    el('div', { className: 'kv-grid' },
+      kv('Device ID', device.deviceId, true),
+      kv('MAC address', device.macAddress || '—', true),
+      kv('Status', device.blocked ? 'BLOCKED' : (device.connectivity || device.status || '—')),
+      kv('Assignment', device.assignedFarmId ? `${device.assignedFarmId} / ${device.assignedPlotId}` : 'Unassigned', true),
+      kv('Desired / hardware', `${device.desiredState || '—'} / ${device.hardwareState || '—'}`, true),
+      kv('Uptime', fmtDurationSec(device.uptimeSeconds), true),
+      kv('Last seen', fmtDate(device.lastSeenAt), true),
+      kv('Last ACK', fmtDate(device.lastAckAt), true)
+    ),
+    el('div', { className: 'panel', style: 'margin-bottom:0;' },
+      el('h2', { className: 'panel-title', style: 'margin-bottom:10px;' }, 'RSSI & battery telemetry history'),
+      chartMount
+    ),
+    el('div', { className: 'panel', style: 'margin-bottom:0;' },
+      el('h2', { className: 'panel-title', style: 'margin-bottom:10px;' }, 'Digital twin JSON snapshot'),
+      twinJson
+    )
+  );
+
+  openDrawer({
+    eyebrow: 'ESP32 Twin Inspector',
+    title: device.deviceId,
+    bodyNode
+  });
+
+  try {
+    const res = await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}/telemetry`, { query: { limit: 50 } });
+    renderDeviceTelemetryChart(chartMount, res.telemetry || []);
+  } catch (err) {
+    clear(chartMount);
+    chartMount.appendChild(el('p', { className: 'mono-meta' }, `Telemetry unavailable: ${err.message}`));
+  }
+}
+
+async function openAssignDeviceModal(device, onDone) {
+  await refreshFarmsCache();
+  const errBox = el('div', { className: 'inline-alert', role: 'alert', hidden: true });
+  if (state.farms.length === 0) {
+    openFormModal({
+      title: `Assign ${device.deviceId}`,
+      bodyNode: el('div', { className: 'stack-form' },
+        el('p', null, 'No farm tenants exist yet. Create a farm and plot in Farms & Plots before assigning hardware.'),
+        el('div', { className: 'modal-footer' },
+          el('button', { type: 'button', className: 'btn btn-outline', onClick: () => closeDialog('formModalDialog') }, 'Close')
+        )
+      )
+    });
+    return;
+  }
+
+  const farmIn = el('select', { id: 'assignFarmSelect', required: true },
+    state.farms.map(f => el('option', { value: f.id, selected: (device.assignedFarmId || state.scopeFarmId || state.farms[0]?.id) === f.id }, `${f.name} (${f.id})`))
+  );
+  const plotIn = el('select', { id: 'assignPlotSelect', required: true });
+  const gateIn = el('input', { type: 'text', id: 'assignGateIn', value: device.gateId || '', placeholder: 'Optional override e.g. G1' });
+  const saveBtn = el('button', { type: 'submit', className: 'btn btn-primary' }, 'Assign device');
+
+  async function populatePlots(farmId) {
+    clear(plotIn);
+    plotIn.appendChild(el('option', { value: '' }, 'Loading plots…'));
+    try {
+      const res = await apiRequest(`/api/admin/farms/${encodeURIComponent(farmId)}/plots`);
+      const plots = res.plots || [];
+      clear(plotIn);
+      if (plots.length === 0) {
+        plotIn.appendChild(el('option', { value: '' }, 'No plots in this farm'));
+      } else {
+        for (const p of plots) {
+          plotIn.appendChild(el('option', {
+            value: p.id,
+            selected: device.assignedPlotId === p.id
+          }, `${p.name || p.id} (${p.id} · ${p.valve?.id || 'Gate'})`));
+        }
+      }
+    } catch (err) {
+      clear(plotIn);
+      plotIn.appendChild(el('option', { value: '' }, `Error loading plots: ${err.message}`));
+    }
+  }
+
+  farmIn.addEventListener('change', () => populatePlots(farmIn.value));
+
+  const form = el('form', { className: 'stack-form' },
+    el('p', { className: 'mono-meta' }, `Binding hardware ${device.deviceId} without reflashing firmware.`),
+    el('div', { className: 'field' }, el('label', { for: 'assignFarmSelect' }, 'Farm tenant'), farmIn),
+    el('div', { className: 'field' }, el('label', { for: 'assignPlotSelect' }, 'Target plot / zone'), plotIn),
+    el('div', { className: 'field' }, el('label', { for: 'assignGateIn' }, 'Gate ID (optional)'), gateIn),
+    errBox,
+    el('div', { className: 'modal-footer' },
+      el('button', { type: 'button', className: 'btn btn-outline', onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
+      saveBtn
+    )
+  );
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.hidden = true;
+    if (!farmIn.value || !plotIn.value) {
+      errBox.textContent = 'Select both a farm and a plot.';
+      errBox.hidden = false;
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}/assign`, {
+        method: 'POST',
+        body: {
+          farmId: farmIn.value,
+          plotId: plotIn.value,
+          gateId: gateIn.value.trim() || undefined
+        }
+      });
+      closeDialog('formModalDialog');
+      showToast(`Assigned ${device.deviceId} to ${farmIn.value}/${plotIn.value}`, 'ok');
+      onDone();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  openFormModal({ title: `Assign device · ${device.deviceId}`, bodyNode: form });
+  await populatePlots(farmIn.value);
+}
+
+function openUnassignModal(device, onDone) {
+  const errBox = el('div', { className: 'inline-alert', role: 'alert', hidden: true });
+  const reasonIn = el('input', { type: 'text', id: 'unassignReasonIn', placeholder: 'Moved to another parcel or bench testing' });
+  const btn = el('button', { type: 'submit', className: 'btn btn-primary' }, 'Unassign device');
+
+  const form = el('form', { className: 'stack-form' },
+    el('p', null, `Unassign ${device.deviceId} from ${device.assignedFarmId}/${device.assignedPlotId}? The bridge will force its valve CLOSED until reassigned.`),
+    el('div', { className: 'field' }, el('label', { for: 'unassignReasonIn' }, 'Reason (optional)'), reasonIn),
+    errBox,
+    el('div', { className: 'modal-footer' },
+      el('button', { type: 'button', className: 'btn btn-outline', autofocus: true, onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
+      btn
+    )
+  );
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}/unassign`, {
+        method: 'POST',
+        body: { reason: reasonIn.value.trim() || undefined }
+      });
+      closeDialog('formModalDialog');
+      showToast(`Unassigned ${device.deviceId}`, 'warn');
+      onDone();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  openFormModal({ title: `Unassign ${device.deviceId}`, bodyNode: form });
+}
+
+function openBlockDeviceModal(device, onDone) {
+  const willBlock = !device.blocked;
+  const errBox = el('div', { className: 'inline-alert', role: 'alert', hidden: true });
+  const reasonIn = el('input', {
+    type: 'text',
+    id: 'blockReasonIn',
+    required: willBlock,
+    placeholder: willBlock ? 'Solenoid fault, tampering, or field maintenance' : 'Cleared for field operation'
+  });
+  const btn = el('button', {
+    type: 'submit',
+    className: willBlock ? 'btn btn-danger' : 'btn btn-primary'
+  }, willBlock ? 'Block device' : 'Unblock device');
+
+  const form = el('form', { className: 'stack-form' },
+    el('p', null, willBlock
+      ? `Block ${device.deviceId}? It will be commanded CLOSED and rejected from reporting hardware state.`
+      : `Restore ${device.deviceId} so it can receive commands and report state?`),
+    el('div', { className: 'field' }, el('label', { for: 'blockReasonIn' }, willBlock ? 'Block reason' : 'Unblock note'), reasonIn),
+    errBox,
+    el('div', { className: 'modal-footer' },
+      el('button', { type: 'button', className: 'btn btn-outline', autofocus: true, onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
+      btn
+    )
+  );
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.hidden = true;
+    const cleanReason = reasonIn.value.trim();
+    if (willBlock && !cleanReason) {
+      errBox.textContent = 'Provide a block reason for the audit log.';
+      errBox.hidden = false;
+      reasonIn.focus();
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}/${willBlock ? 'block' : 'unblock'}`, {
+        method: 'POST',
+        body: { reason: cleanReason || undefined }
+      });
+      closeDialog('formModalDialog');
+      showToast(willBlock ? `Blocked ${device.deviceId}` : `Unblocked ${device.deviceId}`, willBlock ? 'warn' : 'ok');
+      onDone();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  openFormModal({ title: `${willBlock ? 'Block' : 'Unblock'} ${device.deviceId}`, bodyNode: form });
+}
+
+async function handleRotateKey(device) {
+  try {
+    const res = await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}/rotate-key`, {
+      method: 'POST',
+      body: { reason: 'Routine credential rotation from Super Admin Console' }
+    });
+    const tokenInput = el('input', { type: 'text', id: 'rotatedTokenInput', readonly: true, className: 'mono', value: res.newAuthToken || '' });
+    const copyBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-primary',
+      onClick: async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(res.newAuthToken || '');
+            showToast('New device auth token copied to clipboard', 'ok');
+          } else {
+            tokenInput.focus();
+            tokenInput.select();
+            showToast('Select and copy the token from the field above', 'warn');
+          }
+        } catch (_) {
+          tokenInput.focus();
+          tokenInput.select();
+          showToast('Clipboard blocked — copy the token from the field above', 'warn');
+        }
+      }
+    }, createIcon('copy', 15), 'Copy token');
+
+    openFormModal({
+      title: `Rotated auth key · ${device.deviceId}`,
+      bodyNode: el('div', { className: 'stack-form' },
+        el('div', { className: 'warn-callout' }, 'This token is displayed once. Provision it onto the ESP32 before closing this dialog.'),
+        el('div', { className: 'field' }, el('label', { for: 'rotatedTokenInput' }, 'New X-Device-Api-Key'), tokenInput),
+        el('div', { className: 'mono-meta' }, `Rotated at ${fmtDate(res.rotatedAt)}`),
+        el('div', { className: 'modal-footer' },
+          copyBtn,
+          el('button', { type: 'button', className: 'btn btn-outline', onClick: () => closeDialog('formModalDialog') }, 'Done')
+        )
+      )
+    });
+  } catch (err) {
+    showToast(`Key rotation failed: ${err.message}`, 'critical');
+  }
+}
+
+function openDecommissionModal(device, onDone) {
+  const errBox = el('div', { className: 'inline-alert', role: 'alert', hidden: true });
+  const delBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-danger',
+    onClick: async () => {
+      delBtn.disabled = true;
+      try {
+        await apiRequest(`/api/admin/devices/${encodeURIComponent(device.deviceId)}`, { method: 'DELETE' });
+        closeDialog('formModalDialog');
+        showToast(`Decommissioned ${device.deviceId}`, 'warn');
+        onDone();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        delBtn.disabled = false;
+      }
+    }
+  }, 'Decommission permanently');
+
+  openFormModal({
+    title: `Decommission ${device.deviceId}`,
+    bodyNode: el('div', { className: 'stack-form' },
+      el('p', null, `Permanently delete registration for ${device.deviceId}? The device will need to call /api/devices/register again to rejoin the fleet.`),
+      errBox,
+      el('div', { className: 'modal-footer' },
+        el('button', { type: 'button', className: 'btn btn-outline', autofocus: true, onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
+        delBtn
+      )
+    )
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Sub-tab 3: Spectrometers & Probes (Peripherals)
+   -------------------------------------------------------------------------- */
+async function renderPeripheralsTab(panel) {
+  clear(panel);
+  const typeSelect = el('select', { 'aria-label': 'Filter peripherals by type' },
+    el('option', { value: '' }, 'All peripheral types'),
+    el('option', { value: 'spectro' }, 'AS7265x Spectroscope'),
+    el('option', { value: 'soil' }, 'LABART 8-in-1 Soil Probe'),
+    el('option', { value: 'weather' }, 'Microclimate Station')
+  );
+  const tableMount = el('div');
+
+  panel.appendChild(el('div', { className: 'panel' },
+    el('div', { className: 'filter-bar' }, typeSelect),
+    tableMount
+  ));
+
+  const tableObj = createSortableTable({
+    caption: 'Connected optical spectrometers, soil probes, and weather stations',
+    columns: [
+      { label: 'Serial / ID', type: 'text' },
+      { label: 'Type & model', type: 'text' },
+      { label: 'Farm', type: 'text' },
+      { label: 'Firmware', type: 'text' },
+      { label: 'Calibration', type: 'text' },
+      { label: 'Scans', type: 'number', numeric: true },
+      { label: 'Last seen', type: 'date' }
+    ],
+    emptyTitle: 'No peripheral hardware records yet',
+    emptyDesc: 'Handheld AS7265x units and field probes populate here automatically as scans sync.'
+  });
+  tableMount.appendChild(tableObj.region);
+
+  async function loadPeripherals() {
+    try {
+      const selectedType = typeSelect.value;
+      const res = await apiRequest('/api/admin/peripherals', {
+        query: {
+          type: selectedType === 'weather' ? '' : selectedType,
+          farmId: state.scopeFarmId
+        }
+      });
+      if (tableObj.region.parentElement !== tableMount) {
+        tableMount.replaceChildren(tableObj.region);
+      }
+      let list = res.peripherals || [];
+      if (selectedType === 'weather') {
+        list = list.filter(p => {
+          const t = String(p.type || '').toLowerCase();
+          return t.includes('weather') || t.includes('env');
+        });
+      }
+      tableObj.setRows(list.map((p) => el('tr', null,
+        el('th', { scope: 'row', className: 'mono' }, p.serial || p.id),
+        el('td', null,
+          el('div', null, p.model || p.type),
+          el('div', { className: 'mono-meta' }, p.type)
+        ),
+        el('td', { className: 'mono' }, p.farmId || '—'),
+        el('td', { className: 'mono' }, p.firmwareVersion || '—'),
+        el('td', null, statusBadge(p.calibrationStatus || 'unknown')),
+        el('td', { className: 'num', dataset: { value: String(p.totalScans || 0) } }, fmtInt(p.totalScans)),
+        el('td', { className: 'mono', dataset: { value: String(p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : 0) } }, fmtRelativeAge(p.lastSeenAt))
+      )));
+    } catch (err) {
+      clear(tableMount);
+      tableMount.appendChild(errorBox(`Failed to load peripherals: ${err.message}`, loadPeripherals));
+    }
+  }
+
+  typeSelect.addEventListener('change', loadPeripherals);
+  await loadPeripherals();
+}
+
+function kv(label, val, mono = false) {
+  return el('div', { className: 'kv-item' },
+    el('span', { className: 'kv-label' }, label),
+    el('span', { className: mono ? 'kv-val mono' : 'kv-val' }, String(val ?? '—'))
+  );
+}

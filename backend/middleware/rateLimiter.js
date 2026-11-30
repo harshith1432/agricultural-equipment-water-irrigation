@@ -87,10 +87,19 @@ export const authLimiter = new MemoryRateLimiter({
   message: "Authentication rate limit reached. Please reduce request frequency."
 }).middleware();
 
-// 2. Admin sensitive endpoints limiter (Max 60 requests/min)
+// 2. Admin sensitive endpoints limiter (Max 300 requests/min so navigating across all 9 tabs + SSE reconnects never hits spurious 429s)
+export const adminBurstLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  message: { ok: false, success: false, error: 'Too many admin requests. Please slow down.' }
+});
+
 export const adminLimiter = new MemoryRateLimiter({
   windowMs: 60 * 1000,
-  max: 60,
+  max: 300,
   message: "Administrative rate limit exceeded. Please back off."
 }).middleware();
 

@@ -11,6 +11,14 @@
       "destination": "https://agricultural-equipment-water-irrigation.onrender.com/api/$1"
     },
     {
+      "source": "/landing/admin",
+      "destination": "/landing/admin.html"
+    },
+    {
+      "source": "/landing/admin/",
+      "destination": "/landing/admin.html"
+    },
+    {
       "source": "/landing",
       "destination": "/index.html"
     },

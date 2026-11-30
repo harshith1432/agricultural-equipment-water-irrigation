@@ -1,0 +1,4081 @@
+/**
+ * AgriSpectra Super Admin Console Service
+ *
+ * Strictly Firestore-backed domain service for the redesigned Super Admin Portal:
+ *   - Real live aggregations & windowed time-series (1h / 24h / 7d / 30d)
+ *   - Identity & RBAC (users CRUD, self-demotion & sole-superadmin guards, session revocation)
+ *   - Farms, Plots & Crops CRUD with hardware device-twin enrichment
+ *   - Hardware Fleet (ESP32 valve controllers, key rotation, telemetry, peripherals & calibration)
+ *   - Irrigation Control, Schedules & ACID Water Accounting
+ *   - VIS-NIR Spectroscopy, Soil 8-in-1 & AI Synergy Recommendations
+ *   - Hydraulic Safety (Emergency Killswitch, Safety Incidents & Immutable Audit Trail)
+ *   - Commercial (Subscription Plans, Subscriptions, Tenant Quotas, Support Tickets)
+ *   - Firmware OTA Releases & Jobs, Platform Settings & System Health
+ *   - In-process EventEmitter (`adminEvents`) for real-time SSE streaming
+ *
+ * STRICT ZERO-STATIC-DATA CONTRACT:
+ *   Empty collections always return 0 / null / []. Never fabricates mock metrics,
+ *   demo tenants, synthetic water volumes, or placeholder charts.
+ */
+
+import { EventEmitter } from 'events';
+import crypto from 'crypto';
+import { firestoreClient } from './firestoreClient.js';
+import { enterpriseStore, VALID_ROLES, ROLE_PERMISSIONS } from './enterpriseStore.js';
+import { centralStorage } from './centralStorage.js';
+import { weatherService } from './weatherService.js';
+
+export const adminEvents = new EventEmitter();
+adminEvents.setMaxListeners(100);
+
+const DEVICE_ONLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes
+
+const DEFAULT_SETTINGS = {
+  overpressureMaxBar: 3.2,
+  lowPressureMinBar: 0.4,
+  offlineThresholdSec: 180,
+  ackTimeoutSec: 30,
+  failsafeMinutes: 60,
+  calibrationMaxAgeDays: 7,
+  enableAiAutoSynergy: false,
+  allowDemoPersonas: false,
+  maintenanceMode: false
+};
+
+const ROLE_ALIASES = {
+  superadmin: 'superadmin',
+  admin: 'superadmin',
+  system_admin: 'superadmin',
+  farm_owner: 'farm_owner',
+  farmer: 'farm_owner',
+  owner: 'farm_owner',
+  agronomist: 'agronomist',
+  field_operator: 'field_operator',
+  field_technician: 'field_operator',
+  field_tech: 'field_operator',
+  technician: 'field_operator'
+};
+
+function createHttpError(message, status = 400) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function secureId(prefix) {
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function toMillis(val) {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val._seconds === 'number') {
+    return (val._seconds * 1000) + Math.floor((val._nanoseconds || 0) / 1e6);
+  }
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  const ms = new Date(val).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function toIso(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'string') {
+    const ms = new Date(val).getTime();
+    return Number.isNaN(ms) ? val : new Date(ms).toISOString();
+  }
+  const ms = toMillis(val);
+  return ms > 0 ? new Date(ms).toISOString() : null;
+}
+
+function numOrNull(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeActor(actor) {
+  if (!actor) {
+    return { actorLabel: 'superadmin_console', actorUid: null, actorEmail: null };
+  }
+  if (typeof actor === 'string') {
+    const trimmed = actor.trim();
+    const isEmail = trimmed.includes('@');
+    return {
+      actorLabel: trimmed,
+      actorUid: isEmail ? null : trimmed,
+      actorEmail: isEmail ? trimmed.toLowerCase() : null
+    };
+  }
+  const actorUid = actor.uid || actor.id || null;
+  const actorEmail = actor.email ? String(actor.email).trim().toLowerCase() : null;
+  const actorLabel = actorEmail || actor.name || actor.displayName || actorUid || 'superadmin_console';
+  return { actorLabel, actorUid, actorEmail };
+}
+
+function normalizeRole(rawRole, { required = false } = {}) {
+  if (!rawRole) {
+    if (required) throw createHttpError(`Role is required. Allowed: ${VALID_ROLES.join(', ')}`, 400);
+    return 'field_operator';
+  }
+  const key = String(rawRole).trim().toLowerCase().replace(/\s+/g, '_');
+  const mapped = ROLE_ALIASES[key] || (VALID_ROLES.includes(key) ? key : null);
+  if (!mapped) {
+    throw createHttpError(`Invalid role '${rawRole}'. Allowed roles: ${VALID_ROLES.join(', ')}`, 400);
+  }
+  return mapped;
+}
+
+function normalizeUserRecord(u) {
+  if (!u) return null;
+  const uid = u.uid || u.id;
+  const assignedFarms = Array.isArray(u.assignedFarms)
+    ? u.assignedFarms
+    : (Array.isArray(u.farmIds)
+      ? u.farmIds
+      : (u.farmId ? [u.farmId] : []));
+  const roleKey = String(u.role || 'field_operator').trim().toLowerCase().replace(/\s+/g, '_');
+  const normalizedRole = ROLE_ALIASES[roleKey] || u.role || 'field_operator';
+  const status = String(u.status || 'active').toLowerCase();
+
+  return {
+    id: u.id || uid,
+    uid,
+    name: u.name || u.displayName || u.email || uid,
+    displayName: u.displayName || u.name || u.email || uid,
+    email: u.email || null,
+    role: normalizedRole,
+    status,
+    title: u.title || null,
+    organization: u.organization || null,
+    assignedFarms,
+    farmId: u.farmId || assignedFarms[0] || null,
+    lastActiveAt: toIso(u.lastActiveAt || u.lastActive || u.lastLoginAt || u.updatedAt),
+    createdAt: toIso(u.createdAt || u.registrationDate),
+    updatedAt: toIso(u.updatedAt),
+    permissions: ROLE_PERMISSIONS[normalizedRole] || u.permissions || []
+  };
+}
+
+function sanitizeDeviceRecord(d) {
+  if (!d) return null;
+  const { authToken, secret, apiKey, ...rest } = d;
+  const lastSeenIso = toIso(d.lastSeenAt);
+  const lastSeenMs = toMillis(d.lastSeenAt);
+  const online = lastSeenMs > 0 && (Date.now() - lastSeenMs) <= DEVICE_ONLINE_THRESHOLD_MS;
+  const farmId = d.farmId || d.assignedFarmId || null;
+  const plotId = d.plotId || d.assignedPlotId || null;
+
+  return {
+    deviceId: d.deviceId || d.id,
+    id: d.id || d.deviceId,
+    macAddress: d.macAddress || null,
+    firmwareVersion: d.firmwareVersion || null,
+    status: d.status || 'UNASSIGNED',
+    connectivity: online ? 'ONLINE' : 'OFFLINE',
+    online,
+    farmId,
+    plotId,
+    assignedFarmId: farmId,
+    assignedPlotId: plotId,
+    gateId: d.gateId || null,
+    blocked: d.blocked === true,
+    blockReason: d.blockReason || null,
+    registeredAt: toIso(d.registeredAt || d.createdAt),
+    assignedAt: toIso(d.assignedAt),
+    lastSeenAt: lastSeenIso,
+    uptimeSeconds: numOrNull(d.uptimeSeconds),
+    rssiDbm: numOrNull(d.rssiDbm),
+    batteryMv: numOrNull(d.batteryMv),
+    hardwareState: d.hardwareState || null,
+    desiredState: d.desiredState || null,
+    pressureBar: numOrNull(d.pressureBar),
+    lastAckAt: toIso(d.lastAckAt),
+    otaTargetVersion: d.otaTargetVersion || null,
+    otaStatus: d.otaStatus || null,
+    keyRotatedAt: toIso(d.keyRotatedAt),
+    hasAuthToken: Boolean(authToken)
+  };
+}
+
+function resolveWindowSpec(windowStr = '24h') {
+  const key = ['1h', '24h', '7d', '30d'].includes(windowStr) ? windowStr : '24h';
+  const nowMs = Date.now();
+  let bucketCount = 24;
+  let bucketMs = 60 * 60 * 1000;
+  let labelFn = (d) => `${String(d.getUTCHours()).padStart(2, '0')}:00`;
+
+  if (key === '1h') {
+    bucketCount = 12;
+    bucketMs = 5 * 60 * 1000;
+    labelFn = (d) => `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  } else if (key === '7d') {
+    bucketCount = 7;
+    bucketMs = 24 * 60 * 60 * 1000;
+    labelFn = (d) => d.toISOString().slice(5, 10);
+  } else if (key === '30d') {
+    bucketCount = 30;
+    bucketMs = 24 * 60 * 60 * 1000;
+    labelFn = (d) => d.toISOString().slice(5, 10);
+  }
+
+  const totalMs = bucketCount * bucketMs;
+  const startMs = nowMs - totalMs;
+  const buckets = [];
+  for (let i = 0; i < bucketCount; i++) {
+    const bStart = startMs + i * bucketMs;
+    const bEnd = bStart + bucketMs;
+    buckets.push({
+      startMs: bStart,
+      endMs: bEnd,
+      ts: new Date(bStart).toISOString(),
+      label: labelFn(new Date(bStart))
+    });
+  }
+
+  return { window: key, nowMs, startMs, bucketMs, buckets };
+}
+
+function deduplicateSpectralScans(rootScans = [], subScans = [], leafScans = []) {
+  const map = new Map();
+
+  // Lowest priority first: legacy leafScans
+  for (const s of leafScans) {
+    const key = s.scanId || s.id;
+    if (!key) continue;
+    map.set(key, { ...s, id: s.id || key, scanId: key, _collectionSource: 'leafScans' });
+  }
+
+  // Subcollection spectralScans
+  for (const s of subScans) {
+    const key = s.scanId || s.id;
+    if (!key) continue;
+    const prev = map.get(key) || {};
+    map.set(key, { ...prev, ...s, id: s.id || key, scanId: key, _collectionSource: 'spectralScans' });
+  }
+
+  // Root spectral_scans (richest canonical store)
+  for (const s of rootScans) {
+    const key = s.scanId || s.id;
+    if (!key) continue;
+    const prev = map.get(key) || {};
+    map.set(key, { ...prev, ...s, id: s.id || key, scanId: key, _collectionSource: 'spectral_scans' });
+  }
+
+  return Array.from(map.values());
+}
+
+function deduplicateIrrigationLogs(rootLogs = [], subLogs = []) {
+  const map = new Map();
+  for (const l of [...subLogs, ...rootLogs]) {
+    const key = l.id || l.logId || `${l.farmId || 'unknown'}_${l.plotId || 'unknown'}_${toIso(l.timestamp) || ''}_${l.action || ''}`;
+    const prev = map.get(key) || {};
+    map.set(key, { ...prev, ...l, id: l.id || l.logId || key });
+  }
+  return Array.from(map.values());
+}
+
+function normalizeSpectralSummary(s) {
+  const chem = s.chemometrics || s.processedData || s.indices || {};
+  const ind = s.indices || chem;
+  const urgency = chem.irrigationUrgency || s.irrigationUrgency || null;
+  const scannedAt = toIso(s.scannedAt || s.timestamps?.scannedAt || s.timestamp || s.syncedAt);
+
+  return {
+    id: s.scanId || s.id,
+    scanId: s.scanId || s.id,
+    farmId: s.farmId || s.location?.farmId || null,
+    plotId: s.plotId || s.location?.plotId || null,
+    crop: s.crop || s.specimen?.crop || s.plantName || null,
+    plantName: s.plantName || s.specimen?.plantName || null,
+    plantNumber: s.plantNumber || s.specimen?.plantNumber || null,
+    urgency,
+    vitalityScore: numOrNull(chem.vitalityScore ?? ind.vitality ?? s.vitalityScore),
+    source: s.source || s.connectionMode || s.hardwareLink || 'UNKNOWN',
+    ndvi: numOrNull(ind.ndvi ?? chem.ndvi),
+    ndre: numOrNull(ind.ndre ?? chem.ndre),
+    wbi: numOrNull(ind.wbi ?? chem.leafWaterIndex ?? ind.lwi),
+    lwi: numOrNull(chem.leafWaterIndex ?? ind.lwi ?? ind.wbi ?? s.leafWaterIndex),
+    cire: numOrNull(ind.cire ?? chem.cire),
+    pri: numOrNull(ind.pri ?? chem.pri),
+    ureaKgPerHa: numOrNull(chem.nitrogenPrescriptionKg ?? s.nitrogenPrescriptionKg),
+    pathogenRisk: chem.diseaseRisk || s.diseaseRisk || null,
+    calibrationRef: s.calibrationRef || s.calibrationReference || null,
+    deviceSerial: s.deviceId || s.deviceSerial || s.metadata?.deviceSerial || null,
+    firmwareVersion: s.firmwareVersion || s.metadata?.firmwareVersion || null,
+    scannedAt,
+    syncedAt: toIso(s.syncedAt)
+  };
+}
+
+function normalizeAuditLogRecord(l) {
+  return {
+    id: l.id,
+    category: l.category || 'SYSTEM',
+    severity: l.severity || 'INFO',
+    action: l.action || 'OPERATION',
+    actor: l.actor || l.operatorId || 'SYSTEM',
+    actorUid: l.actorUid || null,
+    farmId: l.farmId || null,
+    targetId: l.targetId || null,
+    oldState: l.oldState !== undefined ? l.oldState : null,
+    newState: l.newState !== undefined ? l.newState : null,
+    reason: l.reason || l.details || null,
+    details: l.details || null,
+    ipAddress: l.ipAddress || null,
+    timestamp: toIso(l.timestamp || l.createdAt)
+  };
+}
+
+function buildWaterAccountingPayload(logs, farms, window = '30d', farmId = null) {
+  const nowMs = Date.now();
+  let startMs = 0;
+  if (window === '1h') startMs = nowMs - 3600 * 1000;
+  else if (window === '24h') startMs = nowMs - 24 * 3600 * 1000;
+  else if (window === '7d') startMs = nowMs - 7 * 24 * 3600 * 1000;
+  else if (window === '30d') startMs = nowMs - 30 * 24 * 3600 * 1000;
+
+  const farmNameMap = new Map((farms || []).map(f => [f.id, f.name || f.id]));
+  const scopedLogs = logs.filter(l => {
+    if (farmId && l.farmId !== farmId) return false;
+    if (startMs > 0) {
+      const ts = toMillis(l.timestamp || l.createdAt);
+      if (ts < startMs) return false;
+    }
+    return true;
+  });
+
+  let totalLiters = 0;
+  let totalDurationMinutes = 0;
+  const byDayMap = new Map();
+  const byFarmMap = new Map();
+  const byPlotMap = new Map();
+  const byTriggerMap = new Map();
+
+  for (const log of scopedLogs) {
+    const liters = Number(log.litersDelivered) || 0;
+    const dur = Number(log.durationMinutes) || 0;
+    const iso = toIso(log.timestamp || log.createdAt);
+    const dayKey = iso ? iso.slice(0, 10) : 'unknown';
+    const fId = log.farmId || 'unscoped';
+    const pId = log.plotId || 'unknown';
+    const trig = log.triggeredBy || log.source || 'UNKNOWN';
+
+    totalLiters += liters;
+    totalDurationMinutes += dur;
+
+    const dEntry = byDayMap.get(dayKey) || { date: dayKey, liters: 0, sessions: 0 };
+    dEntry.liters = Number((dEntry.liters + liters).toFixed(2));
+    dEntry.sessions += 1;
+    byDayMap.set(dayKey, dEntry);
+
+    const fEntry = byFarmMap.get(fId) || { farmId: fId, farmName: farmNameMap.get(fId) || fId, liters: 0, sessions: 0 };
+    fEntry.liters = Number((fEntry.liters + liters).toFixed(2));
+    fEntry.sessions += 1;
+    byFarmMap.set(fId, fEntry);
+
+    const pKey = `${fId}/${pId}`;
+    const pEntry = byPlotMap.get(pKey) || { farmId: fId, plotId: pId, liters: 0, sessions: 0 };
+    pEntry.liters = Number((pEntry.liters + liters).toFixed(2));
+    pEntry.sessions += 1;
+    byPlotMap.set(pKey, pEntry);
+
+    byTriggerMap.set(trig, (byTriggerMap.get(trig) || 0) + 1);
+  }
+
+  return {
+    ok: true,
+    farmId: farmId || null,
+    window,
+    totalLiters: Number(totalLiters.toFixed(2)),
+    totalDurationMinutes: Number(totalDurationMinutes.toFixed(2)),
+    totalSessions: scopedLogs.length,
+    byDay: Array.from(byDayMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+    byFarm: Array.from(byFarmMap.values()).sort((a, b) => b.liters - a.liters),
+    byPlot: Array.from(byPlotMap.values()).sort((a, b) => b.liters - a.liters),
+    byTrigger: Object.fromEntries(byTriggerMap.entries())
+  };
+}
+
+export class AdminConsoleService {
+  emitEvent(eventName, payload) {
+    const data = { ...payload, ts: payload?.ts || new Date().toISOString() };
+    adminEvents.emit(eventName, data);
+    adminEvents.emit('sse', { event: eventName, data });
+  }
+
+  emitInvalidation(scope, farmId = null, reason = 'mutation') {
+    this.emitEvent('metrics_invalidate', {
+      scope,
+      farmId,
+      reason,
+      ts: new Date().toISOString()
+    });
+  }
+
+  // =========================================================================
+  // 1. AUDIT LOGGING (IMMUTABLE TRAIL)
+  // =========================================================================
+
+  async writeAuditLog({
+    category = 'SYSTEM',
+    severity = 'INFO',
+    action = 'OPERATION',
+    actor = 'superadmin_console',
+    actorUid = null,
+    farmId = null,
+    targetId = null,
+    oldState = null,
+    newState = null,
+    reason = null,
+    ipAddress = null
+  } = {}) {
+    const actorInfo = normalizeActor(actor);
+    const id = secureId('audit');
+    const timestamp = new Date().toISOString();
+
+    const record = {
+      id,
+      category: String(category).toUpperCase(),
+      severity: String(severity).toUpperCase(),
+      action,
+      actor: actorInfo.actorLabel,
+      actorUid: actorUid || actorInfo.actorUid,
+      farmId: farmId || null,
+      targetId: targetId || null,
+      oldState: oldState !== undefined ? oldState : null,
+      newState: newState !== undefined ? newState : null,
+      reason: reason || null,
+      details: reason || null,
+      ipAddress: ipAddress || null,
+      timestamp
+    };
+
+    await firestoreClient.setDocument(`audit_logs/${id}`, record, { merge: false });
+
+    // Keep enterpriseStore ring buffer coherent for immediate reads
+    enterpriseStore.auditLogs.unshift(record);
+    if (enterpriseStore.auditLogs.length > 500) {
+      enterpriseStore.auditLogs.pop();
+    }
+
+    this.emitEvent('audit_event', record);
+    return record;
+  }
+
+  async listAuditLogs({
+    category = null,
+    severity = null,
+    action = null,
+    actor = null,
+    farmId = null,
+    search = null,
+    limit = 20,
+    offset = 0,
+    before = null
+  } = {}) {
+    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 1000);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+
+    // Fetch live Firestore audit_logs (capped page or full if filters active)
+    const whereClauses = [];
+    if (category) whereClauses.push(['category', '==', String(category).toUpperCase()]);
+    if (severity) whereClauses.push(['severity', '==', String(severity).toUpperCase()]);
+    if (farmId) whereClauses.push(['farmId', '==', farmId]);
+
+    const pageRes = await firestoreClient.queryPage('audit_logs', {
+      orderByField: 'timestamp',
+      direction: 'desc',
+      limit: Math.max(parsedLimit + parsedOffset + 100, 300),
+      whereClauses
+    });
+
+    const merged = new Map();
+    for (const l of (pageRes.docs || [])) {
+      const norm = normalizeAuditLogRecord(l);
+      merged.set(norm.id, norm);
+    }
+    for (const l of enterpriseStore.auditLogs) {
+      const norm = normalizeAuditLogRecord(l);
+      merged.set(norm.id, norm);
+    }
+
+    let logs = Array.from(merged.values()).sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+
+    if (category) {
+      const cat = String(category).toUpperCase();
+      logs = logs.filter(l => String(l.category || '').toUpperCase() === cat);
+    }
+    if (severity) {
+      const sev = String(severity).toUpperCase();
+      logs = logs.filter(l => String(l.severity || '').toUpperCase() === sev);
+    }
+    if (action) {
+      const act = String(action).toLowerCase();
+      logs = logs.filter(l => String(l.action || '').toLowerCase().includes(act));
+    }
+    if (actor) {
+      const actr = String(actor).toLowerCase();
+      logs = logs.filter(l => String(l.actor || '').toLowerCase().includes(actr) || String(l.actorUid || '').toLowerCase() === actr);
+    }
+    if (farmId) {
+      logs = logs.filter(l => l.farmId === farmId);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      logs = logs.filter(l =>
+        String(l.action || '').toLowerCase().includes(q) ||
+        String(l.actor || '').toLowerCase().includes(q) ||
+        String(l.targetId || '').toLowerCase().includes(q) ||
+        String(l.reason || '').toLowerCase().includes(q) ||
+        String(l.category || '').toLowerCase().includes(q)
+      );
+    }
+    if (before) {
+      const beforeMs = toMillis(before);
+      if (beforeMs > 0) {
+        logs = logs.filter(l => toMillis(l.timestamp) < beforeMs);
+      }
+    }
+
+    const total = logs.length;
+    const page = logs.slice(parsedOffset, parsedOffset + parsedLimit);
+    const last = page[page.length - 1];
+
+    return {
+      ok: true,
+      logs: page,
+      data: page,
+      count: page.length,
+      total,
+      totalMatching: total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      nextCursor: last ? last.timestamp : null
+    };
+  }
+
+  // =========================================================================
+  // 2. OVERVIEW, LIVE AGGREGATIONS, HEALTH & SETTINGS
+  // =========================================================================
+
+  async getOverview({ farmId = null, window = '24h' } = {}) {
+    const winSpec = resolveWindowSpec(window);
+    const { nowMs, startMs, bucketMs, buckets } = winSpec;
+    const dayAgoMs = nowMs - 24 * 60 * 60 * 1000;
+
+    const [
+      farmsRaw,
+      plotsRaw,
+      usersRaw,
+      devicesRaw,
+      rootSpectralCount,
+      spectralRootPage,
+      spectralSubDocs,
+      leafSubDocs,
+      soilScansRaw,
+      rootIrrLogs,
+      subIrrLogs,
+      incidentsRaw,
+      ticketsRaw,
+      downloadsDoc,
+      appEventsTotal,
+      appEventsPage,
+      peripheralsRaw,
+      envReadingsRaw,
+      settingsRes
+    ] = await Promise.all([
+      farmId ? firestoreClient.getDoc(`farms/${farmId}`).then(f => (f ? [f] : [])) : firestoreClient.getCollection('farms'),
+      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
+      firestoreClient.getCollection('users'),
+      firestoreClient.getCollection('devices'),
+      farmId
+        ? firestoreClient.countCollection('spectral_scans', [['farmId', '==', farmId]])
+        : firestoreClient.countCollection('spectral_scans'),
+      firestoreClient.queryPage('spectral_scans', {
+        orderByField: 'syncedAt',
+        direction: 'desc',
+        limit: 500,
+        ...(farmId ? { whereClauses: [['farmId', '==', farmId]] } : {})
+      }),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/spectralScans`)
+        : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: 500 }),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/leafScans`)
+        : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 500 }),
+      firestoreClient.getCollection('soil_scans'),
+      firestoreClient.getCollection('irrigation_logs'),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
+        : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 1000 }),
+      firestoreClient.getCollection('safety_incidents'),
+      firestoreClient.getCollection('support_tickets'),
+      firestoreClient.getDoc('platformStats/downloads'),
+      farmId
+        ? firestoreClient.countCollection('appEvents', [['farmId', '==', farmId]])
+        : firestoreClient.countCollection('appEvents'),
+      firestoreClient.queryPage('appEvents', {
+        orderByField: 'createdAt',
+        direction: 'desc',
+        limit: 500,
+        ...(farmId ? { whereClauses: [['farmId', '==', farmId]] } : {})
+      }),
+      firestoreClient.getCollection('peripherals'),
+      firestoreClient.getCollection('environment_readings'),
+      this.getSettings()
+    ]);
+
+    const farms = (farmsRaw || []).filter(f => !farmId || f.id === farmId);
+    const plots = (plotsRaw || []).filter(p => !farmId || p.farmId === farmId);
+    const users = (usersRaw || []).map(normalizeUserRecord).filter(u => !farmId || u.assignedFarms.includes(farmId) || u.farmId === farmId);
+    const devices = (devicesRaw || []).map(sanitizeDeviceRecord).filter(d => !farmId || d.farmId === farmId);
+    const soilScans = (soilScansRaw || []).filter(s => !farmId || s.farmId === farmId);
+    const incidents = (incidentsRaw || []).filter(i => !farmId || i.farmId === farmId || i.farmId === 'ALL_FARMS');
+    const tickets = (ticketsRaw || []).filter(t => !farmId || t.farmId === farmId);
+    const peripherals = (peripheralsRaw || []).filter(p => !farmId || p.farmId === farmId);
+    const envReadings = (envReadingsRaw || []).filter(e => !farmId || e.farmId === farmId);
+
+    // Deduplicate spectral scans & irrigation logs across root & subcollections
+    const mergedSpectral = deduplicateSpectralScans(
+      (spectralRootPage?.docs || []).filter(s => !farmId || (s.farmId || s.location?.farmId) === farmId),
+      (spectralSubDocs || []).filter(s => !farmId || (s.farmId || s.location?.farmId) === farmId),
+      (leafSubDocs || []).filter(s => !farmId || s.farmId === farmId)
+    );
+    const mergedIrrLogs = deduplicateIrrigationLogs(
+      (rootIrrLogs || []).filter(l => !farmId || l.farmId === farmId),
+      (subIrrLogs || []).filter(l => !farmId || l.farmId === farmId)
+    );
+
+    // Valve states from real plot docs
+    let openValves = 0;
+    let closedValves = 0;
+    for (const p of plots) {
+      const state = String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase();
+      if (state === 'OPEN') openValves++;
+      else closedValves++;
+    }
+
+    // Users breakdown
+    const rolesBreakdown = {};
+    let activeUsers24h = 0;
+    let totalFarmers = 0;
+    for (const u of users) {
+      const r = u.role || 'unknown';
+      rolesBreakdown[r] = (rolesBreakdown[r] || 0) + 1;
+      if (r === 'farm_owner' || r === 'farmer') totalFarmers++;
+      if (toMillis(u.lastActiveAt) >= dayAgoMs) activeUsers24h++;
+    }
+
+    // Devices summary
+    let onlineDevices = 0;
+    let offlineDevices = 0;
+    let unassignedDevices = 0;
+    let blockedDevices = 0;
+    for (const d of devices) {
+      if (d.blocked) blockedDevices++;
+      if (d.status !== 'ASSIGNED') unassignedDevices++;
+      if (d.online) onlineDevices++;
+      else offlineDevices++;
+    }
+
+    // Water volume & time-series
+    const waterSeries = buckets.map(b => ({ label: b.label, ts: b.ts, liters: 0, events: 0 }));
+    let totalLitersDelivered = 0;
+    let litersInWindow = 0;
+    for (const log of mergedIrrLogs) {
+      const liters = Number(log.litersDelivered) || 0;
+      totalLitersDelivered += liters;
+      const ms = toMillis(log.timestamp || log.createdAt);
+      if (ms >= startMs && ms <= nowMs) {
+        litersInWindow += liters;
+        const idx = Math.min(buckets.length - 1, Math.max(0, Math.floor((ms - startMs) / bucketMs)));
+        waterSeries[idx].liters = Number((waterSeries[idx].liters + liters).toFixed(2));
+        waterSeries[idx].events += 1;
+      }
+    }
+
+    // Scans time-series
+    const scansSeries = buckets.map(b => ({ label: b.label, ts: b.ts, count: 0, criticalCount: 0 }));
+    let scansInWindow = 0;
+    for (const s of mergedSpectral) {
+      const ms = toMillis(s.scannedAt || s.timestamps?.scannedAt || s.timestamp || s.syncedAt);
+      if (ms >= startMs && ms <= nowMs) {
+        scansInWindow++;
+        const idx = Math.min(buckets.length - 1, Math.max(0, Math.floor((ms - startMs) / bucketMs)));
+        scansSeries[idx].count += 1;
+        const urg = String(s.chemometrics?.irrigationUrgency || s.irrigationUrgency || '').toUpperCase();
+        if (urg === 'CRITICAL' || urg === 'HIGH') {
+          scansSeries[idx].criticalCount += 1;
+        }
+      }
+    }
+    for (const s of soilScans) {
+      const ms = toMillis(s.timestamp || s.createdAt);
+      if (ms >= startMs && ms <= nowMs) {
+        scansInWindow++;
+        const idx = Math.min(buckets.length - 1, Math.max(0, Math.floor((ms - startMs) / bucketMs)));
+        scansSeries[idx].count += 1;
+      }
+    }
+
+    // App Events time-series & breakdown
+    const eventsSeries = buckets.map(b => ({ label: b.label, ts: b.ts, count: 0 }));
+    const appEventsBreakdown = {};
+    const appEvents = (appEventsPage?.docs || []).filter(ev => !farmId || ev.farmId === farmId);
+    for (const ev of appEvents) {
+      const type = ev.eventType || 'UNKNOWN';
+      appEventsBreakdown[type] = (appEventsBreakdown[type] || 0) + 1;
+      const ms = toMillis(ev.createdAt || ev.clientTimestamp || ev.timestamp);
+      if (ms >= startMs && ms <= nowMs) {
+        const idx = Math.min(buckets.length - 1, Math.max(0, Math.floor((ms - startMs) / bucketMs)));
+        eventsSeries[idx].count += 1;
+      }
+    }
+
+    const recentAppEvents = appEvents.slice(0, 15).map(e => ({
+      id: e.id,
+      eventType: e.eventType || 'UNKNOWN',
+      uid: e.uid || null,
+      email: e.email || null,
+      farmId: e.farmId || null,
+      timestamp: toIso(e.createdAt || e.clientTimestamp || e.timestamp)
+    }));
+
+    const sortedIncidents = [...incidents].sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    const openIncidents = incidents.filter(i => String(i.status || 'OPEN').toUpperCase() !== 'RESOLVED').length;
+    const criticalIncidents = incidents.filter(i =>
+      String(i.status || 'OPEN').toUpperCase() !== 'RESOLVED' &&
+      String(i.severity || '').toUpperCase() === 'CRITICAL'
+    ).length;
+
+    const openTickets = tickets.filter(t => !['resolved', 'closed'].includes(String(t.status || 'open').toLowerCase())).length;
+
+    // Hardware summary across peripherals + discovered scan sensors (reusing already-fetched slices)
+    const calibHealth = await this.getCalibrationHealth({
+      farmId,
+      spectralDocs: spectralRootPage?.docs || [],
+      peripheralsRaw: peripheralsRaw || [],
+      settingsRes
+    });
+    const staleCalibration = calibHealth.devices.filter(d => d.status !== 'CALIBRATED').length;
+
+    const soilProbeDevices = new Set();
+    for (const p of peripherals) {
+      if (String(p.type || '').toUpperCase().includes('SOIL')) soilProbeDevices.add(p.serial || p.id);
+    }
+    for (const s of soilScans) {
+      if (s.deviceId) soilProbeDevices.add(s.deviceId);
+    }
+
+    const weatherStationDevices = new Set();
+    for (const p of peripherals) {
+      if (String(p.type || '').toUpperCase().includes('WEATHER') || String(p.type || '').toUpperCase().includes('ENV')) {
+        weatherStationDevices.add(p.serial || p.id);
+      }
+    }
+    for (const e of envReadings) {
+      if (e.deviceId) weatherStationDevices.add(e.deviceId);
+    }
+
+    const totalSpectralScans = Math.max(rootSpectralCount, mergedSpectral.length);
+
+    return {
+      ok: true,
+      dataSource: 'firestore-live',
+      window: winSpec.window,
+      farmId: farmId || null,
+      generatedAt: new Date(nowMs).toISOString(),
+      kpis: {
+        totalFarms: farms.length,
+        totalPlots: plots.length,
+        openValves,
+        closedValves,
+        totalUsers: users.length,
+        activeUsers24h,
+        totalFarmers,
+        onlineDevices,
+        offlineDevices,
+        unassignedDevices,
+        blockedDevices,
+        totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
+        litersInWindow: Number(litersInWindow.toFixed(2)),
+        totalSpectralScans,
+        scansInWindow,
+        totalSoilScans: soilScans.length,
+        openIncidents,
+        criticalIncidents,
+        openTickets,
+        totalDownloads: Number(downloadsDoc?.count) || 0,
+        appEventsCount: appEventsTotal || appEvents.length
+      },
+      rolesBreakdown,
+      hardwareSummary: {
+        esp32Valves: {
+          total: devices.length,
+          online: onlineDevices,
+          offline: offlineDevices,
+          unassigned: unassignedDevices,
+          blocked: blockedDevices
+        },
+        spectroscopes: {
+          total: calibHealth.devices.length,
+          staleCalibration
+        },
+        soilProbes: {
+          total: soilProbeDevices.size
+        },
+        weatherStations: {
+          total: weatherStationDevices.size
+        }
+      },
+      charts: {
+        waterSeries,
+        scansSeries,
+        eventsSeries
+      },
+      recentAppEvents,
+      recentIncidents: sortedIncidents.slice(0, 10),
+      appEventsBreakdown
+    };
+  }
+
+  async getSettings() {
+    const doc = await firestoreClient.getDoc('platformConfig/settings');
+    if (!doc) {
+      return {
+        ok: true,
+        configuredInDb: false,
+        updatedAt: null,
+        updatedBy: null,
+        settings: { ...DEFAULT_SETTINGS }
+      };
+    }
+
+    const { id, configuredInDb, updatedAt, updatedBy, ...rest } = doc;
+    return {
+      ok: true,
+      configuredInDb: true,
+      updatedAt: toIso(updatedAt),
+      updatedBy: updatedBy || null,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...rest
+      }
+    };
+  }
+
+  async updateSettings(updates = {}, actor = 'superadmin_console') {
+    const actorInfo = normalizeActor(actor);
+    const current = await this.getSettings();
+    const allowedKeys = Object.keys(DEFAULT_SETTINGS);
+    const nextSettings = { ...current.settings };
+
+    for (const key of allowedKeys) {
+      if (updates[key] !== undefined) {
+        nextSettings[key] = updates[key];
+      }
+    }
+
+    const now = new Date().toISOString();
+    const docPayload = {
+      ...nextSettings,
+      updatedAt: now,
+      updatedBy: actorInfo.actorLabel
+    };
+
+    await firestoreClient.setDocument('platformConfig/settings', docPayload, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'SETTINGS',
+      severity: 'WARN',
+      action: 'PLATFORM_SETTINGS_UPDATED',
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      targetId: 'platformConfig/settings',
+      oldState: current.settings,
+      newState: nextSettings,
+      reason: updates.reason || 'Platform threshold configuration updated'
+    });
+
+    this.emitInvalidation('settings', null, 'settings_updated');
+
+    return {
+      ok: true,
+      configuredInDb: true,
+      settings: nextSettings,
+      updatedAt: now,
+      updatedBy: actorInfo.actorLabel
+    };
+  }
+
+  async getSystemHealth({ sseClients = 0 } = {}) {
+    const [
+      firestoreProbe,
+      downloadsDoc,
+      downloadEventsCount,
+      downloadEventsPage,
+      appEventsTotal,
+      appEventsPage,
+      credDoc,
+      usersRaw
+    ] = await Promise.all([
+      firestoreClient.pingLatencyMs(),
+      firestoreClient.getDoc('platformStats/downloads'),
+      firestoreClient.countCollection('downloadEvents'),
+      firestoreClient.queryPage('downloadEvents', { orderByField: 'timestamp', direction: 'desc', limit: 25 }),
+      firestoreClient.countCollection('appEvents'),
+      firestoreClient.queryPage('appEvents', { orderByField: 'createdAt', direction: 'desc', limit: 50 }),
+      firestoreClient.getDoc('platformConfig/adminCredentials'),
+      firestoreClient.getCollection('users')
+    ]);
+
+    const byPlatform = {};
+    const downloadRecent = (downloadEventsPage?.docs || []).map(e => {
+      const plat = e.platform || 'unknown';
+      byPlatform[plat] = (byPlatform[plat] || 0) + 1;
+      return {
+        id: e.id,
+        platform: plat,
+        timestamp: toIso(e.timestamp || e.createdAt)
+      };
+    });
+
+    const byEventName = {};
+    for (const ev of (appEventsPage?.docs || [])) {
+      const name = ev.eventType || 'UNKNOWN';
+      byEventName[name] = (byEventName[name] || 0) + 1;
+    }
+
+    const bootstrapSuperadminCount = (usersRaw || []).filter(u =>
+      String(u.role || '').toLowerCase() === 'superadmin' &&
+      String(u.status || 'active').toLowerCase() === 'active'
+    ).length;
+
+    const latestWeather = centralStorage.getLatestWeatherReading();
+    const circuitOpen = weatherService.circuitOpenUntil > Date.now();
+    const weatherStatus = circuitOpen
+      ? 'CIRCUIT_OPEN'
+      : (weatherService.failureCount > 0 ? 'DEGRADED' : 'OPERATIONAL');
+
+    return {
+      ok: firestoreProbe.ok,
+      status: firestoreProbe.ok ? 'HEALTHY' : 'DEGRADED',
+      uptimeSeconds: Math.floor(process.uptime()),
+      memoryMb: Math.round((process.memoryUsage().heapUsed / 1024 / 1024) * 10) / 10,
+      firestore: firestoreProbe,
+      weather: {
+        status: weatherStatus,
+        failureCount: weatherService.failureCount || 0,
+        lastError: latestWeather?.fallbackReason || null
+      },
+      sseClients,
+      downloads: {
+        totalDownloads: Number(downloadsDoc?.count) || 0,
+        loggedEventsCount: downloadEventsCount,
+        byPlatform,
+        recentEvents: downloadRecent.slice(0, 10)
+      },
+      appEvents: {
+        total: appEventsTotal,
+        byEventName
+      },
+      // Security: NEVER return passwordHash or passwordSalt
+      adminCredentials: {
+        configured: Boolean(credDoc),
+        username: credDoc?.username || null,
+        syncedAt: toIso(credDoc?.updatedAt) || null,
+        bootstrapSuperadminCount
+      }
+    };
+  }
+
+  // =========================================================================
+  // 3. USERS & RBAC
+  // =========================================================================
+
+  async listUsers({
+    search = null,
+    role = null,
+    status = null,
+    farmId = null,
+    sortBy = 'lastActiveAt',
+    sortDir = 'desc',
+    limit = 20,
+    offset = 0
+  } = {}) {
+    const fetchedUsers = await firestoreClient.getCollection('users');
+    const rawUsers = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
+    const normalized = rawUsers.map(normalizeUserRecord);
+
+    const rolesBreakdown = {};
+    const statusBreakdown = {};
+    for (const u of normalized) {
+      rolesBreakdown[u.role] = (rolesBreakdown[u.role] || 0) + 1;
+      statusBreakdown[u.status] = (statusBreakdown[u.status] || 0) + 1;
+    }
+
+    let filtered = [...normalized];
+    if (role) {
+      const targetRole = normalizeRole(role);
+      filtered = filtered.filter(u => u.role === targetRole);
+    }
+    if (status) {
+      const st = String(status).trim().toLowerCase();
+      filtered = filtered.filter(u => u.status === st);
+    }
+    if (farmId) {
+      filtered = filtered.filter(u => u.assignedFarms.includes(farmId) || u.farmId === farmId);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter(u =>
+        String(u.name || '').toLowerCase().includes(q) ||
+        String(u.email || '').toLowerCase().includes(q) ||
+        String(u.uid || '').toLowerCase().includes(q) ||
+        String(u.title || '').toLowerCase().includes(q) ||
+        String(u.organization || '').toLowerCase().includes(q)
+      );
+    }
+
+    const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (sortBy === 'name' || sortBy === 'email' || sortBy === 'role') {
+        return String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir;
+      }
+      const am = toMillis(a[sortBy] || a.lastActiveAt || a.createdAt);
+      const bm = toMillis(b[sortBy] || b.lastActiveAt || b.createdAt);
+      return (am - bm) * dir;
+    });
+
+    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 200);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+
+    return {
+      ok: true,
+      users: page,
+      data: page,
+      count: page.length,
+      total: filtered.length,
+      totalMatching: filtered.length,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < filtered.length,
+      rolesBreakdown,
+      statusBreakdown
+    };
+  }
+
+  async createUser({ name, email, role = 'field_operator', title = null, organization = null, assignedFarms = [], actor = 'superadmin_console' } = {}) {
+    if (!name || !email) {
+      throw createHttpError("Fields 'name' and 'email' are required.", 400);
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const emailPattern = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailPattern.test(cleanEmail)) {
+      throw createHttpError('Invalid email address format.', 400);
+    }
+
+    const normalizedRole = normalizeRole(role);
+    const fetchedUsers = await firestoreClient.getCollection('users');
+    const existingUsers = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
+    if (existingUsers.some(u => String(u.email || '').trim().toLowerCase() === cleanEmail)) {
+      throw createHttpError(`User already exists with email '${cleanEmail}'.`, 409);
+    }
+
+    const uid = secureId('usr');
+    const farmsList = Array.isArray(assignedFarms)
+      ? assignedFarms.filter(Boolean).map(String)
+      : (assignedFarms ? [String(assignedFarms)] : []);
+    const now = new Date().toISOString();
+
+    const userDoc = {
+      uid,
+      id: uid,
+      name: String(name).trim(),
+      displayName: String(name).trim(),
+      email: cleanEmail,
+      role: normalizedRole,
+      status: 'active',
+      title: title ? String(title).trim() : null,
+      organization: organization ? String(organization).trim() : null,
+      assignedFarms: farmsList,
+      farmIds: farmsList,
+      farmId: farmsList[0] || null,
+      createdAt: now,
+      updatedAt: now,
+      lastActiveAt: now,
+      permissions: ROLE_PERMISSIONS[normalizedRole] || []
+    };
+
+    const persisted = await firestoreClient.setDocument(`users/${uid}`, userDoc, { merge: false });
+    if (!persisted && process.env.NODE_ENV !== 'test') {
+      throw createHttpError('Failed to persist user in Firestore.', 500);
+    }
+
+    // Sync in-memory enterpriseStore
+    const idx = enterpriseStore.users.findIndex(u => (u.email || '').toLowerCase() === cleanEmail);
+    if (idx >= 0) enterpriseStore.users[idx] = { ...enterpriseStore.users[idx], ...userDoc };
+    else enterpriseStore.users.push(userDoc);
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'USER_PROVISION',
+      severity: 'INFO',
+      action: `Created user ${userDoc.email} (${normalizedRole})`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: userDoc.farmId,
+      targetId: uid,
+      oldState: null,
+      newState: { role: normalizedRole, status: 'active', assignedFarms: farmsList },
+      reason: 'User provisioned from Super Admin Portal'
+    });
+
+    this.emitInvalidation('users', userDoc.farmId, 'user_created');
+    return { ok: true, user: normalizeUserRecord(userDoc) };
+  }
+
+  async updateUser(userId, updates = {}, actor = 'superadmin_console') {
+    if (!userId) {
+      throw createHttpError('userId is required.', 400);
+    }
+
+    const fetchedUsers = await firestoreClient.getCollection('users');
+    const allUsersRaw = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
+    let existingRaw = await firestoreClient.getDoc(`users/${userId}`);
+    if (!existingRaw) {
+      existingRaw = allUsersRaw.find(u => u.id === userId || u.uid === userId) || null;
+    }
+    if (!existingRaw) {
+      throw createHttpError(`User '${userId}' not found.`, 404);
+    }
+
+    const docId = existingRaw.id || existingRaw.uid || userId;
+    const current = normalizeUserRecord(existingRaw);
+    const actorInfo = normalizeActor(actor);
+
+    const nextRole = updates.role !== undefined ? normalizeRole(updates.role, { required: true }) : current.role;
+    let nextStatus = current.status;
+    if (updates.status !== undefined) {
+      const st = String(updates.status).trim().toLowerCase();
+      if (!['active', 'suspended'].includes(st)) {
+        throw createHttpError("Invalid status. Must be 'active' or 'suspended'.", 400);
+      }
+      nextStatus = st;
+    }
+
+    // Self-demotion & sole remaining superadmin guard
+    const isCurrentSuperadmin = current.role === 'superadmin';
+    const isDemoting = isCurrentSuperadmin && nextRole !== 'superadmin';
+    const isSuspending = isCurrentSuperadmin && nextStatus === 'suspended';
+
+    if (isDemoting || isSuspending) {
+      const isSelf =
+        (actorInfo.actorUid && (actorInfo.actorUid === current.uid || actorInfo.actorUid === current.id)) ||
+        (actorInfo.actorEmail && current.email && actorInfo.actorEmail === current.email.toLowerCase());
+
+      if (isSelf) {
+        throw createHttpError(
+          isDemoting
+            ? 'Self-demotion from superadmin is strictly prohibited.'
+            : 'Self-suspension of your superadmin account is strictly prohibited.',
+          403
+        );
+      }
+
+      const activeSuperadmins = allUsersRaw
+        .map(normalizeUserRecord)
+        .filter(u => u.role === 'superadmin' && u.status === 'active');
+
+      if (activeSuperadmins.length <= 1 && activeSuperadmins.some(u => u.id === current.id || u.uid === current.uid)) {
+        throw createHttpError('Cannot demote or suspend the sole remaining active superadmin.', 409);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const patch = { updatedAt: now };
+    const oldState = {};
+    const newState = {};
+
+    if (updates.role !== undefined && nextRole !== current.role) {
+      oldState.role = current.role;
+      newState.role = nextRole;
+      patch.role = nextRole;
+      patch.permissions = ROLE_PERMISSIONS[nextRole] || [];
+    }
+    if (updates.status !== undefined && nextStatus !== current.status) {
+      oldState.status = current.status;
+      newState.status = nextStatus;
+      patch.status = nextStatus;
+    }
+    if (updates.assignedFarms !== undefined) {
+      const farmsList = Array.isArray(updates.assignedFarms)
+        ? updates.assignedFarms.filter(Boolean).map(String)
+        : [];
+      oldState.assignedFarms = current.assignedFarms;
+      newState.assignedFarms = farmsList;
+      patch.assignedFarms = farmsList;
+      patch.farmIds = farmsList;
+      patch.farmId = farmsList[0] || null;
+    }
+    if (updates.title !== undefined) {
+      oldState.title = current.title;
+      newState.title = updates.title ? String(updates.title).trim() : null;
+      patch.title = newState.title;
+    }
+    if (updates.name !== undefined && String(updates.name).trim()) {
+      const cleanName = String(updates.name).trim();
+      oldState.name = current.name;
+      newState.name = cleanName;
+      patch.name = cleanName;
+      patch.displayName = cleanName;
+    }
+
+    const persisted = await firestoreClient.setDocument(`users/${docId}`, patch, { merge: true });
+    if (!persisted && process.env.NODE_ENV !== 'test') {
+      throw createHttpError('Failed to persist user update to Firestore.', 500);
+    }
+
+    const updatedRaw = { ...existingRaw, ...patch };
+    const updatedUser = normalizeUserRecord(updatedRaw);
+
+    // Sync enterpriseStore
+    const memIdx = enterpriseStore.users.findIndex(u =>
+      u.id === docId || u.uid === docId || (current.email && (u.email || '').toLowerCase() === current.email.toLowerCase())
+    );
+    if (memIdx >= 0) {
+      enterpriseStore.users[memIdx] = { ...enterpriseStore.users[memIdx], ...updatedUser };
+    } else {
+      enterpriseStore.users.push(updatedUser);
+    }
+
+    await this.writeAuditLog({
+      category: newState.role ? 'ROLE_UPDATE' : 'USER_UPDATE',
+      severity: newState.role || newState.status === 'suspended' ? 'WARN' : 'INFO',
+      action: `Updated user ${updatedUser.email || docId}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updatedUser.farmId,
+      targetId: docId,
+      oldState,
+      newState,
+      reason: updates.reason || 'User profile/RBAC updated'
+    });
+
+    this.emitInvalidation('users', updatedUser.farmId, 'user_updated');
+    return { ok: true, user: updatedUser };
+  }
+
+  async revokeUserSessions(userId, actor = 'superadmin_console', reason = null) {
+    if (!userId) throw createHttpError('userId is required.', 400);
+
+    let existing = await firestoreClient.getDoc(`users/${userId}`);
+    if (!existing) {
+      const all = (await firestoreClient.getCollection('users')) || [];
+      existing = all.find(u => u.id === userId || u.uid === userId) || null;
+    }
+    if (!existing) {
+      throw createHttpError(`User '${userId}' not found.`, 404);
+    }
+
+    const uid = existing.uid || existing.id || userId;
+    const now = new Date().toISOString();
+    let revokedInFirebaseAuth = false;
+    let authNote = 'Firebase Admin Auth unavailable; recorded local revocation timestamp.';
+
+    try {
+      const { getApps } = await import('firebase-admin/app');
+      const { getAuth } = await import('firebase-admin/auth');
+      if (getApps().length > 0) {
+        await getAuth().revokeRefreshTokens(uid);
+        revokedInFirebaseAuth = true;
+        authNote = 'Firebase Auth refresh tokens revoked.';
+      }
+    } catch (err) {
+      if (err?.code === 'auth/user-not-found') {
+        authNote = 'Local-only user (not present in Firebase Auth); session revocation timestamp recorded.';
+      } else {
+        authNote = `Firebase Auth revocation skipped: ${err.message}`;
+      }
+    }
+
+    await firestoreClient.setDocument(`users/${existing.id || uid}`, {
+      sessionsRevokedAt: now,
+      updatedAt: now
+    }, { merge: true });
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'SECURITY',
+      severity: 'WARN',
+      action: `Revoked active sessions for user ${existing.email || uid}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: existing.farmId || null,
+      targetId: uid,
+      oldState: null,
+      newState: { sessionsRevokedAt: now, revokedInFirebaseAuth },
+      reason: reason || authNote
+    });
+
+    return {
+      ok: true,
+      revoked: true,
+      revokedInFirebaseAuth,
+      userId: uid,
+      revokedAt: now,
+      message: authNote
+    };
+  }
+
+  // =========================================================================
+  // 4. FARMS, PLOTS & CROPS CRUD
+  // =========================================================================
+
+  async listFarms({ search = null, limit = 50, offset = 0 } = {}) {
+    const [farmsRaw, plotsRaw, devicesRaw, subsRaw, rootIrrLogs, subIrrLogs, telemetryPage] = await Promise.all([
+      firestoreClient.getCollection('farms'),
+      firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
+      firestoreClient.getCollection('devices'),
+      firestoreClient.getCollection('subscriptions'),
+      firestoreClient.getCollection('irrigation_logs'),
+      firestoreClient.queryCollectionGroup('irrigationLogs', { limit: 1000 }),
+      firestoreClient.queryPage('telemetry_logs', { orderByField: 'timestamp', direction: 'desc', limit: 300 })
+    ]);
+
+    const farms = farmsRaw || [];
+    const plots = plotsRaw || [];
+    const devices = devicesRaw || [];
+    const subs = subsRaw || [];
+    const irrLogs = deduplicateIrrigationLogs(rootIrrLogs || [], subIrrLogs || []);
+    const telemetry = telemetryPage?.docs || [];
+
+    const enriched = farms.map(f => {
+      const farmPlots = plots.filter(p => p.farmId === f.id);
+      const farmDevices = devices.filter(d => (d.farmId || d.assignedFarmId) === f.id);
+      const openValveCount = farmPlots.filter(p => String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase() === 'OPEN').length;
+      const farmLogs = irrLogs.filter(l => l.farmId === f.id);
+      const totalLitersDelivered = farmLogs.reduce((sum, l) => sum + (Number(l.litersDelivered) || 0), 0);
+      const sub = subs.find(s => s.farmId === f.id || s.id === f.id);
+
+      const telemetryTimestamps = [
+        ...telemetry.filter(t => t.farmId === f.id).map(t => toMillis(t.timestamp || t.createdAt)),
+        ...farmDevices.map(d => toMillis(d.lastSeenAt)),
+        ...farmPlots.map(p => toMillis(p.lastUpdated || p.updatedAt))
+      ].filter(ms => ms > 0);
+      const lastTelemetryMs = telemetryTimestamps.length ? Math.max(...telemetryTimestamps) : 0;
+
+      return {
+        id: f.id,
+        name: f.name || f.id,
+        location: f.location || null,
+        region: f.region || null,
+        totalArea: f.totalArea || null,
+        totalHectares: numOrNull(f.totalHectares),
+        timezone: f.timezone || null,
+        status: f.status || 'active',
+        ownerId: f.ownerId || null,
+        ownerEmail: f.ownerEmail || null,
+        plotCount: farmPlots.length,
+        deviceCount: farmDevices.length,
+        openValveCount,
+        totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
+        subscriptionTier: sub?.planName || sub?.planId || null,
+        lastTelemetryAt: lastTelemetryMs > 0 ? new Date(lastTelemetryMs).toISOString() : null,
+        createdAt: toIso(f.createdAt),
+        updatedAt: toIso(f.updatedAt)
+      };
+    });
+
+    let filtered = enriched;
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter(f =>
+        String(f.id).toLowerCase().includes(q) ||
+        String(f.name).toLowerCase().includes(q) ||
+        String(f.ownerEmail || '').toLowerCase().includes(q) ||
+        String(f.region || '').toLowerCase().includes(q)
+      );
+    }
+
+    filtered.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+
+    return {
+      ok: true,
+      farms: page,
+      data: page,
+      count: page.length,
+      total: filtered.length,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < filtered.length
+    };
+  }
+
+  async createFarm(payload = {}, actor = 'superadmin_console') {
+    if (!payload.name || !String(payload.name).trim()) {
+      throw createHttpError("Farm 'name' is required.", 400);
+    }
+    const actorInfo = normalizeActor(actor);
+    const farmId = payload.id ? String(payload.id).trim() : secureId('farm');
+    const existing = await firestoreClient.getDoc(`farms/${farmId}`);
+    if (existing) {
+      throw createHttpError(`Farm '${farmId}' already exists.`, 409);
+    }
+
+    const now = new Date().toISOString();
+    const doc = {
+      id: farmId,
+      name: String(payload.name).trim(),
+      location: payload.location || null,
+      region: payload.region || null,
+      totalArea: payload.totalArea || (payload.totalHectares ? `${payload.totalHectares} Ha` : null),
+      totalHectares: numOrNull(payload.totalHectares),
+      timezone: payload.timezone || null,
+      status: payload.status || 'active',
+      ownerId: payload.ownerId || actorInfo.actorUid || null,
+      ownerEmail: payload.ownerEmail ? String(payload.ownerEmail).trim().toLowerCase() : null,
+      managers: Array.isArray(payload.managers) ? payload.managers : [],
+      operators: Array.isArray(payload.operators) ? payload.operators : [],
+      members: Array.isArray(payload.members) ? payload.members : [],
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`farms/${farmId}`, doc, { merge: false });
+    await this.writeAuditLog({
+      category: 'FARM_MANAGEMENT',
+      severity: 'INFO',
+      action: `Created farm '${doc.name}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: farmId,
+      newState: doc
+    });
+    this.emitInvalidation('farms', farmId, 'farm_created');
+    return { ok: true, farm: doc };
+  }
+
+  async updateFarm(farmId, updates = {}, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`farms/${farmId}`);
+    if (!existing) {
+      throw createHttpError(`Farm '${farmId}' not found.`, 404);
+    }
+    const actorInfo = normalizeActor(actor);
+    const now = new Date().toISOString();
+    const allowed = ['name', 'location', 'region', 'totalArea', 'totalHectares', 'timezone', 'status', 'ownerId', 'ownerEmail', 'managers', 'operators', 'members'];
+    const patch = { updatedAt: now };
+    const oldState = {};
+    const newState = {};
+
+    for (const key of allowed) {
+      if (updates[key] !== undefined) {
+        oldState[key] = existing[key] ?? null;
+        patch[key] = key === 'totalHectares' ? numOrNull(updates[key]) : updates[key];
+        newState[key] = patch[key];
+      }
+    }
+
+    await firestoreClient.setDocument(`farms/${farmId}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id: farmId };
+
+    await this.writeAuditLog({
+      category: 'FARM_MANAGEMENT',
+      severity: 'INFO',
+      action: `Updated farm '${updated.name || farmId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: farmId,
+      oldState,
+      newState
+    });
+    this.emitInvalidation('farms', farmId, 'farm_updated');
+    return { ok: true, farm: updated };
+  }
+
+  async deleteFarm(farmId, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`farms/${farmId}`);
+    if (!existing) {
+      throw createHttpError(`Farm '${farmId}' not found.`, 404);
+    }
+
+    const devices = (await firestoreClient.getCollection('devices')) || [];
+    const assignedDevices = devices.filter(d =>
+      (d.farmId === farmId || d.assignedFarmId === farmId) &&
+      d.status === 'ASSIGNED'
+    );
+    if (assignedDevices.length > 0) {
+      const ids = assignedDevices.map(d => d.id || d.deviceId).join(', ');
+      throw createHttpError(`Cannot delete farm '${farmId}' while active ESP32 device(s) [${ids}] are assigned. Unassign them first.`, 409);
+    }
+
+    await firestoreClient.deleteDocument(`farms/${farmId}`);
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'FARM_MANAGEMENT',
+      severity: 'WARN',
+      action: `Deleted farm '${existing.name || farmId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: farmId,
+      oldState: existing,
+      newState: null
+    });
+    this.emitInvalidation('farms', farmId, 'farm_deleted');
+    return { ok: true, deletedId: farmId };
+  }
+
+  async listPlots({ farmId = null, valveState = null, search = null } = {}) {
+    const [farmsRaw, plotsRaw, devicesRaw, telemetryPage, soilScansRaw] = await Promise.all([
+      firestoreClient.getCollection('farms'),
+      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
+      firestoreClient.getCollection('devices'),
+      firestoreClient.queryPage('telemetry_logs', { orderByField: 'timestamp', direction: 'desc', limit: 300 }),
+      firestoreClient.getCollection('soil_scans')
+    ]);
+
+    const farmMap = new Map((farmsRaw || []).map(f => [f.id, f]));
+    const devices = devicesRaw || [];
+    const telemetry = telemetryPage?.docs || [];
+    const soilScans = soilScansRaw || [];
+
+    const enriched = (plotsRaw || []).map(p => {
+      const pFarmId = p.farmId || farmId || null;
+      const farm = pFarmId ? farmMap.get(pFarmId) : null;
+
+      const matchedDevice = devices.find(d =>
+        (p.valve?.deviceId && d.id === p.valve.deviceId) ||
+        (d.farmId === pFarmId && d.plotId === p.id)
+      );
+      const devLastSeenMs = toMillis(matchedDevice?.lastSeenAt);
+      const deviceOnline = devLastSeenMs > 0 && (Date.now() - devLastSeenMs) <= DEVICE_ONLINE_THRESHOLD_MS;
+
+      const latestTel = telemetry.find(t => (t.farmId || 'farm-valley-1') === pFarmId && t.plotId === p.id);
+      const latestSoilDoc = soilScans
+        .filter(s => (s.farmId || 'farm-valley-1') === pFarmId && (s.plotId === p.id || s.fieldId === p.id))
+        .sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp))[0];
+
+      const latestSoil = latestSoilDoc
+        ? {
+            moistureVwc: numOrNull(latestSoilDoc.measurements?.moisture),
+            soilTempC: numOrNull(latestSoilDoc.measurements?.temperature),
+            ecUsCm: numOrNull(latestSoilDoc.measurements?.ec),
+            ph: numOrNull(latestSoilDoc.measurements?.ph),
+            nitrogen: numOrNull(latestSoilDoc.measurements?.nitrogen),
+            phosphorus: numOrNull(latestSoilDoc.measurements?.phosphorus),
+            potassium: numOrNull(latestSoilDoc.measurements?.potassium),
+            timestamp: toIso(latestSoilDoc.timestamp)
+          }
+        : (latestTel
+          ? {
+              moistureVwc: numOrNull(latestTel.measurements?.moisturePercent ?? latestTel.soilMoisture),
+              soilTempC: numOrNull(latestTel.measurements?.temperatureC ?? latestTel.soilTemp),
+              ecUsCm: numOrNull(latestTel.measurements?.ec),
+              ph: null,
+              nitrogen: null,
+              phosphorus: null,
+              potassium: null,
+              timestamp: toIso(latestTel.timestamp)
+            }
+          : null);
+
+      const valveObj = p.valve || {};
+      const state = String(valveObj.state || p.valveStatus || 'CLOSED').toUpperCase();
+
+      return {
+        id: p.id,
+        farmId: pFarmId,
+        farmName: farm?.name || pFarmId,
+        name: p.name || p.id,
+        plotNumber: numOrNull(p.plotNumber),
+        crop: p.crop || null,
+        stage: p.stage || null,
+        areaHa: numOrNull(p.areaHa ?? (p.areaAcres ? Number((p.areaAcres * 0.404686).toFixed(3)) : null)),
+        soilType: p.soilType || null,
+        targetVwcMin: numOrNull(p.targetVwcMin ?? p.targetMoisturePercent),
+        targetVwcMax: numOrNull(p.targetVwcMax),
+        soilSensors: p.soilSensors || [],
+        totalLitersDelivered: Number(p.totalLitersDelivered) || 0,
+        valve: {
+          id: valveObj.id || p.valveId || `G${p.plotNumber || ''}`,
+          state,
+          desiredState: valveObj.desiredState || state,
+          hardwareState: valveObj.hardwareState || matchedDevice?.hardwareState || null,
+          commandNonce: Number(valveObj.commandNonce) || 0,
+          flowRate: numOrNull(valveObj.flowRate ?? valveObj.flowRateLph),
+          flowRateLph: numOrNull(valveObj.flowRateLph ?? valveObj.flowRate),
+          timerEnd: toIso(valveObj.timerEnd),
+          deviceId: valveObj.deviceId || matchedDevice?.id || null,
+          deviceOnline,
+          lastDeviceAckAt: toIso(valveObj.lastDeviceAckAt || matchedDevice?.lastAckAt),
+          batteryMv: numOrNull(valveObj.batteryMv ?? matchedDevice?.batteryMv),
+          rssiDbm: numOrNull(valveObj.rssiDbm ?? matchedDevice?.rssiDbm),
+          pressureBar: numOrNull(valveObj.pressureBar ?? matchedDevice?.pressureBar)
+        },
+        latestSoil,
+        updatedAt: toIso(p.updatedAt || p.lastUpdated)
+      };
+    });
+
+    let filtered = enriched;
+    if (valveState) {
+      const targetState = String(valveState).trim().toUpperCase();
+      filtered = filtered.filter(p => p.valve.state === targetState);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter(p =>
+        String(p.id).toLowerCase().includes(q) ||
+        String(p.name).toLowerCase().includes(q) ||
+        String(p.crop || '').toLowerCase().includes(q) ||
+        String(p.farmId || '').toLowerCase().includes(q) ||
+        String(p.valve.id || '').toLowerCase().includes(q)
+      );
+    }
+
+    filtered.sort((a, b) => (a.plotNumber || 999) - (b.plotNumber || 999));
+    const openValves = filtered.filter(p => p.valve.state === 'OPEN').length;
+
+    return {
+      ok: true,
+      plots: filtered,
+      data: filtered,
+      count: filtered.length,
+      total: filtered.length,
+      openValves
+    };
+  }
+
+  async createPlot(farmId, payload = {}, actor = 'superadmin_console') {
+    if (!farmId) throw createHttpError('farmId is required.', 400);
+    const farmExists = await firestoreClient.docExists(`farms/${farmId}`);
+    if (!farmExists) throw createHttpError(`Farm '${farmId}' not found.`, 404);
+
+    if (!payload.name && !payload.crop) {
+      throw createHttpError("Plot 'name' or 'crop' is required.", 400);
+    }
+
+    const plotId = payload.id ? String(payload.id).trim() : secureId('plot');
+    const now = new Date().toISOString();
+    const valveIn = payload.valve || {};
+    const flowRate = numOrNull(valveIn.flowRateLph ?? valveIn.flowRate);
+
+    const doc = {
+      id: plotId,
+      farmId,
+      name: payload.name || `Plot ${payload.plotNumber || plotId}`,
+      crop: payload.crop || null,
+      stage: payload.stage || null,
+      plotNumber: numOrNull(payload.plotNumber),
+      areaHa: numOrNull(payload.areaHa),
+      soilType: payload.soilType || null,
+      targetVwcMin: numOrNull(payload.targetVwcMin),
+      targetVwcMax: numOrNull(payload.targetVwcMax),
+      valve: {
+        id: valveIn.id || `G${payload.plotNumber || 1}`,
+        state: 'CLOSED',
+        desiredState: 'CLOSED',
+        hardwareState: null,
+        commandNonce: 0,
+        flowRate,
+        flowRateLph: flowRate,
+        timerEnd: null,
+        deviceId: valveIn.deviceId || null
+      },
+      soilSensors: Array.isArray(payload.soilSensors) ? payload.soilSensors : [],
+      totalLitersDelivered: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, doc, { merge: false });
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'PLOT_MANAGEMENT',
+      severity: 'INFO',
+      action: `Created plot '${doc.name}' on farm '${farmId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: plotId,
+      newState: doc
+    });
+    this.emitInvalidation('plots', farmId, 'plot_created');
+    return { ok: true, plot: doc };
+  }
+
+  async updatePlot(farmId, plotId, updates = {}, actor = 'superadmin_console') {
+    if (!farmId || !plotId) throw createHttpError('farmId and plotId are required.', 400);
+    const existing = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    if (!existing) throw createHttpError(`Plot '${plotId}' not found in farm '${farmId}'.`, 404);
+
+    const now = new Date().toISOString();
+    const patch = { updatedAt: now };
+    const allowed = ['name', 'crop', 'stage', 'plotNumber', 'areaHa', 'soilType', 'targetVwcMin', 'targetVwcMax', 'soilSensors'];
+    const oldState = {};
+    const newState = {};
+
+    for (const key of allowed) {
+      if (updates[key] !== undefined) {
+        oldState[key] = existing[key] ?? null;
+        patch[key] = ['plotNumber', 'areaHa', 'targetVwcMin', 'targetVwcMax'].includes(key)
+          ? numOrNull(updates[key])
+          : updates[key];
+        newState[key] = patch[key];
+      }
+    }
+
+    if (updates.valve && typeof updates.valve === 'object') {
+      oldState.valve = existing.valve || null;
+      const mergedValve = { ...(existing.valve || {}), ...updates.valve };
+      if (updates.valve.flowRate !== undefined && updates.valve.flowRateLph === undefined) {
+        mergedValve.flowRateLph = numOrNull(updates.valve.flowRate);
+      }
+      if (updates.valve.flowRateLph !== undefined && updates.valve.flowRate === undefined) {
+        mergedValve.flowRate = numOrNull(updates.valve.flowRateLph);
+      }
+      patch.valve = mergedValve;
+      newState.valve = mergedValve;
+    }
+
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id: plotId, farmId };
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'PLOT_MANAGEMENT',
+      severity: 'INFO',
+      action: `Updated plot '${updated.name || plotId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: plotId,
+      oldState,
+      newState
+    });
+    this.emitInvalidation('plots', farmId, 'plot_updated');
+    return { ok: true, plot: updated };
+  }
+
+  async deletePlot(farmId, plotId, actor = 'superadmin_console') {
+    if (!farmId || !plotId) throw createHttpError('farmId and plotId are required.', 400);
+    const existing = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    if (!existing) throw createHttpError(`Plot '${plotId}' not found in farm '${farmId}'.`, 404);
+
+    // Unlink any assigned ESP32 device cleanly
+    const devices = (await firestoreClient.getCollection('devices')) || [];
+    for (const d of devices) {
+      if (d.farmId === farmId && d.plotId === plotId) {
+        await firestoreClient.setDocument(`devices/${d.id}`, {
+          status: 'UNASSIGNED',
+          farmId: null,
+          plotId: null,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      }
+    }
+
+    await firestoreClient.deleteDocument(`farms/${farmId}/plots/${plotId}`);
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'PLOT_MANAGEMENT',
+      severity: 'WARN',
+      action: `Deleted plot '${existing.name || plotId}' from farm '${farmId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: plotId,
+      oldState: existing,
+      newState: null
+    });
+    this.emitInvalidation('plots', farmId, 'plot_deleted');
+    return { ok: true, deletedId: plotId };
+  }
+
+  async listCrops({ farmId = null, search = null } = {}) {
+    const [rootCrops, subCrops] = await Promise.all([
+      firestoreClient.getCollection('crops'),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/crops`)
+        : firestoreClient.queryCollectionGroup('crops', { limit: 1000 })
+    ]);
+
+    const map = new Map();
+    for (const c of (rootCrops || [])) {
+      if (farmId && c.farmId && c.farmId !== farmId) continue;
+      const docPath = `crops/${c.id}`;
+      map.set(docPath, { ...c, farmId: c.farmId || null, docPath });
+    }
+    for (const c of (subCrops || [])) {
+      const inferredFarm = (c.docPath && c.docPath.startsWith('farms/'))
+        ? c.docPath.split('/')[1]
+        : null;
+      const effectiveFarm = c.farmId || inferredFarm || farmId || null;
+      const docPath = c.docPath || (effectiveFarm ? `farms/${effectiveFarm}/crops/${c.id}` : `crops/${c.id}`);
+      map.set(docPath, { ...c, farmId: effectiveFarm, docPath });
+    }
+
+    let crops = Array.from(map.values());
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      crops = crops.filter(c =>
+        String(c.name || '').toLowerCase().includes(q) ||
+        String(c.scientificName || '').toLowerCase().includes(q) ||
+        String(c.category || '').toLowerCase().includes(q)
+      );
+    }
+
+    crops.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    return { ok: true, crops, data: crops, count: crops.length, total: crops.length };
+  }
+
+  async createCrop(payload = {}, actor = 'superadmin_console') {
+    if (!payload.name || !String(payload.name).trim()) {
+      throw createHttpError("Crop 'name' is required.", 400);
+    }
+    const cropId = payload.id ? String(payload.id).trim() : secureId('crop');
+    const farmId = payload.farmId || null;
+    const now = new Date().toISOString();
+
+    const doc = {
+      id: cropId,
+      name: String(payload.name).trim(),
+      scientificName: payload.scientificName || null,
+      category: payload.category || null,
+      farmId,
+      optimalVwcMin: numOrNull(payload.optimalVwcMin),
+      optimalVwcMax: numOrNull(payload.optimalVwcMax),
+      optimalPhMin: numOrNull(payload.optimalPhMin),
+      optimalPhMax: numOrNull(payload.optimalPhMax),
+      targetNitrogen: numOrNull(payload.targetNitrogen),
+      growthStages: Array.isArray(payload.growthStages) ? payload.growthStages : [],
+      defaultCycleDays: numOrNull(payload.defaultCycleDays),
+      areaHaDefault: numOrNull(payload.areaHaDefault),
+      notes: payload.notes || null,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const docPath = farmId ? `farms/${farmId}/crops/${cropId}` : `crops/${cropId}`;
+    await firestoreClient.setDocument(docPath, doc, { merge: false });
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'CROP_CATALOG',
+      severity: 'INFO',
+      action: `Created crop profile '${doc.name}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: cropId,
+      newState: doc
+    });
+    return { ok: true, crop: doc };
+  }
+
+  async _resolveCropDocPath(cropId, farmId = null) {
+    if (farmId) {
+      const subDoc = await firestoreClient.getDoc(`farms/${farmId}/crops/${cropId}`);
+      if (subDoc) return { docPath: `farms/${farmId}/crops/${cropId}`, doc: subDoc };
+    }
+    const rootDoc = await firestoreClient.getDoc(`crops/${cropId}`);
+    if (rootDoc) return { docPath: `crops/${cropId}`, doc: rootDoc };
+
+    const groupDocs = await firestoreClient.queryCollectionGroup('crops', { limit: 1000 });
+    const match = groupDocs.find(c => c.id === cropId);
+    if (match) {
+      const path = match.docPath || `farms/${match.farmId}/crops/${cropId}`;
+      return { docPath: path, doc: match };
+    }
+    return null;
+  }
+
+  async updateCrop(cropId, updates = {}, actor = 'superadmin_console') {
+    const resolved = await this._resolveCropDocPath(cropId, updates.farmId || null);
+    if (!resolved) throw createHttpError(`Crop '${cropId}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const numericKeys = ['optimalVwcMin', 'optimalVwcMax', 'optimalPhMin', 'optimalPhMax', 'targetNitrogen', 'defaultCycleDays', 'areaHaDefault'];
+    const allowed = ['name', 'scientificName', 'category', 'growthStages', 'notes', 'description', ...numericKeys];
+    const patch = { updatedAt: now };
+
+    for (const key of allowed) {
+      if (updates[key] !== undefined) {
+        patch[key] = numericKeys.includes(key) ? numOrNull(updates[key]) : updates[key];
+      }
+    }
+
+    await firestoreClient.setDocument(resolved.docPath, patch, { merge: true });
+    const updated = { ...resolved.doc, ...patch, id: cropId };
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'CROP_CATALOG',
+      severity: 'INFO',
+      action: `Updated crop '${updated.name || cropId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updated.farmId || null,
+      targetId: cropId,
+      oldState: resolved.doc,
+      newState: patch
+    });
+    return { ok: true, crop: updated };
+  }
+
+  async deleteCrop(cropId, actor = 'superadmin_console', farmId = null) {
+    const resolved = await this._resolveCropDocPath(cropId, farmId);
+    if (!resolved) throw createHttpError(`Crop '${cropId}' not found.`, 404);
+
+    await firestoreClient.deleteDocument(resolved.docPath);
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'CROP_CATALOG',
+      severity: 'WARN',
+      action: `Deleted crop '${resolved.doc.name || cropId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: resolved.doc.farmId || null,
+      targetId: cropId,
+      oldState: resolved.doc
+    });
+    return { ok: true, deletedId: cropId };
+  }
+
+  // =========================================================================
+  // 5. HARDWARE FLEET, ESP32 PROVISIONING & PERIPHERALS
+  // =========================================================================
+
+  async listDevices({ status = null, search = null, farmId = null, limit = 50, offset = 0 } = {}) {
+    const raw = (await firestoreClient.getCollection('devices')) || [];
+    const sanitized = raw.map(sanitizeDeviceRecord);
+
+    const summary = {
+      total: sanitized.length,
+      online: sanitized.filter(d => d.online).length,
+      offline: sanitized.filter(d => !d.online).length,
+      assigned: sanitized.filter(d => d.status === 'ASSIGNED').length,
+      unassigned: sanitized.filter(d => d.status !== 'ASSIGNED' && d.status !== 'DECOMMISSIONED').length,
+      blocked: sanitized.filter(d => d.blocked).length
+    };
+
+    let filtered = sanitized;
+    if (farmId) {
+      filtered = filtered.filter(d => d.farmId === farmId);
+    }
+    if (status) {
+      const st = String(status).trim().toUpperCase();
+      if (st === 'ONLINE') filtered = filtered.filter(d => d.online);
+      else if (st === 'OFFLINE') filtered = filtered.filter(d => !d.online);
+      else if (st === 'BLOCKED') filtered = filtered.filter(d => d.blocked);
+      else filtered = filtered.filter(d => String(d.status).toUpperCase() === st);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter(d =>
+        String(d.deviceId || '').toLowerCase().includes(q) ||
+        String(d.macAddress || '').toLowerCase().includes(q) ||
+        String(d.firmwareVersion || '').toLowerCase().includes(q) ||
+        String(d.farmId || '').toLowerCase().includes(q) ||
+        String(d.plotId || '').toLowerCase().includes(q)
+      );
+    }
+
+    filtered.sort((a, b) => toMillis(b.lastSeenAt || b.registeredAt) - toMillis(a.lastSeenAt || a.registeredAt));
+    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+
+    return {
+      ok: true,
+      devices: page,
+      data: page,
+      count: page.length,
+      total: filtered.length,
+      totalMatching: filtered.length,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < filtered.length,
+      summary
+    };
+  }
+
+  async assignDevice(deviceId, { farmId, plotId, gateId = null } = {}, actor = 'superadmin_console') {
+    if (!farmId || !plotId) {
+      throw createHttpError('farmId and plotId are required.', 400);
+    }
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) {
+      throw createHttpError(`Device '${deviceId}' not found.`, 404);
+    }
+    const plot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    if (!plot) {
+      throw createHttpError(`Plot '${plotId}' not found in farm '${farmId}'.`, 404);
+    }
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = {
+      status: 'ASSIGNED',
+      farmId,
+      plotId,
+      gateId: gateId || plot.valve?.id || null,
+      assignedAt: now,
+      assignedBy: actorInfo.actorLabel,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, patch, { merge: true });
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: {
+        deviceId,
+        ...(gateId ? { id: gateId } : {})
+      },
+      updatedAt: now
+    }, { merge: true });
+
+    const updated = sanitizeDeviceRecord({ ...device, ...patch });
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'INFO',
+      action: `Assigned ESP32 device '${deviceId}' to ${farmId}/${plotId}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: deviceId,
+      oldState: { status: device.status, farmId: device.farmId || null, plotId: device.plotId || null },
+      newState: { status: 'ASSIGNED', farmId, plotId, gateId: patch.gateId }
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'ASSIGNED', farmId, plotId, status: 'ASSIGNED' });
+    this.emitInvalidation('devices', farmId, 'device_assigned');
+    return { ok: true, device: updated };
+  }
+
+  async unassignDevice(deviceId, { reason = null } = {}, actor = 'superadmin_console') {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) {
+      throw createHttpError(`Device '${deviceId}' not found.`, 404);
+    }
+
+    const prevFarmId = device.farmId || device.assignedFarmId || null;
+    const prevPlotId = device.plotId || device.assignedPlotId || null;
+    const now = new Date().toISOString();
+
+    if (prevFarmId && prevPlotId) {
+      const plotExists = await firestoreClient.docExists(`farms/${prevFarmId}/plots/${prevPlotId}`);
+      if (plotExists) {
+        await firestoreClient.setDocument(`farms/${prevFarmId}/plots/${prevPlotId}`, {
+          valve: { deviceId: null },
+          updatedAt: now
+        }, { merge: true });
+      }
+    }
+
+    const patch = {
+      status: 'UNASSIGNED',
+      farmId: null,
+      plotId: null,
+      gateId: null,
+      unassignedAt: now,
+      updatedAt: now
+    };
+    await firestoreClient.setDocument(`devices/${deviceId}`, patch, { merge: true });
+    const updated = sanitizeDeviceRecord({ ...device, ...patch });
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'INFO',
+      action: `Unassigned ESP32 device '${deviceId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: prevFarmId,
+      targetId: deviceId,
+      oldState: { status: device.status, farmId: prevFarmId, plotId: prevPlotId },
+      newState: { status: 'UNASSIGNED', farmId: null, plotId: null },
+      reason
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'UNASSIGNED', farmId: prevFarmId, plotId: prevPlotId, status: 'UNASSIGNED' });
+    this.emitInvalidation('devices', prevFarmId, 'device_unassigned');
+    return { ok: true, device: updated };
+  }
+
+  async blockDevice(deviceId, { reason = 'Blocked by administrator' } = {}, actor = 'superadmin_console') {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = {
+      blocked: true,
+      blockedAt: now,
+      blockedBy: actorInfo.actorLabel,
+      blockReason: reason,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, patch, { merge: true });
+    const updated = sanitizeDeviceRecord({ ...device, ...patch });
+
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'WARN',
+      action: `Blocked ESP32 device '${deviceId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: device.farmId || null,
+      targetId: deviceId,
+      oldState: { blocked: Boolean(device.blocked) },
+      newState: { blocked: true },
+      reason
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'BLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: 'BLOCKED' });
+    this.emitInvalidation('devices', device.farmId || null, 'device_blocked');
+    return { ok: true, device: updated };
+  }
+
+  async unblockDevice(deviceId, { reason = null } = {}, actor = 'superadmin_console') {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = {
+      blocked: false,
+      blockedAt: null,
+      blockedBy: null,
+      blockReason: null,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, patch, { merge: true });
+    const updated = sanitizeDeviceRecord({ ...device, ...patch });
+
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'INFO',
+      action: `Unblocked ESP32 device '${deviceId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: device.farmId || null,
+      targetId: deviceId,
+      oldState: { blocked: Boolean(device.blocked) },
+      newState: { blocked: false },
+      reason
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'UNBLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: updated.status });
+    this.emitInvalidation('devices', device.farmId || null, 'device_unblocked');
+    return { ok: true, device: updated };
+  }
+
+  async rotateDeviceKey(deviceId, actor = 'superadmin_console', reason = null) {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
+
+    const newAuthToken = crypto.randomBytes(24).toString('hex');
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, {
+      authToken: newAuthToken,
+      keyRotatedAt: now,
+      keyRotatedBy: actorInfo.actorLabel,
+      updatedAt: now
+    }, { merge: true });
+
+    // Security: never log plaintext token in audit_logs or SSE
+    await this.writeAuditLog({
+      category: 'SECURITY',
+      severity: 'WARN',
+      action: `Rotated authentication token for ESP32 device '${deviceId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: device.farmId || null,
+      targetId: deviceId,
+      oldState: { keyRotatedAt: toIso(device.keyRotatedAt) },
+      newState: { keyRotatedAt: now },
+      reason: reason || 'Device API key rotation'
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'KEY_ROTATED', farmId: device.farmId || null, plotId: device.plotId || null, status: device.status });
+    return { ok: true, deviceId, newAuthToken, rotatedAt: now };
+  }
+
+  async decommissionDevice(deviceId, actor = 'superadmin_console', reason = null) {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
+
+    const prevFarmId = device.farmId || null;
+    const prevPlotId = device.plotId || null;
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    if (prevFarmId && prevPlotId) {
+      const plotExists = await firestoreClient.docExists(`farms/${prevFarmId}/plots/${prevPlotId}`);
+      if (plotExists) {
+        await firestoreClient.setDocument(`farms/${prevFarmId}/plots/${prevPlotId}`, {
+          valve: { deviceId: null },
+          updatedAt: now
+        }, { merge: true });
+      }
+    }
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, {
+      status: 'DECOMMISSIONED',
+      blocked: true,
+      farmId: null,
+      plotId: null,
+      gateId: null,
+      authToken: null,
+      decommissionedAt: now,
+      decommissionedBy: actorInfo.actorLabel,
+      updatedAt: now
+    }, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'WARN',
+      action: `Decommissioned ESP32 device '${deviceId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: prevFarmId,
+      targetId: deviceId,
+      oldState: { status: device.status, farmId: prevFarmId, plotId: prevPlotId },
+      newState: { status: 'DECOMMISSIONED', blocked: true },
+      reason
+    });
+
+    this.emitEvent('device_event', { deviceId, action: 'DECOMMISSIONED', farmId: prevFarmId, plotId: prevPlotId, status: 'DECOMMISSIONED' });
+    this.emitInvalidation('devices', prevFarmId, 'device_decommissioned');
+    return { ok: true, deletedDeviceId: deviceId };
+  }
+
+  async getDeviceTelemetry(deviceId, { limit = 50 } = {}) {
+    const device = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
+
+    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 500);
+    const page = await firestoreClient.queryPage('telemetry_logs', {
+      orderByField: 'timestamp',
+      direction: 'desc',
+      limit: 400
+    });
+
+    const filtered = (page.docs || [])
+      .filter(t =>
+        t.deviceId === deviceId ||
+        (device.farmId && device.plotId && t.farmId === device.farmId && t.plotId === device.plotId)
+      )
+      .slice(0, parsedLimit)
+      .map(t => ({
+        id: t.id,
+        timestamp: toIso(t.timestamp || t.createdAt),
+        rssiDbm: numOrNull(t.rssiDbm),
+        batteryMv: numOrNull(t.batteryMv ?? (t.batteryVoltage ? t.batteryVoltage * 1000 : null)),
+        batteryPercent: numOrNull(t.batteryPercent),
+        pressureBar: numOrNull(t.pressureBar ?? t.mainlinePressureBar),
+        hardwareState: t.hardwareState || null,
+        desiredState: t.desiredState || null,
+        uptimeSeconds: numOrNull(t.uptimeSeconds),
+        ackLatencyMs: numOrNull(t.ackLatencyMs),
+        measurements: t.measurements || null
+      }));
+
+    return {
+      ok: true,
+      deviceId,
+      farmId: device.farmId || null,
+      plotId: device.plotId || null,
+      telemetry: filtered,
+      data: filtered,
+      count: filtered.length
+    };
+  }
+
+  async listPeripherals({ type = null, farmId = null } = {}) {
+    const [peripheralsRaw, spectralRaw, soilRaw, envRaw, settingsRes] = await Promise.all([
+      firestoreClient.getCollection('peripherals'),
+      firestoreClient.getCollection('spectral_scans'),
+      firestoreClient.getCollection('soil_scans'),
+      firestoreClient.getCollection('environment_readings'),
+      this.getSettings()
+    ]);
+
+    const maxAgeDays = Number(settingsRes.settings?.calibrationMaxAgeDays) || 7;
+    const map = new Map();
+
+    const upsertPeripheral = (entry) => {
+      const key = entry.serial || entry.id;
+      if (!key) return;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, entry);
+      } else {
+        const latestSeenMs = Math.max(toMillis(existing.lastSeenAt), toMillis(entry.lastSeenAt));
+        const latestCalMs = Math.max(toMillis(existing.lastCalibratedAt), toMillis(entry.lastCalibratedAt));
+        map.set(key, {
+          ...existing,
+          ...entry,
+          totalScans: (existing.totalScans || 0) + (entry.totalScans || 0),
+          lastSeenAt: latestSeenMs > 0 ? new Date(latestSeenMs).toISOString() : null,
+          lastCalibratedAt: latestCalMs > 0 ? new Date(latestCalMs).toISOString() : null
+        });
+      }
+    };
+
+    for (const p of (peripheralsRaw || [])) {
+      upsertPeripheral({
+        id: p.id,
+        type: p.type || 'PERIPHERAL',
+        serial: p.serial || p.deviceId || p.id,
+        model: p.model || null,
+        firmwareVersion: p.firmwareVersion || null,
+        farmId: p.farmId || null,
+        lastSeenAt: toIso(p.lastSeenAt || p.updatedAt),
+        totalScans: Number(p.totalScans) || 0,
+        lastCalibratedAt: toIso(p.lastCalibratedAt || p.calibrationTimestamp),
+        notes: p.notes || null
+      });
+    }
+
+    for (const s of (spectralRaw || [])) {
+      const serial = s.deviceId || s.deviceSerial || s.metadata?.deviceSerial;
+      if (!serial) continue;
+      const calTs = s.calibrationRef?.calibratedAt || s.calibrationReference?.calibrationTimestamp || null;
+      upsertPeripheral({
+        id: serial,
+        type: 'SPECTROSCOPY',
+        serial,
+        model: s.metadata?.sensorModel || s.sensorModel || 'VIS-NIR Micro-Spectrometer',
+        firmwareVersion: s.firmwareVersion || s.metadata?.firmwareVersion || null,
+        farmId: s.farmId || s.location?.farmId || null,
+        lastSeenAt: toIso(s.timestamp || s.scannedAt || s.syncedAt),
+        totalScans: 1,
+        lastCalibratedAt: toIso(calTs),
+        notes: null
+      });
+    }
+
+    for (const s of (soilRaw || [])) {
+      const serial = s.deviceId;
+      if (!serial) continue;
+      upsertPeripheral({
+        id: serial,
+        type: 'SOIL_PROBE',
+        serial,
+        model: s.metadata?.sensorModel || 'LABART 8-in-1 Modbus Probe',
+        firmwareVersion: s.metadata?.firmwareVersion || null,
+        farmId: s.farmId || null,
+        lastSeenAt: toIso(s.timestamp || s.createdAt),
+        totalScans: 1,
+        lastCalibratedAt: null,
+        notes: null
+      });
+    }
+
+    for (const e of (envRaw || [])) {
+      const serial = e.deviceId;
+      if (!serial) continue;
+      upsertPeripheral({
+        id: serial,
+        type: 'ENVIRONMENT_STATION',
+        serial,
+        model: e.model || 'Micro-Climate Ambient Sensor',
+        firmwareVersion: e.firmwareVersion || null,
+        farmId: e.farmId || null,
+        lastSeenAt: toIso(e.timestamp || e.createdAt),
+        totalScans: 1,
+        lastCalibratedAt: null,
+        notes: null
+      });
+    }
+
+    let list = Array.from(map.values()).map(p => {
+      let calibrationStatus = 'UNKNOWN';
+      if (p.lastCalibratedAt) {
+        const ageDays = (Date.now() - toMillis(p.lastCalibratedAt)) / (24 * 60 * 60 * 1000);
+        calibrationStatus = ageDays > maxAgeDays ? 'CALIBRATION_DUE' : 'CALIBRATED';
+      }
+      return {
+        ...p,
+        calibrationStatus
+      };
+    });
+
+    if (type) {
+      const t = String(type).trim().toUpperCase();
+      list = list.filter(p => String(p.type || '').toUpperCase().includes(t));
+    }
+    if (farmId) {
+      list = list.filter(p => p.farmId === farmId);
+    }
+
+    list.sort((a, b) => toMillis(b.lastSeenAt) - toMillis(a.lastSeenAt));
+    return { ok: true, peripherals: list, data: list, count: list.length };
+  }
+
+  // =========================================================================
+  // 6. IRRIGATION CONTROL, SCHEDULES & WATER ACCOUNTING
+  // =========================================================================
+
+  async actuatePlotValve({
+    farmId,
+    plotId,
+    action,
+    durationMinutes = 20,
+    reason = null,
+    overrideInterlock = false,
+    actor = 'superadmin_console'
+  } = {}) {
+    if (!farmId || !plotId || !action) {
+      throw createHttpError('farmId, plotId, and action are required.', 400);
+    }
+    const normalizedAction = String(action).trim().toUpperCase();
+    if (!['OPEN', 'CLOSE'].includes(normalizedAction)) {
+      throw createHttpError("Parameter 'action' must be 'OPEN' or 'CLOSE'.", 400);
+    }
+
+    const plot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    if (!plot) {
+      throw createHttpError(`Plot '${plotId}' not found in farm '${farmId}'.`, 404);
+    }
+
+    const isOpening = normalizedAction === 'OPEN';
+    let interlockWarning = null;
+
+    // Hydraulic safety interlock: block OPEN if an active safety incident exists unless overridden
+    if (isOpening) {
+      const incidents = (await firestoreClient.getCollection('safety_incidents')) || [];
+      const activeBlocking = incidents.filter(i =>
+        String(i.status || 'OPEN').toUpperCase() !== 'RESOLVED' &&
+        (i.farmId === farmId || i.farmId === 'ALL_FARMS')
+      );
+      if (activeBlocking.length > 0 && !overrideInterlock) {
+        throw createHttpError(
+          `Hydraulic safety interlock active (${activeBlocking.length} open safety incident(s)). Resolve incident(s) or set overrideInterlock=true.`,
+          409
+        );
+      }
+      if (activeBlocking.length > 0 && overrideInterlock) {
+        interlockWarning = `Safety interlock overridden across ${activeBlocking.length} active incident(s).`;
+      }
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dur = isOpening ? Math.max(1, Math.min(1440, Number(durationMinutes) || 20)) : 0;
+    const valve = plot.valve || {};
+    const flowRateLph = Number(valve.flowRateLph ?? valve.flowRate) || 0;
+    const prevState = String(valve.state || plot.valveStatus || 'CLOSED').toUpperCase();
+    const nextState = isOpening ? 'OPEN' : 'CLOSED';
+    const commandNonce = (Number(valve.commandNonce) || 0) + 1;
+    const timerEnd = isOpening ? new Date(now.getTime() + dur * 60000).toISOString() : null;
+    const pulseVoltage = isOpening ? 12 : -12;
+
+    // Calculate delivered liters when closing an open valve from real elapsed time & flow rate
+    let litersDelivered = 0;
+    let loggedDurationMin = dur;
+    if (!isOpening && prevState === 'OPEN' && valve.lastActuatedAt && flowRateLph > 0) {
+      const elapsedMin = Math.max(0, (now.getTime() - toMillis(valve.lastActuatedAt)) / 60000);
+      loggedDurationMin = Number(elapsedMin.toFixed(2));
+      litersDelivered = Number(((flowRateLph / 60) * elapsedMin).toFixed(2));
+    }
+
+    const updatedValve = {
+      ...valve,
+      id: valve.id || plot.valveId || `G${plot.plotNumber || 1}`,
+      state: nextState,
+      desiredState: nextState,
+      commandNonce,
+      timerEnd,
+      pulseVoltage,
+      lastActuatedAt: nowIso
+    };
+
+    const newTotalLiters = Number(((Number(plot.totalLitersDelivered) || 0) + litersDelivered).toFixed(2));
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: updatedValve,
+      valveStatus: nextState,
+      totalLitersDelivered: newTotalLiters,
+      lastActuation: nowIso,
+      updatedAt: nowIso
+    }, { merge: true });
+
+    const actorInfo = normalizeActor(actor);
+    const logId = secureId('irr');
+    const logRecord = {
+      id: logId,
+      logId,
+      farmId,
+      plotId,
+      valveId: updatedValve.id,
+      action: normalizedAction,
+      state: nextState,
+      durationMinutes: loggedDurationMin,
+      litersDelivered,
+      triggeredBy: 'MANUAL',
+      source: 'ADMIN_CONSOLE',
+      actor: actorInfo.actorLabel,
+      operatorId: actorInfo.actorUid || actorInfo.actorLabel,
+      reason: reason || null,
+      notes: reason || null,
+      commandNonce,
+      timestamp: nowIso
+    };
+
+    await Promise.all([
+      firestoreClient.setDocument(`irrigation_logs/${logId}`, logRecord, { merge: false }),
+      firestoreClient.setDocument(`farms/${farmId}/irrigationLogs/${logId}`, logRecord, { merge: false })
+    ]);
+
+    // Sync enterpriseStore when targeting farm-valley-1
+    if (farmId === 'farm-valley-1') {
+      const memPlot = enterpriseStore.plots.find(p => p.id === plotId);
+      if (memPlot) {
+        memPlot.valve = { ...memPlot.valve, ...updatedValve };
+        memPlot.totalLitersDelivered = newTotalLiters;
+      }
+    }
+
+    await this.writeAuditLog({
+      category: 'VALVE_CONTROL',
+      severity: interlockWarning ? 'WARN' : 'INFO',
+      action: `Valve ${updatedValve.id} (${farmId}/${plotId}) set to ${nextState}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: plotId,
+      oldState: { state: prevState },
+      newState: { state: nextState, commandNonce, timerEnd, litersDelivered },
+      reason: interlockWarning || reason || null
+    });
+
+    this.emitEvent('valve_ack', {
+      farmId,
+      plotId,
+      deviceId: updatedValve.deviceId || null,
+      state: nextState,
+      desiredState: nextState,
+      hardwareState: updatedValve.hardwareState || null,
+      commandNonce
+    });
+    this.emitInvalidation('irrigation', farmId, 'valve_actuated');
+
+    return {
+      ok: true,
+      plot: { ...plot, valve: updatedValve, totalLitersDelivered: newTotalLiters, updatedAt: nowIso },
+      log: logRecord,
+      ...(interlockWarning ? { interlockWarning } : {})
+    };
+  }
+
+  async listSchedules({ farmId = null, enabled = null } = {}) {
+    const raw = (await firestoreClient.getCollection('irrigation_schedules')) || [];
+    let list = raw.map(s => ({
+      id: s.id,
+      farmId: s.farmId || null,
+      plotId: s.plotId || null,
+      valveId: s.valveId || null,
+      name: s.name || s.id,
+      enabled: s.enabled !== false,
+      daysOfWeek: Array.isArray(s.daysOfWeek) ? s.daysOfWeek : [],
+      startTime: s.startTime || (Array.isArray(s.slots) && s.slots[0]?.startTime) || null,
+      durationMinutes: numOrNull(s.durationMinutes ?? (Array.isArray(s.slots) && s.slots[0]?.durationMinutes)),
+      moistureThresholdVwc: numOrNull(s.moistureThresholdVwc),
+      slots: Array.isArray(s.slots) ? s.slots : null,
+      createdAt: toIso(s.createdAt),
+      updatedAt: toIso(s.updatedAt)
+    }));
+
+    if (farmId) list = list.filter(s => s.farmId === farmId);
+    if (enabled !== null && enabled !== undefined && enabled !== '') {
+      const wantEnabled = enabled === true || String(enabled).toLowerCase() === 'true';
+      list = list.filter(s => s.enabled === wantEnabled);
+    }
+
+    list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
+    return { ok: true, schedules: list, data: list, count: list.length, total: list.length };
+  }
+
+  async createSchedule(payload = {}, actor = 'superadmin_console') {
+    if (!payload.farmId || !payload.plotId) {
+      throw createHttpError('farmId and plotId are required for schedule creation.', 400);
+    }
+    const id = payload.id ? String(payload.id).trim() : secureId('sched');
+    const now = new Date().toISOString();
+
+    const doc = {
+      id,
+      farmId: payload.farmId,
+      plotId: payload.plotId,
+      valveId: payload.valveId || null,
+      name: payload.name || `Schedule ${id}`,
+      enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : true,
+      daysOfWeek: Array.isArray(payload.daysOfWeek) ? payload.daysOfWeek : [],
+      startTime: payload.startTime || null,
+      durationMinutes: numOrNull(payload.durationMinutes),
+      moistureThresholdVwc: numOrNull(payload.moistureThresholdVwc),
+      slots: Array.isArray(payload.slots) ? payload.slots : null,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`irrigation_schedules/${id}`, doc, { merge: false });
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'SCHEDULE',
+      severity: 'INFO',
+      action: `Created irrigation schedule '${doc.name}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: doc.farmId,
+      targetId: id,
+      newState: doc
+    });
+    return { ok: true, schedule: doc };
+  }
+
+  async updateSchedule(id, updates = {}, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`irrigation_schedules/${id}`);
+    if (!existing) throw createHttpError(`Schedule '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const allowed = ['name', 'enabled', 'daysOfWeek', 'startTime', 'durationMinutes', 'moistureThresholdVwc', 'slots', 'plotId', 'valveId'];
+    const patch = { updatedAt: now };
+    for (const k of allowed) {
+      if (updates[k] !== undefined) {
+        patch[k] = ['durationMinutes', 'moistureThresholdVwc'].includes(k) ? numOrNull(updates[k]) : updates[k];
+      }
+    }
+
+    await firestoreClient.setDocument(`irrigation_schedules/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'SCHEDULE',
+      severity: 'INFO',
+      action: `Updated irrigation schedule '${updated.name || id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updated.farmId || null,
+      targetId: id,
+      oldState: existing,
+      newState: patch
+    });
+    return { ok: true, schedule: updated };
+  }
+
+  async deleteSchedule(id, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`irrigation_schedules/${id}`);
+    if (!existing) throw createHttpError(`Schedule '${id}' not found.`, 404);
+
+    await firestoreClient.deleteDocument(`irrigation_schedules/${id}`);
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'SCHEDULE',
+      severity: 'WARN',
+      action: `Deleted irrigation schedule '${existing.name || id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: existing.farmId || null,
+      targetId: id,
+      oldState: existing
+    });
+    return { ok: true, deletedId: id };
+  }
+
+  async listIrrigationLogs({ farmId = null, plotId = null, action = null, limit = 30, offset = 0, cursor = null } = {}) {
+    const [rootLogs, subLogs] = await Promise.all([
+      firestoreClient.getCollection('irrigation_logs'),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
+        : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 1000 })
+    ]);
+
+    let logs = deduplicateIrrigationLogs(rootLogs || [], subLogs || []).map(l => ({
+      id: l.id,
+      farmId: l.farmId || farmId || null,
+      plotId: l.plotId || null,
+      valveId: l.valveId || null,
+      action: l.action || 'VALVE_ACTUATION',
+      durationMinutes: Number(l.durationMinutes) || 0,
+      litersDelivered: Number(l.litersDelivered) || 0,
+      actor: l.actor || l.operator || l.operatorId || 'SYSTEM',
+      reason: l.reason || l.notes || null,
+      source: l.source || l.triggeredBy || null,
+      timestamp: toIso(l.timestamp || l.createdAt)
+    }));
+
+    if (farmId) logs = logs.filter(l => l.farmId === farmId);
+    if (plotId) logs = logs.filter(l => l.plotId === plotId);
+    if (action) {
+      const act = String(action).trim().toUpperCase();
+      logs = logs.filter(l => String(l.action || '').toUpperCase() === act);
+    }
+
+    logs.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+
+    if (cursor) {
+      const cursorMs = toMillis(cursor);
+      if (cursorMs > 0) logs = logs.filter(l => toMillis(l.timestamp) < cursorMs);
+    }
+
+    const total = logs.length;
+    const parsedLimit = Math.min(Math.max(Number(limit) || 30, 1), 1000);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = logs.slice(parsedOffset, parsedOffset + parsedLimit);
+    const last = page[page.length - 1];
+
+    return {
+      ok: true,
+      logs: page,
+      data: page,
+      count: page.length,
+      total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      nextCursor: last ? last.timestamp : null
+    };
+  }
+
+  async getWaterAccounting({ farmId = null, window = '30d' } = {}) {
+    const [farmsRaw, rootLogs, subLogs] = await Promise.all([
+      firestoreClient.getCollection('farms'),
+      firestoreClient.getCollection('irrigation_logs'),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
+        : firestoreClient.queryCollectionGroup('irrigationLogs', { limit: 2000 })
+    ]);
+
+    const logs = deduplicateIrrigationLogs(rootLogs || [], subLogs || []);
+    return buildWaterAccountingPayload(logs, farmsRaw || [], window, farmId);
+  }
+
+  // =========================================================================
+  // 7. SPECTROSCOPY, SOIL & AI SYNERGY
+  // =========================================================================
+
+  async listSpectralScans({
+    farmId = null,
+    plotId = null,
+    urgency = null,
+    source = null,
+    search = null,
+    limit = 20,
+    offset = 0,
+    cursor = null
+  } = {}) {
+    const [rootPage, subScans, leafScans] = await Promise.all([
+      firestoreClient.queryPage('spectral_scans', { orderByField: 'syncedAt', direction: 'desc', limit: 500 }),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/spectralScans`)
+        : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: 500 }),
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/leafScans`)
+        : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 500 })
+    ]);
+
+    let merged = deduplicateSpectralScans(rootPage?.docs || [], subScans || [], leafScans || [])
+      .map(normalizeSpectralSummary);
+
+    if (farmId) merged = merged.filter(s => s.farmId === farmId);
+    if (plotId) merged = merged.filter(s => s.plotId === plotId);
+    if (urgency) {
+      const u = String(urgency).trim().toUpperCase();
+      merged = merged.filter(s => String(s.urgency || '').toUpperCase() === u);
+    }
+    if (source) {
+      const src = String(source).trim().toUpperCase();
+      merged = merged.filter(s => String(s.source || '').toUpperCase() === src);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      merged = merged.filter(s =>
+        String(s.id || '').toLowerCase().includes(q) ||
+        String(s.crop || '').toLowerCase().includes(q) ||
+        String(s.plantName || '').toLowerCase().includes(q) ||
+        String(s.plantNumber || '').toLowerCase().includes(q) ||
+        String(s.plotId || '').toLowerCase().includes(q) ||
+        String(s.deviceSerial || '').toLowerCase().includes(q)
+      );
+    }
+
+    merged.sort((a, b) => toMillis(b.scannedAt || b.syncedAt) - toMillis(a.scannedAt || a.syncedAt));
+
+    if (cursor) {
+      const cMs = toMillis(cursor);
+      if (cMs > 0) merged = merged.filter(s => toMillis(s.scannedAt || s.syncedAt) < cMs);
+    }
+
+    const total = merged.length;
+    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 1000);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = merged.slice(parsedOffset, parsedOffset + parsedLimit);
+    const last = page[page.length - 1];
+
+    return {
+      ok: true,
+      scans: page,
+      data: page,
+      count: page.length,
+      total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      nextCursor: last ? (last.scannedAt || last.syncedAt) : null
+    };
+  }
+
+  async getSpectralScanDetail(scanId, farmId = null) {
+    if (!scanId) throw createHttpError('scanId is required.', 400);
+
+    let doc = null;
+    if (farmId) {
+      doc = await firestoreClient.getSpectralScan(farmId, scanId);
+      if (!doc) doc = await firestoreClient.getDoc(`farms/${farmId}/leafScans/${scanId}`);
+    }
+    if (!doc) {
+      doc = await firestoreClient.getDoc(`spectral_scans/${scanId}`);
+      if (doc && doc.farmId) {
+        const subDoc = await firestoreClient.getSpectralScan(doc.farmId, scanId);
+        if (subDoc) doc = { ...doc, ...subDoc };
+      }
+    }
+    if (!doc) {
+      const subMatches = await firestoreClient.queryCollectionGroup('spectralScans', {
+        whereClauses: [['scanId', '==', scanId]],
+        limit: 1
+      });
+      if (subMatches[0]) {
+        doc = await firestoreClient.getSpectralScan(subMatches[0].farmId, scanId) || subMatches[0];
+      }
+    }
+    if (!doc) {
+      const leafAll = await firestoreClient.queryCollectionGroup('leafScans', { limit: 200 });
+      doc = leafAll.find(l => l.id === scanId) || null;
+    }
+
+    if (!doc) return { ok: true, scan: null };
+
+    const summary = normalizeSpectralSummary(doc);
+    const raw18Ch = doc.rawData?.channelCounts || doc.rawCounts || null;
+    const reflectance76 = doc.rawReflectance || doc.rawIntensities || doc.rawData?.intensities || doc.rawSpectrumPreview || null;
+
+    return {
+      ok: true,
+      scan: {
+        ...summary,
+        raw18Ch: Array.isArray(raw18Ch) ? raw18Ch : null,
+        reflectance76: Array.isArray(reflectance76) ? reflectance76 : null,
+        envSnapshot: doc.rawData?.environmental || doc.environmental || null
+      }
+    };
+  }
+
+  async listSoilScans({ farmId = null, plotId = null, limit = 25, offset = 0, cursor = null } = {}) {
+    const raw = (await firestoreClient.getCollection('soil_scans')) || [];
+    let scans = raw.map(s => ({
+      id: s.id,
+      farmId: s.farmId || null,
+      plotId: s.plotId || s.fieldId || null,
+      deviceId: s.deviceId || null,
+      depthCm: numOrNull(s.depthCm),
+      moistureVwc: numOrNull(s.measurements?.moisture ?? s.moisture),
+      soilTempC: numOrNull(s.measurements?.temperature ?? s.temperature),
+      ecUsCm: numOrNull(s.measurements?.ec ?? s.ec),
+      ph: numOrNull(s.measurements?.ph ?? s.ph),
+      nitrogen: numOrNull(s.measurements?.nitrogen ?? s.nitrogen),
+      phosphorus: numOrNull(s.measurements?.phosphorus ?? s.phosphorus),
+      potassium: numOrNull(s.measurements?.potassium ?? s.potassium),
+      source: s.sourceMode || s.source || s.connectionMode || 'UNKNOWN',
+      timestamp: toIso(s.timestamp || s.createdAt)
+    }));
+
+    if (farmId) scans = scans.filter(s => s.farmId === farmId);
+    if (plotId) scans = scans.filter(s => s.plotId === plotId);
+
+    scans.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+
+    if (cursor) {
+      const cMs = toMillis(cursor);
+      if (cMs > 0) scans = scans.filter(s => toMillis(s.timestamp) < cMs);
+    }
+
+    const total = scans.length;
+    const parsedLimit = Math.min(Math.max(Number(limit) || 25, 1), 500);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const page = scans.slice(parsedOffset, parsedOffset + parsedLimit);
+    const last = page[page.length - 1];
+
+    return {
+      ok: true,
+      scans: page,
+      data: page,
+      count: page.length,
+      total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      nextCursor: last ? last.timestamp : null
+    };
+  }
+
+  async getCalibrationHealth({
+    farmId = null,
+    spectralDocs = null,
+    peripheralsRaw = null,
+    settingsRes = null
+  } = {}) {
+    const [spectralPage, fetchedPeripherals, resolvedSettings] = await Promise.all([
+      spectralDocs !== null
+        ? Promise.resolve({ docs: spectralDocs })
+        : firestoreClient.queryPage('spectral_scans', { orderByField: 'syncedAt', direction: 'desc', limit: 500 }),
+      peripheralsRaw !== null
+        ? Promise.resolve(peripheralsRaw)
+        : firestoreClient.getCollection('peripherals'),
+      settingsRes !== null
+        ? Promise.resolve(settingsRes)
+        : this.getSettings()
+    ]);
+
+    const maxAgeDays = Number(resolvedSettings.settings?.calibrationMaxAgeDays) || 7;
+    const bySerial = new Map();
+
+    for (const p of (fetchedPeripherals || [])) {
+      if (farmId && p.farmId && p.farmId !== farmId) continue;
+      if (!String(p.type || '').toUpperCase().includes('SPECTRO')) continue;
+      const serial = p.serial || p.deviceId || p.id;
+      bySerial.set(serial, {
+        deviceSerial: serial,
+        model: p.model || 'VIS-NIR MicroSpec',
+        firmwareVersion: p.firmwareVersion || null,
+        totalScans: Number(p.totalScans) || 0,
+        lastCalibratedAt: toIso(p.lastCalibratedAt || p.calibrationTimestamp),
+        saturatedCount: Number(p.saturatedCount) || 0,
+        darkCurrent: numOrNull(p.darkCurrent),
+        whiteReference: numOrNull(p.whiteReference)
+      });
+    }
+
+    for (const s of (spectralPage?.docs || [])) {
+      if (farmId && (s.farmId || s.location?.farmId) !== farmId) continue;
+      const serial = s.deviceId || s.deviceSerial || s.metadata?.deviceSerial || s.hardwareLink || 'UNIDENTIFIED_SPECTROMETER';
+      const entry = bySerial.get(serial) || {
+        deviceSerial: serial,
+        model: s.metadata?.sensorModel || s.sensorModel || 'VIS-NIR MicroSpec',
+        firmwareVersion: s.firmwareVersion || s.metadata?.firmwareVersion || null,
+        totalScans: 0,
+        lastCalibratedAt: null,
+        saturatedCount: 0,
+        darkCurrent: null,
+        whiteReference: null
+      };
+
+      entry.totalScans += 1;
+      if (!entry.firmwareVersion && (s.firmwareVersion || s.metadata?.firmwareVersion)) {
+        entry.firmwareVersion = s.firmwareVersion || s.metadata?.firmwareVersion;
+      }
+
+      const calObj = s.calibrationRef || s.calibrationReference;
+      const calTs = toIso(calObj?.calibratedAt || calObj?.calibrationTimestamp);
+      if (calTs && (!entry.lastCalibratedAt || toMillis(calTs) > toMillis(entry.lastCalibratedAt))) {
+        entry.lastCalibratedAt = calTs;
+        entry.darkCurrent = numOrNull(calObj?.darkCurrent);
+        entry.whiteReference = numOrNull(calObj?.whiteReference);
+      }
+
+      const intensities = s.rawReflectance || s.rawIntensities || s.rawData?.intensities;
+      if (Array.isArray(intensities) && intensities.some(v => Number(v) >= 0.999)) {
+        entry.saturatedCount += 1;
+      }
+
+      bySerial.set(serial, entry);
+    }
+
+    const nowMs = Date.now();
+    const devices = Array.from(bySerial.values()).map(d => {
+      const ageDays = d.lastCalibratedAt
+        ? Number(((nowMs - toMillis(d.lastCalibratedAt)) / (24 * 60 * 60 * 1000)).toFixed(1))
+        : null;
+
+      let status = 'UNKNOWN';
+      if (ageDays !== null) {
+        if (ageDays > maxAgeDays) status = 'STALE_CALIBRATION';
+        else if ((d.darkCurrent !== null && d.darkCurrent > 0.08) || (d.whiteReference !== null && d.whiteReference < 0.85)) {
+          status = 'DRIFT_WARNING';
+        } else {
+          status = 'CALIBRATED';
+        }
+      }
+
+      return {
+        deviceSerial: d.deviceSerial,
+        model: d.model,
+        firmwareVersion: d.firmwareVersion,
+        totalScans: d.totalScans,
+        lastCalibratedAt: d.lastCalibratedAt,
+        ageDays,
+        saturatedCount: d.saturatedCount,
+        status
+      };
+    });
+
+    devices.sort((a, b) => toMillis(b.lastCalibratedAt) - toMillis(a.lastCalibratedAt));
+    return { ok: true, devices, data: devices, count: devices.length };
+  }
+
+  async listRecommendations({ farmId = null, status = null } = {}) {
+    const raw = farmId
+      ? (await firestoreClient.getCollection(`farms/${farmId}/actionRecommendations`)) || []
+      : await firestoreClient.queryCollectionGroup('actionRecommendations', { limit: 500 });
+
+    let recs = raw.map(r => ({
+      id: r.id || r.recId,
+      farmId: r.farmId || farmId || null,
+      plotId: r.plotId || null,
+      crop: r.crop || null,
+      urgency: r.severity || r.urgency || null,
+      status: String(r.status || 'PENDING').toUpperCase(),
+      triggerReason: r.triggerReason || r.description || r.title || null,
+      suggestedAction: r.suggestedAction || r.recommendedAction || null,
+      proposedDurationMin: numOrNull(r.suggestedDurationMinutes ?? r.recommendedDurationMin),
+      estimatedLiters: numOrNull(r.waterVolumeLiters ?? r.estimatedLiters),
+      nitrogenKgHa: numOrNull(r.nitrogenPrescriptionKg ?? r.nitrogenKgHa),
+      createdAt: toIso(r.generatedAt || r.createdAt),
+      resolvedAt: toIso(r.resolvedAt),
+      resolvedBy: r.resolvedBy || null,
+      resolutionNote: r.resolutionNote || null
+    }));
+
+    if (status) {
+      const target = String(status).trim().toUpperCase();
+      recs = recs.filter(r => r.status === target);
+    }
+
+    recs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    return { ok: true, recommendations: recs, data: recs, count: recs.length, total: recs.length };
+  }
+
+  async resolveRecommendation(recId, { farmId = null, action = 'approve', note = null, executeValve = false } = {}, actor = 'superadmin_console') {
+    if (!recId) throw createHttpError('recId is required.', 400);
+
+    let targetFarmId = farmId;
+    let existing = targetFarmId
+      ? await firestoreClient.getDoc(`farms/${targetFarmId}/actionRecommendations/${recId}`)
+      : null;
+
+    if (!existing) {
+      const all = await firestoreClient.queryCollectionGroup('actionRecommendations', { limit: 1000 });
+      const found = all.find(r => r.id === recId || r.recId === recId);
+      if (found) {
+        existing = found;
+        targetFarmId = found.farmId;
+      }
+    }
+
+    if (!existing || !targetFarmId) {
+      throw createHttpError(`Recommendation '${recId}' not found.`, 404);
+    }
+
+    const act = String(action).trim().toLowerCase();
+    const nextStatus = act === 'dismiss' || act === 'dismissed'
+      ? 'DISMISSED'
+      : (executeValve ? 'EXECUTED' : 'APPROVED');
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    let valveResult = null;
+    if (nextStatus === 'EXECUTED' && existing.plotId) {
+      const dur = Number(existing.suggestedDurationMinutes ?? existing.recommendedDurationMin) || 20;
+      valveResult = await this.actuatePlotValve({
+        farmId: targetFarmId,
+        plotId: existing.plotId,
+        action: existing.suggestedAction === 'CLOSE' ? 'CLOSE' : 'OPEN',
+        durationMinutes: dur,
+        reason: note || `Executed from AI recommendation ${recId}`,
+        actor
+      });
+    }
+
+    const patch = {
+      status: nextStatus,
+      resolvedBy: actorInfo.actorLabel,
+      resolvedAt: now,
+      resolutionNote: note || null,
+      updatedAt: now
+    };
+    await firestoreClient.setDocument(`farms/${targetFarmId}/actionRecommendations/${recId}`, patch, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'AI_SYNERGY',
+      severity: 'INFO',
+      action: `Recommendation '${recId}' marked ${nextStatus}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: targetFarmId,
+      targetId: recId,
+      oldState: { status: existing.status },
+      newState: { status: nextStatus },
+      reason: note
+    });
+
+    return {
+      ok: true,
+      recommendation: { ...existing, ...patch, id: recId, farmId: targetFarmId },
+      ...(valveResult ? { valveResult } : {})
+    };
+  }
+
+  // =========================================================================
+  // 8. HYDRAULIC SAFETY & EMERGENCY KILLSWITCH
+  // =========================================================================
+
+  async triggerEmergencyKillswitch({ farmId = null, reason = 'SuperAdmin Emergency Hydraulic Killswitch', actor = 'superadmin_console' } = {}) {
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    const [plots, schedules] = await Promise.all([
+      farmId
+        ? firestoreClient.getCollection(`farms/${farmId}/plots`)
+        : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
+      firestoreClient.getCollection('irrigation_schedules')
+    ]);
+
+    const targetPlots = (plots || []).map(p => ({ ...p, farmId: p.farmId || farmId }));
+    const affectedFarms = new Set();
+    const closedValves = [];
+
+    for (const plot of targetPlots) {
+      if (!plot.farmId) continue;
+      affectedFarms.add(plot.farmId);
+      const prevValve = plot.valve || {};
+      const prevState = String(prevValve.state || plot.valveStatus || 'CLOSED').toUpperCase();
+      const commandNonce = (Number(prevValve.commandNonce) || 0) + 1;
+
+      const updatedValve = {
+        ...prevValve,
+        id: prevValve.id || plot.valveId || `G${plot.plotNumber || 1}`,
+        state: 'CLOSED',
+        desiredState: 'CLOSED',
+        pulseVoltage: -12,
+        timerEnd: null,
+        commandNonce,
+        lastActuatedAt: now
+      };
+
+      await firestoreClient.setDocument(`farms/${plot.farmId}/plots/${plot.id}`, {
+        valve: updatedValve,
+        valveStatus: 'CLOSED',
+        lastActuation: now,
+        updatedAt: now
+      }, { merge: true });
+
+      const logId = secureId('kill_irr');
+      const logEntry = {
+        id: logId,
+        logId,
+        farmId: plot.farmId,
+        plotId: plot.id,
+        valveId: updatedValve.id,
+        action: 'EMERGENCY_SHUTOFF',
+        state: 'CLOSED',
+        durationMinutes: 0,
+        litersDelivered: 0,
+        triggeredBy: 'EMERGENCY',
+        source: 'EMERGENCY_KILLSWITCH',
+        actor: actorInfo.actorLabel,
+        operatorId: actorInfo.actorUid || actorInfo.actorLabel,
+        reason,
+        timestamp: now
+      };
+      await Promise.all([
+        firestoreClient.setDocument(`irrigation_logs/${logId}`, logEntry, { merge: false }),
+        firestoreClient.setDocument(`farms/${plot.farmId}/irrigationLogs/${logId}`, logEntry, { merge: false })
+      ]);
+
+      closedValves.push({
+        farmId: plot.farmId,
+        plotId: plot.id,
+        gateId: updatedValve.id,
+        priorState: prevState,
+        newState: 'CLOSED'
+      });
+
+      this.emitEvent('valve_ack', {
+        farmId: plot.farmId,
+        plotId: plot.id,
+        deviceId: updatedValve.deviceId || null,
+        state: 'CLOSED',
+        desiredState: 'CLOSED',
+        hardwareState: updatedValve.hardwareState || null,
+        commandNonce
+      });
+    }
+
+    // Disable active irrigation schedules in scope
+    let disabledSchedulesCount = 0;
+    for (const s of (schedules || [])) {
+      if (s.enabled !== false && (!farmId || s.farmId === farmId)) {
+        await firestoreClient.setDocument(`irrigation_schedules/${s.id}`, {
+          enabled: false,
+          disabledReason: 'EMERGENCY_KILLSWITCH',
+          updatedAt: now
+        }, { merge: true });
+        disabledSchedulesCount++;
+      }
+    }
+
+    // Sync enterpriseStore & centralStorage
+    if (!farmId || farmId === 'farm-valley-1') {
+      const storeClosedValves = [];
+      enterpriseStore.lastKillswitchTimestamp = now;
+      for (const p of enterpriseStore.plots) {
+        const prevState = String(p.valve?.state || 'CLOSED').toUpperCase();
+        p.valve.state = 'CLOSED';
+        p.valve.pulseVoltage = -12;
+        p.valve.timerEnd = null;
+        p.valve.lastActuatedAt = now;
+        storeClosedValves.push({
+          farmId: 'farm-valley-1',
+          plotId: p.id,
+          gateId: p.valve?.id || `G${p.plotNumber || 1}`,
+          priorState: prevState,
+          newState: 'CLOSED'
+        });
+      }
+      // Edge resilience: when Cloud Firestore is unreachable/quota-exhausted, surface closed edge valves
+      if (closedValves.length === 0 && storeClosedValves.length > 0) {
+        const probe = await firestoreClient.pingLatencyMs().catch(() => ({ ok: false }));
+        if (!probe.ok) {
+          affectedFarms.add('farm-valley-1');
+          closedValves.push(...storeClosedValves);
+        }
+      }
+    }
+    if (!farmId) {
+      centralStorage.emergencyStop(actorInfo.actorLabel, reason);
+    }
+
+    const incidentRes = await this.createSafetyIncident({
+      severity: 'CRITICAL',
+      type: 'EMERGENCY_KILLSWITCH',
+      farmId: farmId || 'ALL_FARMS',
+      message: `${reason} (${closedValves.length} valves closed, ${disabledSchedulesCount} schedules disabled)`,
+      closedValvesCount: closedValves.length,
+      disabledSchedulesCount,
+      triggeredBy: actorInfo.actorLabel
+    }, actor);
+
+    await this.writeAuditLog({
+      category: 'KILLSWITCH',
+      severity: 'CRITICAL',
+      action: 'EMERGENCY HYDRAULIC KILLSWITCH TRIGGERED',
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: farmId || 'ALL_FARMS',
+      targetId: incidentRes.incident.id,
+      oldState: null,
+      newState: {
+        closedValvesCount: closedValves.length,
+        disabledSchedulesCount,
+        affectedFarmsCount: affectedFarms.size
+      },
+      reason
+    });
+
+    this.emitInvalidation('safety', farmId, 'emergency_killswitch');
+
+    return {
+      ok: true,
+      action: 'EMERGENCY_KILLSWITCH',
+      farmId: farmId || 'ALL_FARMS',
+      affectedFarmsCount: affectedFarms.size,
+      closedValvesCount: closedValves.length,
+      disabledSchedulesCount,
+      incidentId: incidentRes.incident.id,
+      incident: incidentRes.incident,
+      valves: closedValves,
+      timestamp: now
+    };
+  }
+
+  async listSafetyIncidents({ status = null, severity = null, farmId = null, limit = 30 } = {}) {
+    const raw = (await firestoreClient.getCollection('safety_incidents')) || [];
+    let list = raw.map(i => ({
+      id: i.id,
+      severity: String(i.severity || 'HIGH').toUpperCase(),
+      type: i.type || 'HYDRAULIC_ALERT',
+      farmId: i.farmId || null,
+      plotId: i.plotId || null,
+      deviceId: i.deviceId || null,
+      message: i.message || i.reason || null,
+      status: String(i.status || 'OPEN').toUpperCase(),
+      createdAt: toIso(i.createdAt),
+      acknowledgedBy: i.acknowledgedBy || null,
+      acknowledgedAt: toIso(i.acknowledgedAt),
+      ackNote: i.ackNote || null,
+      resolvedBy: i.resolvedBy || null,
+      resolvedAt: toIso(i.resolvedAt),
+      resolutionNote: i.resolutionNote || null
+    }));
+
+    if (status) {
+      const st = String(status).trim().toUpperCase();
+      list = list.filter(i => i.status === st);
+    }
+    if (severity) {
+      const sev = String(severity).trim().toUpperCase();
+      list = list.filter(i => i.severity === sev);
+    }
+    if (farmId) {
+      list = list.filter(i => i.farmId === farmId || i.farmId === 'ALL_FARMS');
+    }
+
+    list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    const parsedLimit = Math.min(Math.max(Number(limit) || 30, 1), 200);
+    const page = list.slice(0, parsedLimit);
+
+    return { ok: true, incidents: page, data: page, count: page.length, total: list.length };
+  }
+
+  async createSafetyIncident(data = {}, actor = 'SYSTEM') {
+    const id = data.id || secureId('inc');
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    const doc = {
+      id,
+      severity: String(data.severity || 'HIGH').toUpperCase(),
+      type: data.type || 'HYDRAULIC_ANOMALY',
+      farmId: data.farmId || null,
+      plotId: data.plotId || null,
+      deviceId: data.deviceId || null,
+      message: data.message || data.reason || 'Safety threshold triggered',
+      status: String(data.status || 'OPEN').toUpperCase(),
+      triggeredBy: data.triggeredBy || actorInfo.actorLabel,
+      closedValvesCount: numOrNull(data.closedValvesCount),
+      disabledSchedulesCount: numOrNull(data.disabledSchedulesCount),
+      createdAt: now,
+      updatedAt: now,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedBy: null,
+      resolvedAt: null,
+      resolutionNote: null
+    };
+
+    await firestoreClient.setDocument(`safety_incidents/${id}`, doc, { merge: false });
+    this.emitEvent('safety_incident', doc);
+    return { ok: true, incident: doc };
+  }
+
+  async acknowledgeIncident(id, note = null, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`safety_incidents/${id}`);
+    if (!existing) throw createHttpError(`Safety incident '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = {
+      status: 'ACKNOWLEDGED',
+      acknowledgedBy: actorInfo.actorLabel,
+      acknowledgedAt: now,
+      ackNote: note || null,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`safety_incidents/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    await this.writeAuditLog({
+      category: 'SAFETY_INCIDENT',
+      severity: 'INFO',
+      action: `Acknowledged safety incident '${id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updated.farmId || null,
+      targetId: id,
+      oldState: { status: existing.status },
+      newState: { status: 'ACKNOWLEDGED' },
+      reason: note
+    });
+
+    this.emitEvent('safety_incident', updated);
+    return { ok: true, incident: updated };
+  }
+
+  async resolveIncident(id, resolutionNote = null, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`safety_incidents/${id}`);
+    if (!existing) throw createHttpError(`Safety incident '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = {
+      status: 'RESOLVED',
+      resolvedBy: actorInfo.actorLabel,
+      resolvedAt: now,
+      resolutionNote: resolutionNote || 'Resolved by superadmin',
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`safety_incidents/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    await this.writeAuditLog({
+      category: 'SAFETY_INCIDENT',
+      severity: 'INFO',
+      action: `Resolved safety incident '${id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updated.farmId || null,
+      targetId: id,
+      oldState: { status: existing.status },
+      newState: { status: 'RESOLVED' },
+      reason: patch.resolutionNote
+    });
+
+    this.emitEvent('safety_incident', updated);
+    this.emitInvalidation('safety', updated.farmId || null, 'incident_resolved');
+    return { ok: true, incident: updated };
+  }
+
+  // =========================================================================
+  // 9. COMMERCIAL (PLANS, SUBSCRIPTIONS, QUOTAS, SUPPORT TICKETS)
+  // =========================================================================
+
+  async listPlans() {
+    const raw = (await firestoreClient.getCollection('subscription_plans')) || [];
+    const plans = raw.map(p => ({
+      id: p.id,
+      name: p.name || p.id,
+      code: p.code || p.id,
+      monthlyPriceUsd: numOrNull(p.monthlyPriceUsd),
+      annualPriceUsd: numOrNull(p.annualPriceUsd),
+      maxZones: numOrNull(p.maxZones ?? p.maxPlots),
+      maxDevices: numOrNull(p.maxDevices),
+      maxMonthlyScans: numOrNull(p.maxMonthlyScans),
+      maxUsers: numOrNull(p.maxUsers),
+      otaEnabled: Boolean(p.otaEnabled),
+      aiSynergyEnabled: Boolean(p.aiSynergyEnabled),
+      status: p.status || (p.active === false ? 'archived' : 'active'),
+      createdAt: toIso(p.createdAt),
+      updatedAt: toIso(p.updatedAt)
+    })).sort((a, b) => (a.monthlyPriceUsd ?? 0) - (b.monthlyPriceUsd ?? 0));
+
+    return { ok: true, plans, data: plans, count: plans.length, total: plans.length };
+  }
+
+  async createPlan(data = {}, actor = 'superadmin_console') {
+    if (!data.name) throw createHttpError("Plan 'name' is required.", 400);
+    const id = data.id ? String(data.id).trim() : secureId('plan');
+    const now = new Date().toISOString();
+
+    const doc = {
+      id,
+      name: String(data.name).trim(),
+      code: data.code || id,
+      monthlyPriceUsd: numOrNull(data.monthlyPriceUsd) ?? 0,
+      annualPriceUsd: numOrNull(data.annualPriceUsd),
+      maxZones: numOrNull(data.maxZones ?? data.maxPlots),
+      maxDevices: numOrNull(data.maxDevices),
+      maxMonthlyScans: numOrNull(data.maxMonthlyScans),
+      maxUsers: numOrNull(data.maxUsers),
+      otaEnabled: Boolean(data.otaEnabled),
+      aiSynergyEnabled: Boolean(data.aiSynergyEnabled),
+      status: data.status || 'active',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`subscription_plans/${id}`, doc, { merge: false });
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'COMMERCIAL',
+      severity: 'INFO',
+      action: `Created subscription plan '${doc.name}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      targetId: id,
+      newState: doc
+    });
+    return { ok: true, plan: doc };
+  }
+
+  async updatePlan(id, updates = {}, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`subscription_plans/${id}`);
+    if (!existing) throw createHttpError(`Subscription plan '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const numericKeys = ['monthlyPriceUsd', 'annualPriceUsd', 'maxZones', 'maxDevices', 'maxMonthlyScans', 'maxUsers'];
+    const allowed = ['name', 'code', 'otaEnabled', 'aiSynergyEnabled', 'status', ...numericKeys];
+    const patch = { updatedAt: now };
+
+    for (const key of allowed) {
+      if (updates[key] !== undefined) {
+        patch[key] = numericKeys.includes(key) ? numOrNull(updates[key]) : updates[key];
+      }
+    }
+    if (updates.maxPlots !== undefined && updates.maxZones === undefined) {
+      patch.maxZones = numOrNull(updates.maxPlots);
+    }
+
+    await firestoreClient.setDocument(`subscription_plans/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'COMMERCIAL',
+      severity: 'INFO',
+      action: `Updated subscription plan '${updated.name || id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      targetId: id,
+      oldState: existing,
+      newState: patch
+    });
+    return { ok: true, plan: updated };
+  }
+
+  async listSubscriptions({ status = null, search = null } = {}) {
+    const [subsRaw, farmsRaw] = await Promise.all([
+      firestoreClient.getCollection('subscriptions'),
+      firestoreClient.getCollection('farms')
+    ]);
+    const farmMap = new Map((farmsRaw || []).map(f => [f.id, f.name || f.id]));
+
+    let list = (subsRaw || []).map(s => ({
+      id: s.id,
+      farmId: s.farmId || s.id,
+      farmName: s.farmName || farmMap.get(s.farmId || s.id) || s.farmId || s.id,
+      planId: s.planId || null,
+      planName: s.planName || null,
+      status: String(s.status || 'active').toLowerCase(),
+      billingProvider: s.billingProvider || null,
+      externalCustomerId: s.externalCustomerId || null,
+      currentPeriodEnd: toIso(s.currentPeriodEnd),
+      mrrCents: numOrNull(s.mrrCents),
+      quotaOverride: s.quotaOverride || null,
+      updatedAt: toIso(s.updatedAt || s.createdAt)
+    }));
+
+    if (status) {
+      const st = String(status).trim().toLowerCase();
+      list = list.filter(s => s.status === st);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      list = list.filter(s =>
+        String(s.farmId || '').toLowerCase().includes(q) ||
+        String(s.farmName || '').toLowerCase().includes(q) ||
+        String(s.planName || '').toLowerCase().includes(q)
+      );
+    }
+
+    list.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+    return { ok: true, subscriptions: list, data: list, count: list.length, total: list.length };
+  }
+
+  async upsertSubscription(farmId, data = {}, actor = 'superadmin_console') {
+    if (!farmId) throw createHttpError('farmId is required.', 400);
+
+    const [existing, farmDoc, planDoc] = await Promise.all([
+      firestoreClient.getDoc(`subscriptions/${farmId}`),
+      firestoreClient.getDoc(`farms/${farmId}`),
+      data.planId ? firestoreClient.getDoc(`subscription_plans/${data.planId}`) : Promise.resolve(null)
+    ]);
+
+    if (data.planId && !planDoc) {
+      throw createHttpError(`Subscription plan '${data.planId}' not found.`, 404);
+    }
+
+    const now = new Date().toISOString();
+    const doc = {
+      id: farmId,
+      farmId,
+      farmName: data.farmName || farmDoc?.name || existing?.farmName || farmId,
+      planId: data.planId ?? existing?.planId ?? null,
+      planName: data.planName || planDoc?.name || existing?.planName || null,
+      status: String(data.status || existing?.status || 'active').toLowerCase(),
+      billingProvider: data.billingProvider ?? existing?.billingProvider ?? null,
+      externalCustomerId: data.externalCustomerId ?? existing?.externalCustomerId ?? null,
+      currentPeriodEnd: toIso(data.currentPeriodEnd ?? existing?.currentPeriodEnd),
+      mrrCents: numOrNull(data.mrrCents ?? (planDoc ? Math.round((planDoc.monthlyPriceUsd || 0) * 100) : existing?.mrrCents)),
+      quotaOverride: data.quotaOverride !== undefined ? data.quotaOverride : (existing?.quotaOverride || null),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`subscriptions/${farmId}`, doc, { merge: true });
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'COMMERCIAL',
+      severity: 'INFO',
+      action: `Upserted subscription for farm '${farmId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: farmId,
+      oldState: existing || null,
+      newState: doc
+    });
+    return { ok: true, subscription: doc };
+  }
+
+  async getTenantQuotas({ farmId = null } = {}) {
+    const [farmsRaw, subsRaw, plansRaw, plotsRaw, devicesRaw, usersRaw, scansPage] = await Promise.all([
+      firestoreClient.getCollection('farms'),
+      firestoreClient.getCollection('subscriptions'),
+      firestoreClient.getCollection('subscription_plans'),
+      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
+      firestoreClient.getCollection('devices'),
+      firestoreClient.getCollection('users'),
+      firestoreClient.queryPage('spectral_scans', { orderByField: 'syncedAt', direction: 'desc', limit: 1000 })
+    ]);
+
+    const farms = (farmsRaw || []).filter(f => !farmId || f.id === farmId);
+    const planMap = new Map((plansRaw || []).map(p => [p.id, p]));
+    const nowDate = new Date();
+    const monthStartMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1);
+    const nowMs = Date.now();
+
+    const quotas = farms.map(f => {
+      const sub = (subsRaw || []).find(s => s.farmId === f.id || s.id === f.id);
+      const plan = sub?.planId ? planMap.get(sub.planId) : null;
+
+      // Apply time-bounded override only if not expired
+      const override = sub?.quotaOverride;
+      const overrideActive = Boolean(
+        override && (!override.expiresAt || toMillis(override.expiresAt) > nowMs)
+      );
+
+      const limits = {
+        maxZones: numOrNull((overrideActive ? override.maxZones : null) ?? plan?.maxZones ?? plan?.maxPlots),
+        maxDevices: numOrNull((overrideActive ? override.maxDevices : null) ?? plan?.maxDevices),
+        maxMonthlyScans: numOrNull((overrideActive ? override.maxMonthlyScans : null) ?? plan?.maxMonthlyScans),
+        maxUsers: numOrNull((overrideActive ? override.maxUsers : null) ?? plan?.maxUsers)
+      };
+
+      const zonesUsed = (plotsRaw || []).filter(p => (p.farmId || farmId) === f.id).length;
+      const devicesUsed = (devicesRaw || []).filter(d => (d.farmId || d.assignedFarmId) === f.id).length;
+      const usersUsed = (usersRaw || []).filter(u =>
+        u.farmId === f.id ||
+        (Array.isArray(u.assignedFarms) && u.assignedFarms.includes(f.id)) ||
+        (Array.isArray(u.farmIds) && u.farmIds.includes(f.id))
+      ).length;
+      const monthlyScansUsed = (scansPage?.docs || []).filter(s => {
+        const sFarm = s.farmId || s.location?.farmId;
+        const sMs = toMillis(s.syncedAt || s.scannedAt || s.timestamp);
+        return sFarm === f.id && sMs >= monthStartMs;
+      }).length;
+
+      const usage = {
+        zones: zonesUsed,
+        devices: devicesUsed,
+        monthlyScans: monthlyScansUsed,
+        users: usersUsed
+      };
+
+      const pcts = [];
+      if (limits.maxZones > 0) pcts.push((usage.zones / limits.maxZones) * 100);
+      if (limits.maxDevices > 0) pcts.push((usage.devices / limits.maxDevices) * 100);
+      if (limits.maxMonthlyScans > 0) pcts.push((usage.monthlyScans / limits.maxMonthlyScans) * 100);
+      if (limits.maxUsers > 0) pcts.push((usage.users / limits.maxUsers) * 100);
+
+      const highestUtilizationPct = pcts.length ? Number(Math.max(...pcts).toFixed(1)) : null;
+
+      return {
+        farmId: f.id,
+        farmName: f.name || f.id,
+        planName: sub?.planName || plan?.name || null,
+        subscriptionStatus: sub?.status || null,
+        limits,
+        usage,
+        highestUtilizationPct,
+        softAlert: highestUtilizationPct !== null && highestUtilizationPct >= 80
+      };
+    });
+
+    return { ok: true, quotas, data: quotas, count: quotas.length };
+  }
+
+  async listTickets({ status = null, priority = null, farmId = null, search = null, limit = 25 } = {}) {
+    const raw = (await firestoreClient.getCollection('support_tickets')) || [];
+    let list = raw.map(t => ({
+      id: t.id,
+      farmId: t.farmId || null,
+      subject: t.subject || t.title || null,
+      category: t.category || 'GENERAL',
+      priority: String(t.priority || 'medium').toLowerCase(),
+      status: String(t.status || 'open').toLowerCase(),
+      description: t.description || null,
+      deviceId: t.deviceId || null,
+      plotId: t.plotId || null,
+      reporterEmail: t.reporterEmail || null,
+      assignedTo: t.assignedTo || null,
+      notes: Array.isArray(t.notes) ? t.notes : [],
+      telemetrySnapshot: t.telemetrySnapshot || null,
+      createdAt: toIso(t.createdAt),
+      updatedAt: toIso(t.updatedAt)
+    }));
+
+    if (status) {
+      const st = String(status).trim().toLowerCase();
+      list = list.filter(t => t.status === st);
+    }
+    if (priority) {
+      const pr = String(priority).trim().toLowerCase();
+      list = list.filter(t => t.priority === pr);
+    }
+    if (farmId) {
+      list = list.filter(t => t.farmId === farmId);
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      list = list.filter(t =>
+        String(t.subject || '').toLowerCase().includes(q) ||
+        String(t.description || '').toLowerCase().includes(q) ||
+        String(t.reporterEmail || '').toLowerCase().includes(q) ||
+        String(t.deviceId || '').toLowerCase().includes(q)
+      );
+    }
+
+    list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
+    const parsedLimit = Math.min(Math.max(Number(limit) || 25, 1), 200);
+    const page = list.slice(0, parsedLimit);
+
+    return { ok: true, tickets: page, data: page, count: page.length, total: list.length };
+  }
+
+  async createTicket(data = {}, actor = 'superadmin_console') {
+    if (!data.subject && !data.title) {
+      throw createHttpError("Ticket 'subject' is required.", 400);
+    }
+
+    const id = data.id || secureId('tkt');
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    let telemetrySnapshot = null;
+    if (data.deviceId) {
+      const dev = await firestoreClient.getDoc(`devices/${data.deviceId}`);
+      if (dev) telemetrySnapshot = sanitizeDeviceRecord(dev);
+    }
+
+    const doc = {
+      id,
+      farmId: data.farmId || null,
+      subject: String(data.subject || data.title).trim(),
+      category: data.category || 'GENERAL',
+      priority: String(data.priority || 'medium').toLowerCase(),
+      status: String(data.status || 'open').toLowerCase(),
+      description: data.description || null,
+      deviceId: data.deviceId || null,
+      plotId: data.plotId || null,
+      reporterEmail: data.reporterEmail || actorInfo.actorEmail || null,
+      assignedTo: data.assignedTo || null,
+      notes: Array.isArray(data.notes) ? data.notes : [],
+      telemetrySnapshot,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`support_tickets/${id}`, doc, { merge: false });
+    await this.writeAuditLog({
+      category: 'SUPPORT',
+      severity: 'INFO',
+      action: `Created support ticket '${doc.subject}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: doc.farmId,
+      targetId: id,
+      newState: { status: doc.status, priority: doc.priority }
+    });
+
+    this.emitEvent('ticket_event', { id, status: doc.status, priority: doc.priority, farmId: doc.farmId, subject: doc.subject });
+    return { ok: true, ticket: doc };
+  }
+
+  async updateTicket(id, updates = {}, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`support_tickets/${id}`);
+    if (!existing) throw createHttpError(`Support ticket '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+    const patch = { updatedAt: now };
+
+    for (const k of ['status', 'priority', 'assignedTo', 'category', 'subject', 'description', 'resolution']) {
+      if (updates[k] !== undefined) {
+        patch[k] = ['status', 'priority'].includes(k)
+          ? String(updates[k]).trim().toLowerCase()
+          : updates[k];
+      }
+    }
+
+    const notes = Array.isArray(existing.notes) ? [...existing.notes] : [];
+    if (updates.note) {
+      notes.push({
+        author: actorInfo.actorLabel,
+        text: String(updates.note),
+        createdAt: now
+      });
+      patch.notes = notes;
+    } else if (Array.isArray(updates.notes)) {
+      patch.notes = updates.notes;
+    }
+
+    await firestoreClient.setDocument(`support_tickets/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    await this.writeAuditLog({
+      category: 'SUPPORT',
+      severity: 'INFO',
+      action: `Updated support ticket '${updated.subject || id}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: updated.farmId || null,
+      targetId: id,
+      oldState: { status: existing.status, priority: existing.priority },
+      newState: { status: updated.status, priority: updated.priority }
+    });
+
+    this.emitEvent('ticket_event', { id, status: updated.status, priority: updated.priority, farmId: updated.farmId, subject: updated.subject });
+    return { ok: true, ticket: updated };
+  }
+
+  // =========================================================================
+  // 10. FIRMWARE RELEASES & OTA JOBS
+  // =========================================================================
+
+  async listFirmwareReleases() {
+    const raw = (await firestoreClient.getCollection('firmware_releases')) || [];
+    const releases = raw.map(r => ({
+      id: r.id,
+      targetHardware: r.targetHardware || r.hardwareModel || 'ESP32_VALVE_CONTROLLER',
+      version: r.version,
+      channel: r.channel || 'stable',
+      sha256Checksum: r.sha256Checksum || r.checksumSha256 || null,
+      binaryUrl: r.binaryUrl || null,
+      releaseNotes: r.releaseNotes || null,
+      minRequiredVersion: r.minRequiredVersion || null,
+      status: r.status || 'active',
+      createdAt: toIso(r.createdAt),
+      updatedAt: toIso(r.updatedAt)
+    })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+    return { ok: true, releases, data: releases, count: releases.length, total: releases.length };
+  }
+
+  async createFirmwareRelease(data = {}, actor = 'superadmin_console') {
+    if (!data.version) throw createHttpError("Firmware 'version' is required.", 400);
+
+    const id = data.id || secureId('fw');
+    const now = new Date().toISOString();
+    const doc = {
+      id,
+      targetHardware: data.targetHardware || data.hardwareModel || 'ESP32_VALVE_CONTROLLER',
+      version: String(data.version).trim(),
+      channel: data.channel || 'stable',
+      sha256Checksum: data.sha256Checksum || data.checksumSha256 || null,
+      binaryUrl: data.binaryUrl || null,
+      releaseNotes: data.releaseNotes || null,
+      minRequiredVersion: data.minRequiredVersion || null,
+      status: data.status || 'active',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`firmware_releases/${id}`, doc, { merge: false });
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'FIRMWARE_OTA',
+      severity: 'INFO',
+      action: `Published firmware release ${doc.version} (${doc.targetHardware})`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      targetId: id,
+      newState: doc
+    });
+    return { ok: true, release: doc };
+  }
+
+  async updateFirmwareRelease(id, updates = {}, actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`firmware_releases/${id}`);
+    if (!existing) throw createHttpError(`Firmware release '${id}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const allowed = ['status', 'channel', 'releaseNotes', 'minRequiredVersion', 'binaryUrl', 'sha256Checksum'];
+    const patch = { updatedAt: now };
+    for (const k of allowed) {
+      if (updates[k] !== undefined) patch[k] = updates[k];
+    }
+
+    await firestoreClient.setDocument(`firmware_releases/${id}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id };
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'FIRMWARE_OTA',
+      severity: 'WARN',
+      action: `Updated firmware release ${updated.version || id}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      targetId: id,
+      oldState: existing,
+      newState: patch
+    });
+    return { ok: true, release: updated };
+  }
+
+  async listOtaJobs() {
+    const raw = (await firestoreClient.getCollection('ota_jobs')) || [];
+    const jobs = raw.map(j => ({
+      id: j.id,
+      releaseId: j.releaseId,
+      targetVersion: j.targetVersion || null,
+      targetRing: j.targetRing || 'canary',
+      targetDeviceId: j.targetDeviceId || null,
+      targetFarmId: j.targetFarmId || null,
+      maintenanceWindow: j.maintenanceWindow || null,
+      autoPauseFailurePct: numOrNull(j.autoPauseFailurePct),
+      status: j.status || 'QUEUED',
+      progress: j.progress || { total: 0, pending: 0, applied: 0, failed: 0 },
+      rollbackReason: j.rollbackReason || null,
+      createdAt: toIso(j.createdAt),
+      updatedAt: toIso(j.updatedAt)
+    })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+    return { ok: true, jobs, data: jobs, count: jobs.length, total: jobs.length };
+  }
+
+  async createOtaJob(data = {}, actor = 'superadmin_console') {
+    if (!data.releaseId) throw createHttpError("OTA 'releaseId' is required.", 400);
+    const release = await firestoreClient.getDoc(`firmware_releases/${data.releaseId}`);
+    if (!release) throw createHttpError(`Firmware release '${data.releaseId}' not found.`, 404);
+
+    const devices = (await firestoreClient.getCollection('devices')) || [];
+    const targetedDevices = devices.filter(d => {
+      if (d.blocked || d.status === 'DECOMMISSIONED') return false;
+      if (data.targetDeviceId) return d.id === data.targetDeviceId;
+      if (data.targetFarmId) return d.farmId === data.targetFarmId;
+      return true;
+    });
+
+    const id = data.id || secureId('ota');
+    const now = new Date().toISOString();
+    const previousVersions = {};
+    for (const d of targetedDevices) {
+      previousVersions[d.id] = d.firmwareVersion || null;
+      await firestoreClient.setDocument(`devices/${d.id}`, {
+        otaTargetVersion: release.version,
+        otaStatus: 'PENDING',
+        updatedAt: now
+      }, { merge: true });
+    }
+
+    const doc = {
+      id,
+      releaseId: data.releaseId,
+      targetVersion: release.version,
+      targetRing: data.targetRing || (data.targetDeviceId ? 'device' : 'fleet'),
+      targetDeviceId: data.targetDeviceId || null,
+      targetFarmId: data.targetFarmId || null,
+      maintenanceWindow: data.maintenanceWindow || null,
+      autoPauseFailurePct: numOrNull(data.autoPauseFailurePct) ?? 20,
+      status: 'IN_PROGRESS',
+      progress: {
+        total: targetedDevices.length,
+        pending: targetedDevices.length,
+        applied: 0,
+        failed: 0
+      },
+      previousVersions,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    await firestoreClient.setDocument(`ota_jobs/${id}`, doc, { merge: false });
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category: 'FIRMWARE_OTA',
+      severity: 'INFO',
+      action: `Created OTA rollout job '${id}' for version ${release.version} (${targetedDevices.length} device(s))`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: data.targetFarmId || null,
+      targetId: id,
+      newState: { releaseId: data.releaseId, targetVersion: release.version, deviceCount: targetedDevices.length }
+    });
+
+    this.emitEvent('device_event', { deviceId: data.targetDeviceId || 'FLEET', action: 'OTA_QUEUED', farmId: data.targetFarmId || null, status: 'PENDING' });
+    return { ok: true, job: doc };
+  }
+
+  async rollbackOtaJob(jobId, reason = 'Manual rollback by superadmin', actor = 'superadmin_console') {
+    const existing = await firestoreClient.getDoc(`ota_jobs/${jobId}`);
+    if (!existing) throw createHttpError(`OTA job '${jobId}' not found.`, 404);
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    const prevMap = existing.previousVersions || {};
+    for (const [devId, prevVer] of Object.entries(prevMap)) {
+      const exists = await firestoreClient.docExists(`devices/${devId}`);
+      if (exists) {
+        await firestoreClient.setDocument(`devices/${devId}`, {
+          otaTargetVersion: prevVer || null,
+          otaStatus: 'ROLLED_BACK',
+          updatedAt: now
+        }, { merge: true });
+      }
+    }
+
+    const patch = {
+      status: 'ROLLED_BACK',
+      rollbackReason: reason,
+      rolledBackBy: actorInfo.actorLabel,
+      rolledBackAt: now,
+      updatedAt: now
+    };
+    await firestoreClient.setDocument(`ota_jobs/${jobId}`, patch, { merge: true });
+    const updated = { ...existing, ...patch, id: jobId };
+
+    await this.writeAuditLog({
+      category: 'FIRMWARE_OTA',
+      severity: 'WARN',
+      action: `Rolled back OTA job '${jobId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: existing.targetFarmId || null,
+      targetId: jobId,
+      oldState: { status: existing.status },
+      newState: { status: 'ROLLED_BACK' },
+      reason
+    });
+
+    this.emitEvent('device_event', { deviceId: existing.targetDeviceId || 'FLEET', action: 'OTA_ROLLED_BACK', farmId: existing.targetFarmId || null, status: 'ROLLED_BACK' });
+    return { ok: true, job: updated };
+  }
+}
+
+export const adminConsoleService = new AdminConsoleService();

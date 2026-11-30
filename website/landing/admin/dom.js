@@ -1,0 +1,470 @@
+/**
+ * Safe DOM primitives, formatters, accessible dialog/tab/sortable-table helpers,
+ * live announcements, and toast notifications.
+ */
+import { createIcon } from './icons.js';
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+let uidCounter = 0;
+
+export function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+export function el(tag, attrs = null, ...children) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'className') {
+        node.className = v;
+      } else if (k === 'dataset' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
+        }
+      } else if (k.startsWith('on') && typeof v === 'function') {
+        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (v === true) {
+        node.setAttribute(k, '');
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    if (typeof child === 'string' || typeof child === 'number') {
+      node.appendChild(document.createTextNode(String(child)));
+    } else {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
+
+export function clear(node) {
+  if (node) node.replaceChildren();
+}
+
+export function fmtInt(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
+  return Math.round(Number(n)).toLocaleString();
+}
+
+export function fmtNum(n, digits = 1) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
+  return Number(n).toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  });
+}
+
+export function fmtLiters(liters) {
+  if (liters === null || liters === undefined || Number.isNaN(Number(liters))) return '—';
+  const v = Number(liters);
+  if (v >= 10000) return `${fmtNum(v / 1000, 1)} kL`;
+  return `${fmtNum(v, 0)} L`;
+}
+
+export function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+export function fmtFullDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+}
+
+export function fmtRelativeAge(iso) {
+  if (!iso) return 'Never';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (Number.isNaN(ms)) return '—';
+  if (ms < 0) return 'Just now';
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  return `${days}d ago`;
+}
+
+export function fmtDurationSec(sec) {
+  if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '—';
+  const s = Math.max(0, Math.floor(Number(sec)));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${s % 60}s`;
+}
+
+export function statusTone(raw) {
+  const s = String(raw || '').toLowerCase();
+  if ([
+    'ok', 'online', 'active', 'open', 'assigned', 'healthy', 'resolved',
+    'approved', 'executed', 'completed', 'adequate', 'fresh', 'applied',
+    'released', 'calibrated', 'operational'
+  ].includes(s)) return 'ok';
+  if ([
+    'warn', 'warning', 'unassigned', 'pending', 'moderate', 'moderate_stress',
+    'in_progress', 'waiting_customer', 'stale', 'stale_calibration',
+    'calibration_due', 'drift_warning', 'degraded', 'canary', 'pilot',
+    'rolling_out', 'acknowledged', 'paused', 'queued', 'trialing', 'past_due', 'p2'
+  ].includes(s)) return 'warn';
+  if ([
+    'critical', 'blocked', 'suspended', 'fault', 'offline', 'failed',
+    'rolled_back', 'p1', 'high', 'expired', 'overpressure', 'saturated',
+    'decommissioned', 'revoked', 'circuit_open', 'emergency_shutoff'
+  ].includes(s)) return 'critical';
+  return 'neutral';
+}
+
+export function statusBadge(label, explicitTone = null) {
+  const text = label || 'Unknown';
+  const tone = explicitTone || statusTone(text);
+  return el('span', { className: `status-badge ${tone}` },
+    el('span', { className: `status-dot ${tone}`, 'aria-hidden': 'true' }),
+    el('span', null, text)
+  );
+}
+
+export function emptyBox(title, description, actionBtn = null) {
+  return el('div', { className: 'empty-state' },
+    el('p', { className: 'empty-state-title' }, title),
+    el('p', { className: 'empty-state-desc' }, description),
+    actionBtn ? el('div', { style: 'margin-top:16px;' }, actionBtn) : null
+  );
+}
+
+export function errorBox(message, onRetry = null) {
+  const box = el('div', { className: 'inline-alert', role: 'alert' },
+    el('div', null, message || 'Unable to load data.')
+  );
+  if (onRetry) {
+    box.appendChild(
+      el('div', { style: 'margin-top:10px;' },
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: onRetry }, 'Retry')
+      )
+    );
+  }
+  return box;
+}
+
+export function announcePolite(message) {
+  const node = document.getElementById('livePolite');
+  if (!node) return;
+  node.textContent = '';
+  requestAnimationFrame(() => {
+    node.textContent = message;
+  });
+}
+
+export function announceAlert(message) {
+  const node = document.getElementById('liveAlert');
+  if (!node) return;
+  node.textContent = '';
+  requestAnimationFrame(() => {
+    node.textContent = message;
+  });
+}
+
+export function showToast(message, tone = 'ok') {
+  const stack = document.getElementById('toastStack');
+  if (!stack) return;
+  const toast = el('div', { className: `toast ${tone}` },
+    el('span', null, message),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-ghost btn-xs',
+      'aria-label': 'Dismiss notification',
+      onClick: () => toast.remove()
+    }, createIcon('x', 14))
+  );
+  stack.appendChild(toast);
+  announcePolite(message);
+  setTimeout(() => {
+    if (toast.isConnected) toast.remove();
+  }, 5000);
+}
+
+/**
+ * Native <dialog> open/close + close-button & closedby fallback.
+ */
+export function initDialogSystem() {
+  document.addEventListener('click', (e) => {
+    const closeBtn = e.target.closest('[data-close-dialog]');
+    if (closeBtn) {
+      const targetId = closeBtn.getAttribute('data-close-dialog');
+      const dlg = document.getElementById(targetId);
+      if (dlg && dlg.open) dlg.close('cancel');
+    }
+  });
+
+  for (const dlg of document.querySelectorAll('dialog')) {
+    dlg.addEventListener('close', () => {
+      dlg.returnValue = '';
+      const opener = dlg._returnFocusEl;
+      dlg._returnFocusEl = null;
+      if (opener && opener.isConnected && !opener.disabled && !document.querySelector('dialog[open]')) {
+        requestAnimationFrame(() => {
+          if (opener.isConnected && !document.querySelector('dialog[open]')) {
+            opener.focus();
+          }
+        });
+      }
+      document.dispatchEvent(new CustomEvent('admin:dialog-closed', { detail: { id: dlg.id } }));
+    });
+
+    if (!('closedBy' in HTMLDialogElement.prototype) && dlg.getAttribute('closedby') === 'any') {
+      let pressedOutside = false;
+      const isOutside = (ev) => {
+        const r = dlg.getBoundingClientRect();
+        return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+      };
+      dlg.addEventListener('pointerdown', (ev) => {
+        pressedOutside = isOutside(ev);
+      });
+      dlg.addEventListener('pointerup', (ev) => {
+        if (pressedOutside && isOutside(ev) && dlg.open) dlg.close('backdrop');
+      });
+    }
+  }
+}
+
+export function openDialog(id) {
+  const dlg = document.getElementById(id);
+  if (dlg && !dlg.open) {
+    dlg._returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dlg.showModal();
+  }
+  return dlg;
+}
+
+export function closeDialog(id) {
+  const dlg = document.getElementById(id);
+  if (dlg && dlg.open) dlg.close('done');
+}
+
+export function openFormModal({ title, bodyNode, large = false }) {
+  const dlg = document.getElementById('formModalDialog');
+  const titleEl = document.getElementById('formModalTitle');
+  const bodyEl = document.getElementById('formModalBody');
+  dlg.classList.toggle('modal-lg', Boolean(large));
+  titleEl.textContent = title;
+  clear(bodyEl);
+  bodyEl.appendChild(bodyNode);
+  if (!dlg.open) {
+    dlg._returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dlg.showModal();
+  }
+  return dlg;
+}
+
+export function openDrawer({ eyebrow = 'Inspector', title, bodyNode }) {
+  const dlg = document.getElementById('inspectorDrawer');
+  document.getElementById('drawerEyebrow').textContent = eyebrow;
+  document.getElementById('drawerTitle').textContent = title;
+  const body = document.getElementById('drawerBody');
+  clear(body);
+  body.appendChild(bodyNode);
+  if (!dlg.open) {
+    dlg._returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dlg.showModal();
+  }
+  return dlg;
+}
+
+/**
+ * Accessible sub-tab pattern following modern-web-guidance tabs spec.
+ */
+export function buildTabGroup({ tabs, activeId, onChange, label = 'Section tabs' }) {
+  const tabBtns = new Map();
+  const panels = new Map();
+
+  const tablist = el('div', {
+    className: 'tablist',
+    role: 'tablist',
+    'aria-label': label
+  });
+
+  const wrapper = el('div', { className: 'tabs-container' }, tablist);
+
+  function selectTab(id, moveFocus = false) {
+    for (const [tid, btn] of tabBtns.entries()) {
+      const selected = tid === id;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      const panel = panels.get(tid);
+      if (panel) panel.hidden = !selected;
+      if (selected && moveFocus) btn.focus();
+    }
+    if (onChange) onChange(id, panels.get(id));
+  }
+
+  tabs.forEach((t, idx) => {
+    const isSel = t.id === activeId || (!activeId && idx === 0);
+    const btnId = `subtab-${t.id}-${++uidCounter}`;
+    const btn = el('button', {
+      type: 'button',
+      id: btnId,
+      className: 'tab-btn',
+      role: 'tab',
+      'aria-selected': String(isSel),
+      tabindex: isSel ? '0' : '-1',
+      onClick: () => selectTab(t.id, false)
+    }, t.label);
+
+    btn.addEventListener('keydown', (e) => {
+      const keys = ['ArrowRight', 'ArrowLeft', 'Home', 'End'];
+      if (!keys.includes(e.key)) return;
+      e.preventDefault();
+      const ordered = tabs.map(x => x.id);
+      const curIdx = ordered.indexOf(t.id);
+      let nextIdx = curIdx;
+      if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % ordered.length;
+      if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + ordered.length) % ordered.length;
+      if (e.key === 'Home') nextIdx = 0;
+      if (e.key === 'End') nextIdx = ordered.length - 1;
+      selectTab(ordered[nextIdx], true);
+    });
+
+    const panel = el('div', {
+      role: 'tabpanel',
+      'aria-labelledby': btnId,
+      hidden: !isSel
+    });
+
+    tabBtns.set(t.id, btn);
+    panels.set(t.id, panel);
+    tablist.appendChild(btn);
+    wrapper.appendChild(panel);
+  });
+
+  return {
+    root: wrapper,
+    getPanel: (id) => panels.get(id),
+    selectTab
+  };
+}
+
+/**
+ * Accessible Sortable Table builder.
+ * Uses <th scope="col"><button type="button" aria-description="Sortable">...</button></th>
+ * and sets aria-sort on <th> only, moving existing <tr> nodes cleanly.
+ */
+export function createSortableTable({ caption, columns, emptyTitle, emptyDesc }) {
+  const captionId = `cap-${caption.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${++uidCounter}`;
+  const tbody = el('tbody');
+  const theadRow = el('tr');
+  const table = el('table', { className: 'data-table' },
+    el('caption', { id: captionId }, caption),
+    el('thead', null, theadRow),
+    tbody
+  );
+
+  const region = el('div', {
+    className: 'table-region',
+    tabindex: '0',
+    role: 'region',
+    'aria-labelledby': captionId
+  }, table);
+
+  function sortByButton(btn) {
+    const th = btn.closest('th');
+    if (!th) return;
+    const prev = th.getAttribute('aria-sort');
+    const dir = prev === 'ascending' ? 'descending' : 'ascending';
+    for (const h of theadRow.cells) h.removeAttribute('aria-sort');
+    th.setAttribute('aria-sort', dir);
+
+    const rows = Array.from(tbody.rows).filter(r => !r.dataset.emptyRow && !r.dataset.detailRow);
+    const colIdx = th.cellIndex;
+    const type = th.dataset.type || 'text';
+    const factor = dir === 'ascending' ? 1 : -1;
+
+    rows.sort((a, b) => {
+      const cellA = a.cells[colIdx];
+      const cellB = b.cells[colIdx];
+      const va = cellA?.dataset.value ?? cellA?.textContent.trim() ?? '';
+      const vb = cellB?.dataset.value ?? cellB?.textContent.trim() ?? '';
+      if (type === 'number' || type === 'date') {
+        const na = va !== '' && Number.isFinite(Number(va)) ? Number(va) : -Infinity;
+        const nb = vb !== '' && Number.isFinite(Number(vb)) ? Number(vb) : -Infinity;
+        return factor * (na - nb);
+      }
+      return factor * collator.compare(va, vb);
+    });
+
+    const moveRow = (row) => {
+      if (typeof tbody.moveBefore === 'function') {
+        tbody.moveBefore(row, null);
+      } else {
+        tbody.appendChild(row);
+      }
+    };
+
+    for (const row of rows) {
+      moveRow(row);
+      if (row._detailRow && row._detailRow.parentNode === tbody) {
+        moveRow(row._detailRow);
+      }
+    }
+    announcePolite(`Sorted ${caption} by ${btn.textContent.trim()}, ${dir}, ${rows.length} rows`);
+  }
+
+  for (const col of columns) {
+    const th = el('th', {
+      scope: 'col',
+      className: col.numeric ? 'num' : '',
+      dataset: { type: col.type || 'text' }
+    });
+    if (col.sortable !== false) {
+      const btn = el('button', {
+        type: 'button',
+        className: 'sort-btn',
+        'aria-description': 'Sortable',
+        onClick: (e) => sortByButton(e.currentTarget)
+      },
+        el('span', null, col.label),
+        el('span', { className: 'sort-indicator', 'aria-hidden': 'true' }, createIcon('chevron-up', 14))
+      );
+      th.appendChild(btn);
+    } else {
+      th.textContent = col.label;
+    }
+    theadRow.appendChild(th);
+  }
+
+  function setRows(rowNodes) {
+    clear(tbody);
+    if (!rowNodes || rowNodes.length === 0) {
+      const tr = el('tr', { dataset: { emptyRow: '1' } },
+        el('td', { colspan: String(columns.length) }, emptyBox(emptyTitle || 'No records found', emptyDesc || ''))
+      );
+      tbody.appendChild(tr);
+      return;
+    }
+    for (const r of rowNodes) tbody.appendChild(r);
+  }
+
+  return { region, table, tbody, setRows };
+}

@@ -41,18 +41,26 @@ router.get('/admin/scan-reports', standardApiLimiter, authenticate, requireAdmin
     const { totalScans, bySource, scans, nextCursor, hasMore } = await platformAnalytics.getScanStats({ limit, cursor });
 
     if (isCsvExport) {
+      const escapeCsv = (val) => {
+        if (val === null || val === undefined) return '""';
+        let str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+        if (/^[=+\-@\t\r]/.test(str)) {
+          str = `'${str}`;
+        }
+        return `"${str.replace(/"/g, '""')}"`;
+      };
       const columns = ['scanId', 'farmId', 'plotId', 'plantNumber', 'plantName', 'timestamp', 'syncedAt', 'vitalityScore', 'ndvi', 'ndre'];
       const rows = scans.map(s => columns.map(c => {
-        if (c === 'scanId') return s.scanId || s.id || '';
-        if (c === 'vitalityScore') return s.chemometrics?.vitalityScore ?? '';
-        if (c === 'ndvi') return s.chemometrics?.indices?.ndvi ?? s.chemometrics?.ndvi ?? '';
-        if (c === 'ndre') return s.chemometrics?.indices?.ndre ?? s.chemometrics?.ndre ?? '';
-        const v = s[c] ?? '';
-        return typeof v === 'string' ? `"${v.replace(/"/g, '""')}"` : v;
+        if (c === 'scanId') return escapeCsv(s.scanId || s.id || '');
+        if (c === 'vitalityScore') return escapeCsv(s.chemometrics?.vitalityScore ?? '');
+        if (c === 'ndvi') return escapeCsv(s.chemometrics?.indices?.ndvi ?? s.chemometrics?.ndvi ?? '');
+        if (c === 'ndre') return escapeCsv(s.chemometrics?.indices?.ndre ?? s.chemometrics?.ndre ?? '');
+        return escapeCsv(s[c] ?? '');
       }).join(','));
-      const csv = [columns.join(','), ...rows].join('\n');
-      res.setHeader('Content-Type', 'text/csv');
+      const csv = [columns.map(escapeCsv).join(','), ...rows].join('\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="agrispectra_scan_reports_${Date.now()}.csv"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.status(200).send(csv);
     }
 

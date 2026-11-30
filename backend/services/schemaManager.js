@@ -230,45 +230,47 @@ class SchemaManager {
   }
 
   /**
-   * 1. Ensure 'farms' collection and subcollections: plots, actionRecommendations, irrigationLogs, leafScans, crops
+   * 1. Ensure 'farms' collection exists.
+   * Only auto-seeds DEFAULT_FARMS and DEFAULT_PLOTS when AUTO_SEED_DEMO === 'true'.
    */
   async ensureFarmsCollection(db) {
     const farmsCol = db.collection('farms');
     const snap = await farmsCol.limit(5).get();
     const exists = snap.size > 0;
+    const shouldSeedDemo = process.env.AUTO_SEED_DEMO === 'true';
 
     if (!exists) {
-      console.log("[SchemaManager] ⚡ Collection 'farms' not found. Creating table and default farm documents...");
+      console.log("[SchemaManager] Collection 'farms' is currently empty.");
     } else {
       console.log(`[SchemaManager] ✓ Collection 'farms' exists (${snap.size} farms found).`);
     }
 
-    for (const farm of DEFAULT_FARMS) {
-      const farmRef = farmsCol.doc(farm.id);
-      const farmDoc = await farmRef.get();
-      if (!farmDoc.exists) {
-        await farmRef.set(farm, { merge: true });
-        console.log(`[SchemaManager]   + Created farm document: ${farm.id}`);
-      }
-
-      // Check subcollection: plots (plot-1 to plot-6)
-      const plotsCol = farmRef.collection('plots');
-      const plotsSnap = await plotsCol.limit(10).get();
-      if (plotsSnap.size < DEFAULT_PLOTS.length) {
-        console.log(`[SchemaManager]   ⚡ Plots subcollection under ${farm.id} incomplete (${plotsSnap.size}/${DEFAULT_PLOTS.length}). Populating plots...`);
-        for (const plot of DEFAULT_PLOTS) {
-          const plotDocRef = plotsCol.doc(plot.id);
-          const pDoc = await plotDocRef.get();
-          if (!pDoc.exists) {
-            await plotDocRef.set(plot, { merge: true });
-          }
+    if (shouldSeedDemo) {
+      for (const farm of DEFAULT_FARMS) {
+        const farmRef = farmsCol.doc(farm.id);
+        const farmDoc = await farmRef.get();
+        if (!farmDoc.exists) {
+          await farmRef.set(farm, { merge: true });
+          console.log(`[SchemaManager]   + Seeded demo farm document: ${farm.id}`);
         }
-        console.log(`[SchemaManager]   ✅ All 6 plots populated under ${farm.id}`);
+
+        const plotsCol = farmRef.collection('plots');
+        const plotsSnap = await plotsCol.limit(10).get();
+        if (plotsSnap.size < DEFAULT_PLOTS.length) {
+          for (const plot of DEFAULT_PLOTS) {
+            const plotDocRef = plotsCol.doc(plot.id);
+            const pDoc = await plotDocRef.get();
+            if (!pDoc.exists) {
+              await plotDocRef.set(plot, { merge: true });
+            }
+          }
+          console.log(`[SchemaManager]   ✅ Demo plots seeded under ${farm.id}`);
+        }
       }
     }
 
     this.verifiedTables.add('farms');
-    return { exists, status: 'ready', records: snap.size || DEFAULT_FARMS.length };
+    return { exists, status: 'ready', records: snap.size };
   }
 
   /**
@@ -451,10 +453,11 @@ class SchemaManager {
   }
 
   /**
-   * Automatically checks if a user's farm chamber and 6 precision plots exist.
-   * If not, automatically provisions the farm document and its plots in Cloud Firestore.
+   * Ensures a user's farm document exists in Cloud Firestore.
+   * NEVER invents fake plots, recommendations, or irrigation logs on normal farms;
+   * demo plots/recommendations/logs are only seeded when AUTO_SEED_DEMO === 'true'.
    */
-  async ensureFarmChamberAndPlots(farmId, farmName, ownerId, ownerEmail) {
+  async ensureFarmChamberAndPlots(farmId, farmName, ownerId, ownerEmail, location = null) {
     await firestoreClient.ensureReady();
     const db = firestoreClient.adminDb;
     if (!db) {
@@ -468,12 +471,12 @@ class SchemaManager {
       const farmDoc = await farmRef.get();
 
       if (!farmDoc.exists) {
-        console.log(`[SchemaManager] ⚡ Auto-provisioning new farm chamber: ${targetFarmId} (${farmName}) for ${ownerEmail}`);
+        console.log(`[SchemaManager] ⚡ Provisioning farm document: ${targetFarmId} (${farmName}) for ${ownerEmail}`);
         await farmRef.set({
           id: targetFarmId,
-          name: farmName || "Precision Farm Chamber",
-          location: "36.7783° N, 119.4179° W",
-          totalArea: "1.00 Acre (6 Zones)",
+          name: farmName || "Precision Farm",
+          location: location || null,
+          totalArea: null,
           ownerId: ownerId,
           ownerEmail: ownerEmail,
           createdAt: new Date().toISOString(),
@@ -481,62 +484,59 @@ class SchemaManager {
         }, { merge: true });
       }
 
-      // Ensure 6 precision agricultural plots exist under this farm
-      const plotsCol = farmRef.collection('plots');
-      const plotsSnap = await plotsCol.limit(10).get();
-      if (plotsSnap.empty || plotsSnap.size < DEFAULT_PLOTS.length) {
-        console.log(`[SchemaManager] ⚡ Auto-populating 6 precision plots under ${targetFarmId}...`);
-        for (const plot of DEFAULT_PLOTS) {
-          const plotDocRef = plotsCol.doc(plot.id);
-          const pDoc = await plotDocRef.get();
-          if (!pDoc.exists) {
-            await plotDocRef.set({
-              ...plot,
-              farmId: targetFarmId,
-              lastUpdated: new Date().toISOString()
-            }, { merge: true });
+      if (process.env.AUTO_SEED_DEMO === 'true') {
+        const plotsCol = farmRef.collection('plots');
+        const plotsSnap = await plotsCol.limit(10).get();
+        if (plotsSnap.empty || plotsSnap.size < DEFAULT_PLOTS.length) {
+          for (const plot of DEFAULT_PLOTS) {
+            const plotDocRef = plotsCol.doc(plot.id);
+            const pDoc = await plotDocRef.get();
+            if (!pDoc.exists) {
+              await plotDocRef.set({
+                ...plot,
+                farmId: targetFarmId,
+                lastUpdated: new Date().toISOString()
+              }, { merge: true });
+            }
           }
         }
-        console.log(`[SchemaManager] ✅ All 6 precision plots active under ${targetFarmId}`);
-      }
 
-      // Subcollection: actionRecommendations
-      const recCol = farmRef.collection('actionRecommendations');
-      const recSnap = await recCol.limit(1).get();
-      if (recSnap.empty) {
-        await recCol.doc('rec-plot2-urgent-01').set({
-          id: 'rec-plot2-urgent-01',
-          plotId: 'plot-2',
-          plotName: 'Zone 2 - Central Canopy',
-          type: 'IRRIGATION_DEFICIT',
-          severity: 'HIGH',
-          title: 'Immediate Drip Irrigation Required',
-          description: 'Soil moisture dropped to 19.4% (Threshold: 30%). Recommended actuation: 25 minutes (450 Liters).',
-          recommendedAction: 'OPEN_VALVE_TIMED',
-          recommendedDurationMin: 25,
-          waterVolumeLiters: 450,
-          status: 'PENDING_OPERATOR_APPROVAL',
-          createdAt: new Date().toISOString()
-        }, { merge: true });
-      }
+        const recCol = farmRef.collection('actionRecommendations');
+        const recSnap = await recCol.limit(1).get();
+        if (recSnap.empty) {
+          await recCol.doc('rec-plot2-urgent-01').set({
+            id: 'rec-plot2-urgent-01',
+            plotId: 'plot-2',
+            plotName: 'Zone 2 - Central Canopy',
+            type: 'IRRIGATION_DEFICIT',
+            severity: 'HIGH',
+            title: 'Immediate Drip Irrigation Required',
+            description: 'Soil moisture dropped to 19.4% (Threshold: 30%). Recommended actuation: 25 minutes (450 Liters).',
+            recommendedAction: 'OPEN_VALVE_TIMED',
+            recommendedDurationMin: 25,
+            waterVolumeLiters: 450,
+            status: 'PENDING_OPERATOR_APPROVAL',
+            createdAt: new Date().toISOString()
+          }, { merge: true });
+        }
 
-      // Subcollection: irrigationLogs
-      const logCol = farmRef.collection('irrigationLogs');
-      const logSnap = await logCol.limit(1).get();
-      if (logSnap.empty) {
-        await logCol.doc('log-init-01').set({
-          id: 'log-init-01',
-          plotId: 'plot-1',
-          valveId: 'valve-plot-1',
-          action: 'AUTOMATED_PULSE_CYCLE',
-          status: 'COMPLETED',
-          durationMinutes: 15,
-          litersDelivered: 270,
-          soilMoistureBefore: 26.2,
-          soilMoistureAfter: 32.1,
-          operator: 'Autonomous AI Soil Loop',
-          timestamp: new Date().toISOString()
-        }, { merge: true });
+        const logCol = farmRef.collection('irrigationLogs');
+        const logSnap = await logCol.limit(1).get();
+        if (logSnap.empty) {
+          await logCol.doc('log-init-01').set({
+            id: 'log-init-01',
+            plotId: 'plot-1',
+            valveId: 'valve-plot-1',
+            action: 'AUTOMATED_PULSE_CYCLE',
+            status: 'COMPLETED',
+            durationMinutes: 15,
+            litersDelivered: 270,
+            soilMoistureBefore: 26.2,
+            soilMoistureAfter: 32.1,
+            operator: 'Autonomous AI Soil Loop',
+            timestamp: new Date().toISOString()
+          }, { merge: true });
+        }
       }
     } catch (err) {
       console.error('[SchemaManager] Error provisioning farm chamber:', String(farmId), err.message);
@@ -673,33 +673,32 @@ class SchemaManager {
     const plotId = telemetryData.plotId || 'plot-1';
     const farmId = telemetryData.farmId || 'farm-valley-1';
     const docId = `telemetry_${Date.now()}_${plotId}`;
+    const toOptNum = (v) => (v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null);
 
     const packet = {
       id: docId,
       plotId,
       farmId,
+      ...(telemetryData.deviceId ? { deviceId: telemetryData.deviceId } : {}),
       measurements: telemetryData.measurements || {
-        moisturePercent: telemetryData.soilMoisture ?? telemetryData.moisture ?? 28.0,
-        temperatureC: telemetryData.soilTemp ?? telemetryData.temperature ?? 22.0,
-        ec: telemetryData.ec ?? 1.4,
-        humidityPercent: telemetryData.humidity ?? 60.0
+        moisturePercent: toOptNum(telemetryData.soilMoisture ?? telemetryData.moisture),
+        temperatureC: toOptNum(telemetryData.soilTemp ?? telemetryData.temperature),
+        ec: toOptNum(telemetryData.ec),
+        humidityPercent: toOptNum(telemetryData.humidity)
       },
-      batteryPercent: telemetryData.batteryLevel ?? telemetryData.battery ?? 95,
-      timestamp: new Date().toISOString()
+      batteryPercent: toOptNum(telemetryData.batteryLevel ?? telemetryData.battery),
+      timestamp: telemetryData.timestamp || new Date().toISOString()
     };
 
     // Save to telemetry_logs
     await this.saveUserData('telemetry_logs', docId, packet, { merge: true });
 
-    // Update the plot document under farms/{farmId}/plots/{plotId}
-    const plotDocPath = `farms/${farmId}/plots/${plotId}`;
-    const plotUpdate = {
-      currentMoisturePercent: packet.measurements.moisturePercent,
-      soilTempC: packet.measurements.temperatureC,
-      ec: packet.measurements.ec,
-      batteryLevel: packet.batteryPercent,
-      lastUpdated: packet.timestamp
-    };
+    // Update the plot document under farms/{farmId}/plots/{plotId} only with non-null measurements
+    const plotUpdate = { lastUpdated: packet.timestamp };
+    if (packet.measurements.moisturePercent !== null) plotUpdate.currentMoisturePercent = packet.measurements.moisturePercent;
+    if (packet.measurements.temperatureC !== null) plotUpdate.soilTempC = packet.measurements.temperatureC;
+    if (packet.measurements.ec !== null) plotUpdate.ec = packet.measurements.ec;
+    if (packet.batteryPercent !== null) plotUpdate.batteryLevel = packet.batteryPercent;
 
     await this.saveUserData(`farms/${farmId}/plots`, plotId, plotUpdate, { merge: true });
 
@@ -730,8 +729,8 @@ class SchemaManager {
       farmId,
       action: actionData.action || 'VALVE_ACTUATION',
       state: actionData.state || 'OPEN',
-      durationMinutes: actionData.durationMinutes || 0,
-      litersDelivered: actionData.litersDelivered || 0,
+      durationMinutes: Number(actionData.durationMinutes) || 0,
+      litersDelivered: Number(actionData.litersDelivered) || 0,
       operator: actionData.operator || 'Field Operator',
       status: 'ACKNOWLEDGED',
       timestamp: new Date().toISOString()
@@ -752,29 +751,37 @@ class SchemaManager {
 
   /**
    * Ingest soil scan (LABART 8-in-1 Modbus / Wi-Fi):
-   * Auto-creates 'soil_scans' if not existing, fills data, and updates plot soil chemistry.
+   * Never synthesizes fake NPK values when missing — stores null for absent measurements.
    */
   async saveSoilScan(scanData) {
     const plotId = scanData.plotId || scanData.fieldId || 'plot-1';
     const farmId = scanData.farmId || 'farm-valley-1';
     const docId = `scan_${Date.now()}_${plotId}`;
+    const m = scanData.measurements || {};
+    const toOptNum = (v) => (v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null);
+
+    const measurements = {
+      nitrogen: toOptNum(m.nitrogen ?? scanData.nitrogen ?? scanData.n),
+      phosphorus: toOptNum(m.phosphorus ?? scanData.phosphorus ?? scanData.p),
+      potassium: toOptNum(m.potassium ?? scanData.potassium ?? scanData.k),
+      ph: toOptNum(m.ph ?? scanData.ph),
+      moisture: toOptNum(m.moisture ?? scanData.moisture ?? scanData.vwc),
+      ec: toOptNum(m.ec ?? scanData.ec),
+      temperature: toOptNum(m.temperature ?? scanData.temperature),
+      ...(m.fertility !== undefined || scanData.fertility !== undefined
+        ? { fertility: toOptNum(m.fertility ?? scanData.fertility) }
+        : {})
+    };
 
     const record = {
       id: docId,
       plotId,
       farmId,
-      depthCm: scanData.depthCm || 15,
-      sourceMode: scanData.sourceMode || 'WIFI_CLOUD',
-      measurements: scanData.measurements || {
-        nitrogen: scanData.nitrogen || 120,
-        phosphorus: scanData.phosphorus || 40,
-        potassium: scanData.potassium || 200,
-        ph: scanData.ph || 6.5,
-        moisture: scanData.moisture || 28.0,
-        ec: scanData.ec || 1400,
-        temperature: scanData.temperature || 21.5
-      },
-      timestamp: new Date().toISOString()
+      ...(scanData.deviceId ? { deviceId: scanData.deviceId } : {}),
+      depthCm: toOptNum(scanData.depthCm),
+      sourceMode: scanData.sourceMode || scanData.source || 'WIFI_CLOUD',
+      measurements,
+      timestamp: scanData.timestamp || new Date().toISOString()
     };
 
     await this.saveUserData('soil_scans', docId, record, { merge: true });
@@ -880,7 +887,8 @@ class SchemaManager {
   }
 
   /**
-   * Normalizes spectral scan payload into canonical schema
+   * Normalizes spectral scan payload into canonical schema.
+   * Never synthesizes fake sine-wave reflectance curves or invented chemometric indices when omitted.
    */
   normalizeSpectralScan(scanData) {
     const rawTimestamp = (scanData.timestamps && typeof scanData.timestamps === 'object' ? scanData.timestamps.scannedAt : scanData.timestamps) ||
@@ -888,23 +896,23 @@ class SchemaManager {
       scanData.scannedAt ||
       new Date().toISOString();
 
-    const scanId = String(scanData.scanId || scanData.id || `scan-${rawTimestamp.slice(0, 10).replace(/-/g, '')}-${String(Math.floor(Math.random() * 900) + 100)}`);
+    const randSuffix = crypto.randomBytes(3).toString('hex');
+    const scanId = String(scanData.scanId || scanData.id || `scan-${rawTimestamp.slice(0, 10).replace(/-/g, '')}-${randSuffix}`);
     const id = scanId;
+    const toOptNum = (v) => (v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : null);
 
     // Specimen normalization
     const specimen = typeof scanData.specimen === 'object' && scanData.specimen !== null
       ? { ...scanData.specimen }
       : {
-          crop: String(scanData.specimen || scanData.crop || scanData.plantName || "Specimen Plant"),
-          plantName: String(scanData.plantName || scanData.specimen || "Specimen Plant")
+          crop: scanData.specimen || scanData.crop || scanData.plantName || null,
+          plantName: scanData.plantName || scanData.specimen || null
         };
     if (!specimen.crop && scanData.crop) specimen.crop = String(scanData.crop);
     if (!specimen.plantName && scanData.plantName) specimen.plantName = String(scanData.plantName);
-    const crop = String(specimen.crop || scanData.crop || "tomato");
+    const crop = specimen.crop || scanData.crop || null;
 
-    // Location normalization. The mobile app identifies where a scan was taken
-    // by irrigation Zone (Zone 1-6) + pot/row number rather than plotId/farmId,
-    // so derive plotId from zone when no explicit plotId was sent.
+    // Location normalization
     const zoneDerivedPlotId = scanData.zone
       ? `zone-${(String(scanData.zone).match(/\d+/) || ['1'])[0]}`
       : null;
@@ -920,10 +928,10 @@ class SchemaManager {
     if (!location.potNumber && scanData.potNumber) location.potNumber = String(scanData.potNumber);
     const farmId = String(location.farmId);
     const plotId = String(location.plotId);
-    const plotNumber = Number(scanData.plotNumber || location.plotNumber || (plotId.match(/\d+/) ? parseInt(plotId.match(/\d+/)[0], 10) : 1));
-    const plantNumber = String(specimen.plantNumber || scanData.plantNumber || `PLANT-${String(plotNumber).padStart(3, '0')}`);
-    const portNumber = String(scanData.portNumber || `PORT-0${plotNumber}`);
-    const plantName = String(specimen.plantName || scanData.plantName || crop);
+    const plotNumber = toOptNum(scanData.plotNumber ?? location.plotNumber ?? (plotId.match(/\d+/) ? parseInt(plotId.match(/\d+/)[0], 10) : null));
+    const plantNumber = specimen.plantNumber || scanData.plantNumber || null;
+    const portNumber = scanData.portNumber || null;
+    const plantName = specimen.plantName || scanData.plantName || crop || null;
 
     // Timestamps normalization
     const timestamps = typeof scanData.timestamps === 'object' && scanData.timestamps !== null
@@ -931,13 +939,13 @@ class SchemaManager {
       : { scannedAt: rawTimestamp };
     if (!timestamps.scannedAt) timestamps.scannedAt = rawTimestamp;
 
-    // Raw data normalization
-    let rawReflectance;
-    if (Array.isArray(scanData.rawData)) {
+    // Raw data normalization (strictly preserve real input; never synthesize fake sine waves)
+    let rawReflectance = null;
+    if (Array.isArray(scanData.rawData) && scanData.rawData.length > 0) {
       rawReflectance = scanData.rawData.map(v => Number(Number(v).toFixed(4)));
     } else if (scanData.rawData && typeof scanData.rawData === 'object') {
       const arr = scanData.rawData.intensities || scanData.rawData.reflectance || scanData.rawData.rawIntensities || scanData.rawData.rawReflectance;
-      if (Array.isArray(arr)) {
+      if (Array.isArray(arr) && arr.length > 0) {
         rawReflectance = arr.map(v => Number(Number(v).toFixed(4)));
       }
     }
@@ -948,33 +956,38 @@ class SchemaManager {
         rawReflectance = scanData.rawIntensities.map(v => Number(Number(v).toFixed(4)));
       } else if (Array.isArray(scanData.reflectance) && scanData.reflectance.length > 0) {
         rawReflectance = scanData.reflectance.map(v => Number(Number(v).toFixed(4)));
-      } else {
-        rawReflectance = Array.from({ length: 76 }, (_, i) => Number((0.05 + 0.6 * Math.sin((i / 75) * Math.PI)).toFixed(4)));
       }
     }
 
+    const hasReflectance = Array.isArray(rawReflectance) && rawReflectance.length > 0;
     const rawData = (typeof scanData.rawData === 'object' && !Array.isArray(scanData.rawData) && scanData.rawData !== null)
-      ? { ...scanData.rawData, intensities: rawReflectance, bandCount: rawReflectance.length }
-      : { intensities: rawReflectance, bandCount: rawReflectance.length };
-    // Preserve the real AS7265x 18-channel sensor counts alongside the derived
-    // 76-band reflectance curve, for full traceability back to the raw instrument reading.
+      ? {
+          ...scanData.rawData,
+          intensities: hasReflectance ? rawReflectance : (scanData.rawData.intensities ?? null),
+          bandCount: hasReflectance ? rawReflectance.length : (Array.isArray(scanData.rawCounts) ? scanData.rawCounts.length : 0)
+        }
+      : {
+          intensities: hasReflectance ? rawReflectance : null,
+          bandCount: hasReflectance ? rawReflectance.length : (Array.isArray(scanData.rawCounts) ? scanData.rawCounts.length : 0)
+        };
     if (Array.isArray(scanData.rawCounts) && scanData.rawCounts.length > 0) rawData.channelCounts = scanData.rawCounts;
     if (Array.isArray(scanData.darkCounts) && scanData.darkCounts.length > 0) rawData.darkCounts = scanData.darkCounts;
     if (Array.isArray(scanData.whiteCounts) && scanData.whiteCounts.length > 0) rawData.whiteCounts = scanData.whiteCounts;
     if (scanData.environmental) rawData.environmental = scanData.environmental;
 
-    // Processed data & chemometrics normalization
+    // Processed data & chemometrics normalization (null when missing)
     const proc = scanData.processedData || scanData.chemometrics || scanData.indices || {};
-    const ndvi = Number(proc.ndvi ?? scanData.chemometrics?.ndvi ?? scanData.indices?.ndvi ?? scanData.ndvi ?? 0.75);
-    const ndre = Number(proc.ndre ?? scanData.chemometrics?.ndre ?? scanData.indices?.ndre ?? scanData.ndre ?? 0.32);
-    const lwi = Number(proc.leafWaterIndex ?? proc.lwi ?? proc.wbi ?? scanData.chemometrics?.leafWaterIndex ?? scanData.chemometrics?.wbi ?? scanData.indices?.wbi ?? 0.92);
-    const cire = Number(proc.cire ?? scanData.chemometrics?.cire ?? scanData.indices?.cire ?? scanData.cire ?? 2.10);
-    const vitality = Number(proc.vitalityScore ?? proc.vitality ?? scanData.chemometrics?.vitalityScore ?? scanData.indices?.vitality ?? scanData.vitalityScore ?? scanData.vitality ?? 85);
-    const nitrogenPrescriptionKg = Number(proc.nitrogenPrescriptionKg ?? scanData.nitrogenPrescriptionKg ?? (ndre < 0.28 ? 18.0 : (ndre < 0.35 ? 8.0 : 0.0)));
-    const irrigationNeedHours = Number(proc.irrigationCountdownHours ?? proc.irrigationNeedHours ?? scanData.irrigationNeedHours ?? (lwi < 0.82 ? 4 : (lwi < 0.89 ? 18 : 36)));
-    const diseaseRisk = typeof (proc.diseaseRisk || scanData.diseaseRisk) === 'string'
-      ? (proc.diseaseRisk || scanData.diseaseRisk)
-      : ((proc.diseaseRisk || scanData.diseaseRisk)?.pathogen || "HEALTHY_OPTIMAL");
+    const ndvi = toOptNum(proc.ndvi ?? scanData.chemometrics?.ndvi ?? scanData.indices?.ndvi ?? scanData.ndvi);
+    const ndre = toOptNum(proc.ndre ?? scanData.chemometrics?.ndre ?? scanData.indices?.ndre ?? scanData.ndre);
+    const lwi = toOptNum(proc.leafWaterIndex ?? proc.lwi ?? proc.wbi ?? scanData.chemometrics?.leafWaterIndex ?? scanData.chemometrics?.wbi ?? scanData.indices?.wbi);
+    const cire = toOptNum(proc.cire ?? scanData.chemometrics?.cire ?? scanData.indices?.cire ?? scanData.cire);
+    const vitality = toOptNum(proc.vitalityScore ?? proc.vitality ?? scanData.chemometrics?.vitalityScore ?? scanData.indices?.vitality ?? scanData.vitalityScore ?? scanData.vitality);
+    const nitrogenPrescriptionKg = toOptNum(proc.nitrogenPrescriptionKg ?? scanData.nitrogenPrescriptionKg);
+    const irrigationNeedHours = toOptNum(proc.irrigationCountdownHours ?? proc.irrigationNeedHours ?? scanData.irrigationNeedHours);
+    const rawDisease = proc.diseaseRisk || scanData.diseaseRisk || null;
+    const diseaseRisk = rawDisease
+      ? (typeof rawDisease === 'string' ? rawDisease : (rawDisease.pathogen || null))
+      : null;
 
     const processedData = {
       ndvi,
@@ -984,7 +997,7 @@ class SchemaManager {
       vitalityScore: vitality,
       nitrogenPrescriptionKg,
       irrigationCountdownHours: irrigationNeedHours,
-      diseaseRisk: typeof diseaseRisk === 'string' ? { pathogen: diseaseRisk } : diseaseRisk
+      diseaseRisk: rawDisease ? (typeof rawDisease === 'string' ? { pathogen: rawDisease } : rawDisease) : null
     };
 
     const indices = {
@@ -996,24 +1009,29 @@ class SchemaManager {
       lwi
     };
 
-    const calibrationRef = scanData.calibrationRef || scanData.calibrationReference || {
-      darkCurrent: Number(scanData.calibrationRef?.darkCurrent ?? 0.015),
-      whiteReference: Number(scanData.calibrationRef?.whiteReference ?? 0.985),
-      calibratedAt: scanData.calibrationRef?.calibratedAt || rawTimestamp
-    };
+    const rawCal = scanData.calibrationRef || scanData.calibrationReference || null;
+    const calibrationRef = rawCal
+      ? {
+          ...rawCal,
+          darkCurrent: toOptNum(rawCal.darkCurrent),
+          whiteReference: toOptNum(rawCal.whiteReference),
+          calibratedAt: rawCal.calibratedAt || rawCal.calibrationTimestamp || null
+        }
+      : null;
 
-    const source = scanData.connectionMode || scanData.source || scanData.hardwareLink || "SIMULATED";
+    const source = scanData.connectionMode || scanData.source || scanData.hardwareLink || "UNKNOWN";
     const hardwareLink = ["BLE_NUS", "USB_SERIAL", "SIMULATED"].includes(scanData.hardwareLink) ? scanData.hardwareLink : (scanData.sourceMode || source);
 
     const chemometrics = scanData.chemometrics || {
       ...processedData,
-      irrigationUrgency: scanData.chemometrics?.irrigationUrgency || (lwi < 0.82 ? "CRITICAL" : "NORMAL"),
-      diseaseRisk: typeof diseaseRisk === 'string' ? { pathogen: diseaseRisk } : diseaseRisk
+      irrigationUrgency: scanData.chemometrics?.irrigationUrgency ?? (lwi !== null ? (lwi < 0.82 ? "CRITICAL" : "NORMAL") : null),
+      diseaseRisk: processedData.diseaseRisk
     };
 
     return {
       scanId,
       id,
+      ...(scanData.deviceId ? { deviceId: scanData.deviceId } : {}),
       plantNumber,
       portNumber,
       plantName,

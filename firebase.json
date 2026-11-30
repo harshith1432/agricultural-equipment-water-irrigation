@@ -23,6 +23,16 @@
       "**/node_modules/**"
     ],
     "cleanUrls": true,
+    "rewrites": [
+      {
+        "source": "/landing/admin",
+        "destination": "/landing/admin.html"
+      },
+      {
+        "source": "/landing/admin/",
+        "destination": "/landing/admin.html"
+      }
+    ],
     "headers": [
       {
         "source": "/sw.js",
