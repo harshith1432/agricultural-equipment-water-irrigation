@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "echo \"Static site - website/ is committed pre-built content, no build step needed\"",
+  "installCommand": "echo \"No install needed for a static deploy\"",
   "outputDirectory": "website",
   "cleanUrls": true,
   "rewrites": [
