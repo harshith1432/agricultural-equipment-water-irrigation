@@ -320,18 +320,18 @@ export function registerUICompleteOptionsAuditTests() {
       cropSelect.value = 'TOMATO';
       cropSelect.dispatchEvent({ type: 'change', target: cropSelect });
 
-      // 4. Read Sensor button
+      // 4. Read Sensor button - with no real probe attached in this test
+      // environment, this must NOT fabricate 8 tiles of fake data; it should
+      // show the "no probe connected" empty state instead.
       const readBtn = soilView.querySelector('#btn-take-soil-reading');
       expect(Boolean(readBtn)).toBe(true);
       readBtn.click();
+      await new Promise(r => setTimeout(r, 50));
 
-      // 5. Verify 8 dynamic tiles are populated with valid non-NaN numbers
       const text = soilView.textContent;
-      expect(text).toContain('°C');
-      expect(text).toContain('%');
-      expect(text).toContain('µS/cm');
-      expect(text).toContain('pH');
-      expect(text).toContain('mg/kg');
+      expect(text).toContain('No probe connected');
+      expect(text).not.toContain('µS/cm');
+      expect(text).not.toContain('mg/kg');
 
       // 6. Action Button: Save to file (CSV export)
       const saveBtn = soilView.querySelector('#btn-save-to-file');
@@ -929,9 +929,10 @@ export function registerUICompleteOptionsAuditTests() {
       expect(histModal.classList.contains('hidden')).toBe(false);
       assertNoCorruptText(histModal, 'Soil History Modal');
 
-      // Verify content
+      // Verify content - with no real readings taken yet, this must show an
+      // honest empty state, not fabricated "Reading at ..." history rows.
       expect(histModal.textContent).toContain('LABART 8-in-1 Soil Log');
-      expect(histModal.textContent).toContain('Reading at');
+      expect(histModal.textContent).toContain('No readings yet');
 
       // Close modal
       const closeBtn = histModal.querySelector('#close-history-modal');

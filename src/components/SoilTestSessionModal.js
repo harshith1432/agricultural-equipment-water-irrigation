@@ -167,14 +167,16 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
     step = 'CAPTURING';
     render();
     try {
-      if (!labartSoilSensorUSB.isConnected) {
-        await labartSoilSensorUSB.autoDetectAndConnect({ cropKey });
+      // A guided survey must never silently substitute simulated readings
+      // into a real report - if there's no probe attached, this throws.
+      if (!labartSoilSensorUSB.isConnected || labartSoilSensorUSB.isSimulated) {
+        await labartSoilSensorUSB.autoDetectAndConnect({ cropKey, allowSimulationFallback: false });
       }
       const reading = await labartSoilSensorUSB.readData({ cropKey });
       pendingReading = reading;
       step = 'REVIEW';
     } catch (e) {
-      errorMessage = e.message || 'Could not read the sensor.';
+      errorMessage = e.message || 'Could not read the sensor. Make sure the USB-C probe is connected.';
       step = 'ERROR';
     }
     render();

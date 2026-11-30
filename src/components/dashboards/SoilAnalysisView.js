@@ -121,11 +121,19 @@ export function createSoilAnalysisView({
   async function loadReading() {
     try {
       if (!labartSoilSensorUSB.isConnected) {
+        // No silent simulation fallback here - if there's no real probe
+        // attached, this just throws and the UI shows "not connected"
+        // instead of fabricating 8 parameter values out of thin air.
         if (typeof labartSoilSensorUSB.autoDetectAndConnect === 'function') {
-          await labartSoilSensorUSB.autoDetectAndConnect({ cropKey: selectedCropKey });
+          await labartSoilSensorUSB.autoDetectAndConnect({ cropKey: selectedCropKey, allowSimulationFallback: false });
         } else {
-          await labartSoilSensorUSB.connect({ mode: connectionMode, autoFallback: true });
+          await labartSoilSensorUSB.connect({ mode: connectionMode, allowSimulationFallback: false });
         }
+      }
+      if (labartSoilSensorUSB.isSimulated) {
+        // A prior session (or another screen) may have left the singleton
+        // in simulated mode - don't display or persist that as a reading.
+        throw new Error('PROBE_NOT_CONNECTED');
       }
       currentReading = await labartSoilSensorUSB.readData({ cropKey: selectedCropKey });
       connectionMode = labartSoilSensorUSB.connectionMode || connectionMode;
@@ -133,6 +141,7 @@ export function createSoilAnalysisView({
       historyLog = loadSoilHistory();
     } catch (e) {
       console.warn("Soil read error:", e);
+      currentReading = null;
     } finally {
       render();
     }
@@ -220,41 +229,27 @@ export function createSoilAnalysisView({
       const scrollParent = container.closest('main') || container.parentElement;
       const prevScroll = scrollParent ? scrollParent.scrollTop : 0;
 
-      const p = currentReading?.parameters || (currentReading?.raw ? {
-        temperatureC: currentReading.raw.temperature_c ?? 12.5,
-        moistureVwc: currentReading.raw.moisture_vwc ?? 42.2,
-        ecUsCm: currentReading.raw.ec_us_cm ?? 1378,
-        ph: currentReading.raw.ph ?? 7.9,
-        nitrogenMgKg: currentReading.raw.nitrogen_mg_kg ?? 68,
-        phosphorusMgKg: currentReading.raw.phosphorus_mg_kg ?? 96,
-        potassiumMgKg: currentReading.raw.potassium_mg_kg ?? 220,
-        fertilityMgKg: currentReading.raw.fertility_mg_kg ?? 757
-      } : null) || {
-        temperatureC: 12.5,
-        moistureVwc: 42.2,
-        ecUsCm: 1378,
-        ph: 7.9,
-        nitrogenMgKg: 68,
-        phosphorusMgKg: 96,
-        potassiumMgKg: 220,
-        fertilityMgKg: 757
-      };
+      const hasReading = Boolean(currentReading?.raw);
 
-      const interp = currentReading?.interpretation?.npk ? {
+      const p = hasReading ? {
+        temperatureC: currentReading.raw.temperature_c,
+        moistureVwc: currentReading.raw.moisture_vwc,
+        ecUsCm: currentReading.raw.ec_us_cm,
+        ph: currentReading.raw.ph,
+        nitrogenMgKg: currentReading.raw.nitrogen_mg_kg,
+        phosphorusMgKg: currentReading.raw.phosphorus_mg_kg,
+        potassiumMgKg: currentReading.raw.potassium_mg_kg,
+        fertilityMgKg: currentReading.raw.fertility_mg_kg
+      } : null;
+
+      const interp = hasReading ? (currentReading?.interpretation?.npk ? {
         nitrogenCondition: currentReading.interpretation.npk?.nitrogen?.status || 'Moderate',
         phosphorusCondition: currentReading.interpretation.npk?.phosphorus?.status || 'High',
         potassiumCondition: currentReading.interpretation.npk?.potassium?.status || 'Moderate',
         phCondition: currentReading.interpretation.ph?.status || 'Alkaline',
         moistureCondition: currentReading.interpretation.moisture?.status || 'Saturated',
         overallAgronomicStatus: `Score: ${currentReading.interpretation.agronomicScore ?? 85}/100 • ${currentReading.interpretation.moisture?.advisory || 'Balanced'}`
-      } : (currentReading?.interpretation || {
-        nitrogenCondition: 'Moderate',
-        phosphorusCondition: 'High',
-        potassiumCondition: 'Moderate',
-        phCondition: 'Alkaline',
-        moistureCondition: 'Saturated',
-        overallAgronomicStatus: 'Caution: Elevated pH & Moisture Saturated'
-      });
+      } : currentReading?.interpretation) : null;
 
       const activeCrop = CROP_THRESHOLDS[selectedCropKey] || CROP_THRESHOLDS.POTATO;
       const isConnected = labartSoilSensorUSB.isConnected;
@@ -331,6 +326,12 @@ export function createSoilAnalysisView({
           </div>
 
           <!-- 8 Tiles Grid (Clean 2x4 on mobile, 4x2 on tablet) -->
+          ${!hasReading ? `
+            <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
+              <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('soil_no_probe_title', 'No probe connected')}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${t('soil_no_probe_desc', 'Plug in the USB-C soil probe and tap Read Sensor - readings only appear from real hardware.')}</p>
+            </div>
+          ` : `
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <!-- 1. Temperature -->
             <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700/80 flex flex-col min-w-0 overflow-hidden break-words">
@@ -412,9 +413,11 @@ export function createSoilAnalysisView({
               <span class="text-[9px] text-slate-400 mt-1 truncate">${t('status_live_active')}</span>
             </div>
           </div>
+          `}
         </div>
 
         <!-- 3. Farmer-Friendly Condition Summary -->
+        ${hasReading ? `
         <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3 overflow-hidden">
           <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             ${icon('shieldCheck', 'w-4 h-4 text-[#0E5431] shrink-0')}
@@ -458,6 +461,7 @@ export function createSoilAnalysisView({
             <span>${activeCrop.notes}</span>
           </div>
         </div>
+        ` : ''}
 
         <!-- 4. Guided Soil Test Session: multi-spot survey -> one named Excel/CSV report -->
         <button
@@ -771,7 +775,12 @@ export function createSoilAnalysisView({
         </div>
 
         <div class="space-y-2 max-h-72 overflow-y-auto pr-1">
-          ${historyLog.map(log => `
+          ${historyLog.length === 0 ? `
+            <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center">
+              <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('soil_no_history_title', 'No readings yet')}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${t('soil_no_history_desc', 'Readings from the real probe will show up here once you take one.')}</p>
+            </div>
+          ` : historyLog.map(log => `
             <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
               <div class="flex items-center justify-between font-bold text-slate-800 dark:text-white">
                 <span>Reading at ${log.time}</span>
