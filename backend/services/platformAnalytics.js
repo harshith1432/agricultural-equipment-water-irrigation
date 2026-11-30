@@ -30,20 +30,42 @@ class PlatformAnalytics {
     };
   }
 
-  async getScanStats({ limit = 50, offset = 0 } = {}) {
-    const scans = (await firestoreClient.getCollection('spectral_scans')) || [];
-    scans.sort((a, b) => new Date(b.timestamp || b.syncedAt || 0) - new Date(a.timestamp || a.syncedAt || 0));
+  /**
+   * Uses count() aggregation + a single cursor-paginated page query instead
+   * of downloading the entire spectral_scans collection (843+ docs and
+   * growing) on every call - that full-collection-fetch pattern was the
+   * actual cause of the admin dashboard's slow load time. `cursor` is the
+   * `syncedAt` value of the last scan on the previous page (omit for page 1).
+   */
+  async getScanStats({ limit = 20, cursor = null } = {}) {
+    const KNOWN_SOURCES = ['BLUETOOTH_BLE', 'USB_TYPE_C', 'WIFI_CLOUD', 'SIMULATED'];
+
+    const [totalScans, page, ...sourceCounts] = await Promise.all([
+      firestoreClient.countCollection('spectral_scans'),
+      firestoreClient.queryPage('spectral_scans', {
+        orderByField: 'syncedAt',
+        direction: 'desc',
+        limit,
+        startAfterValue: cursor
+      }),
+      ...KNOWN_SOURCES.map(src => firestoreClient.countCollection('spectral_scans', [['source', '==', src]]))
+    ]);
 
     const bySource = {};
-    for (const s of scans) {
-      const key = s.source || s.connectionMode || 'UNKNOWN';
-      bySource[key] = (bySource[key] || 0) + 1;
+    KNOWN_SOURCES.forEach((src, i) => {
+      if (sourceCounts[i] > 0) bySource[src] = sourceCounts[i];
+    });
+    const knownTotal = sourceCounts.reduce((a, b) => a + b, 0);
+    if (knownTotal < totalScans) {
+      bySource.UNKNOWN = totalScans - knownTotal;
     }
 
     return {
-      totalScans: scans.length,
+      totalScans,
       bySource,
-      scans: scans.slice(offset, offset + limit)
+      scans: page.docs,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore
     };
   }
 

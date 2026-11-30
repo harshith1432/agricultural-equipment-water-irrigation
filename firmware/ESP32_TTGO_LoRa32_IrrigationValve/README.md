@@ -41,9 +41,10 @@ devices without hardcoding anything per unit.
 
 - Board: **TTGO LoRa32-OLED V1** (Boards Manager: "esp32" by Espressif, select
   this board or a generic "ESP32 Dev Module" if it's not listed by name).
-- Libraries (Library Manager): **WiFiManager** (by tzapu) and **ArduinoJson**
-  (Benoit Blanchon). `HTTPClient`, `WiFi`, `WiFiClientSecure`, and
-  `Preferences` ship with the ESP32 core — nothing else needed.
+- Libraries (Library Manager): **WiFiManager** (by tzapu), **ArduinoJson**
+  (Benoit Blanchon), and **U8g2** (by oliver, drives the onboard OLED status
+  screen). `HTTPClient`, `WiFi`, `WiFiClientSecure`, and `Preferences` ship
+  with the ESP32 core — nothing else needed.
 - `cp secrets.h.example secrets.h` in this folder and fill in the three Cloud
   Function URLs and `ENROLLMENT_KEY`. These are **fleet-wide** constants —
   identical for every physical device, so this file only needs to be set up

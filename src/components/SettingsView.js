@@ -171,7 +171,7 @@ export function createSettingsView({
       ` : ''}
 
       <!-- 0. Farmer Profile & Operational Scope Editor -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
+      <div id="farmer-profile-section" class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
         <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800 flex-wrap">
           <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
             ${icon('user', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
@@ -783,9 +783,17 @@ export function createSettingsView({
       }
     });
 
-    // Open Auth Modal
+    // "Farm Profile & Grower ID" - jump to the profile editor already on this
+    // screen. Previously opened the sign-in modal instead (leftover wiring
+    // from before this button's label/purpose changed), which made an
+    // already-authenticated user appear logged out.
     container.querySelector('#settings-open-auth-btn')?.addEventListener('click', () => {
-      if (onOpenAuthModal) onOpenAuthModal();
+      if (user.isOffline && onOpenAuthModal) {
+        onOpenAuthModal();
+        return;
+      }
+      container.querySelector('#farmer-profile-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      container.querySelector('#profile-name-input')?.focus({ preventScroll: true });
     });
 
     container.querySelector('#google-link-action-btn')?.addEventListener('click', async () => {

@@ -184,7 +184,7 @@ export class FirestoreClient {
   buildSafeFirestoreUrl(relativePath, queryParams = {}) {
     if (!relativePath || typeof relativePath !== 'string') return null;
     const segments = relativePath.split('/').filter(Boolean);
-    const ALLOWED_ROOT_COLLECTIONS = new Set(['farms', 'users', 'irrigation_logs', 'telemetry_logs', 'soil_scans', 'spectral_scans', 'crops', 'plots', 'devices']);
+    const ALLOWED_ROOT_COLLECTIONS = new Set(['farms', 'users', 'irrigation_logs', 'telemetry_logs', 'soil_scans', 'spectral_scans', 'crops', 'plots', 'devices', 'appEvents', 'audit_logs', 'downloadEvents', 'platformStats']);
     if (segments.length === 0 || !ALLOWED_ROOT_COLLECTIONS.has(segments[0])) {
       return null;
     }
@@ -248,6 +248,90 @@ export class FirestoreClient {
       // Return null to signal fallback to local resilient store
       return null;
     }
+  }
+
+  /**
+   * Exact server-side document count using Firestore's native count()
+   * aggregation query. Unlike getCollection(), this never transfers document
+   * data - cost and latency stay flat (O(1) from the client's perspective)
+   * regardless of how large the collection grows. Use this for dashboard KPI
+   * numbers instead of `(await getCollection(path)).length`.
+   */
+  async countCollection(collectionPath, whereClauses = []) {
+    await this.ensureReady();
+    if (this.adminDb) {
+      try {
+        let ref = this.adminDb.collection(collectionPath);
+        for (const [field, op, value] of whereClauses) {
+          ref = ref.where(field, op, value);
+        }
+        const snap = await ref.count().get();
+        return snap.data().count;
+      } catch (err) {
+        console.warn(`[FirestoreClient] countCollection error: ${err.message}`);
+      }
+    }
+    // REST/offline fallback has no count() aggregation support - degrade to
+    // a full fetch rather than fail outright (acceptable since this path
+    // only runs when the Admin SDK itself is unavailable).
+    const docs = await this.getCollection(collectionPath);
+    return (docs || []).length;
+  }
+
+  /**
+   * Cursor-paginated query: fetches up to `limit` documents ordered by
+   * `orderByField`, optionally starting after `startAfterValue` (the
+   * orderByField value of the last doc on the previous page) for "load
+   * more" pagination. Reads only this page's documents from Firestore -
+   * never the whole collection - so it scales independent of collection size.
+   */
+  async queryPage(collectionPath, {
+    orderByField = 'createdAt',
+    direction = 'desc',
+    limit = 20,
+    startAfterValue = null,
+    whereClauses = []
+  } = {}) {
+    await this.ensureReady();
+    if (this.adminDb) {
+      try {
+        let ref = this.adminDb.collection(collectionPath);
+        for (const [field, op, value] of whereClauses) {
+          ref = ref.where(field, op, value);
+        }
+        ref = ref.orderBy(orderByField, direction).limit(limit);
+        if (startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+          ref = ref.startAfter(startAfterValue);
+        }
+        const snap = await ref.get();
+        const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const lastDoc = snap.docs[snap.docs.length - 1];
+        const nextCursor = lastDoc ? (lastDoc.get(orderByField) ?? null) : null;
+        return { docs, nextCursor, hasMore: docs.length === limit };
+      } catch (err) {
+        console.warn(`[FirestoreClient] queryPage error: ${err.message}`);
+      }
+    }
+    // REST/offline fallback: full fetch + in-memory sort/slice. Not scalable,
+    // but only runs when the Admin SDK itself is unavailable.
+    const all = (await this.getCollection(collectionPath)) || [];
+    const toMillis = (v) => {
+      if (v && typeof v.toMillis === 'function') return v.toMillis();
+      const t = new Date(v || 0).getTime();
+      return Number.isNaN(t) ? 0 : t;
+    };
+    all.sort((a, b) => direction === 'desc'
+      ? toMillis(b[orderByField]) - toMillis(a[orderByField])
+      : toMillis(a[orderByField]) - toMillis(b[orderByField]));
+
+    let startIdx = 0;
+    if (startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+      const idx = all.findIndex(d => String(d[orderByField]) === String(startAfterValue));
+      startIdx = idx >= 0 ? idx + 1 : 0;
+    }
+    const page = all.slice(startIdx, startIdx + limit);
+    const nextCursor = page.length ? page[page.length - 1][orderByField] : null;
+    return { docs: page, nextCursor, hasMore: page.length === limit };
   }
 
   /**

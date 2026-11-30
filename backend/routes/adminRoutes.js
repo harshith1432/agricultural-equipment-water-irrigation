@@ -113,16 +113,27 @@ router.get('/admin/users', requireRole(['superadmin', 'admin', 'farm_owner']), (
       users = users.filter(u => u.assignedFarms?.includes(farmId));
     }
 
+    // Pagination applied last, after all filtering/tenant scoping - "load more"
+    // pattern: 20 rows per page by default, matching the rest of the dashboard.
+    const totalMatching = users.length;
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 200);
+    const page = users.slice(offset, offset + limit);
+
     res.status(200).json({
       success: true,
-      count: users.length,
+      count: page.length,
+      totalMatching,
+      offset,
+      limit,
+      hasMore: offset + limit < totalMatching,
       rolesBreakdown: {
         superadmin: enterpriseStore.users.filter(u => u.role === 'superadmin').length,
         farm_owner: enterpriseStore.users.filter(u => u.role === 'farm_owner').length,
         agronomist: enterpriseStore.users.filter(u => u.role === 'agronomist').length,
         field_operator: enterpriseStore.users.filter(u => u.role === 'field_operator').length
       },
-      data: users
+      data: page
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -218,10 +229,12 @@ router.post('/admin/emergency-killswitch', requireAdmin, (req, res) => {
  */
 router.get('/admin/audit-logs', requireAdmin, async (req, res) => {
   try {
-    const { category, severity, limit } = req.query;
-    const logs = await enterpriseStore.getAuditLogs({ category, severity, limit });
+    const { category, severity, limit, before } = req.query;
+    const { logs, hasMore, nextCursor } = await enterpriseStore.getAuditLogs({ category, severity, limit, before });
     res.status(200).json({
       success: true,
+      hasMore,
+      nextCursor,
       count: logs.length,
       data: logs
     });
@@ -253,7 +266,20 @@ router.get('/admin/devices', requireAdmin, async (req, res) => {
       }))
       .sort((a, b) => String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || '')));
 
-    res.status(200).json({ success: true, count: list.length, data: list });
+    const totalMatching = list.length;
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 200);
+    const page = list.slice(offset, offset + limit);
+
+    res.status(200).json({
+      success: true,
+      count: page.length,
+      totalMatching,
+      offset,
+      limit,
+      hasMore: offset + limit < totalMatching,
+      data: page
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

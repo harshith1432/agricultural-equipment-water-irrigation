@@ -609,8 +609,23 @@ class EnterpriseStore {
     if (filters.severity) {
       logs = logs.filter(l => (l.severity || '').toLowerCase() === filters.severity.toLowerCase());
     }
-    const limit = Number(filters.limit) || 50;
-    return logs.slice(0, limit);
+
+    // Cursor pagination ("load more"): `before` is the timestamp of the last
+    // row already shown on the client, so the next page continues strictly
+    // older than that rather than re-sending already-seen rows.
+    if (filters.before) {
+      const beforeMs = new Date(filters.before).getTime();
+      logs = logs.filter(l => new Date(l.timestamp || 0).getTime() < beforeMs);
+    }
+
+    const limit = Math.min(Math.max(Number(filters.limit) || 20, 1), 200);
+    const page = logs.slice(0, limit);
+    const lastItem = page[page.length - 1];
+    return {
+      logs: page,
+      hasMore: logs.length > limit,
+      nextCursor: lastItem ? lastItem.timestamp : null
+    };
   }
 }
 

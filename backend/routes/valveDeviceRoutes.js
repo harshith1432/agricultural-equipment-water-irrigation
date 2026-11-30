@@ -17,6 +17,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { firestoreClient } from '../services/firestoreClient.js';
+import { deviceLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
 
@@ -62,7 +63,7 @@ async function resolveDevice(req, res) {
  * Header: X-Enrollment-Key (shared, low-privilege - only creates a dormant record)
  * Idempotent: calling again for an already-known device just returns its existing token.
  */
-router.post('/devices/register', async (req, res) => {
+router.post('/devices/register', deviceLimiter, async (req, res) => {
   if (!checkEnrollmentKey(req, res)) return;
 
   const { deviceId, firmwareVersion } = req.body || {};
@@ -114,7 +115,7 @@ router.post('/devices/register', async (req, res) => {
  * Unassigned/blocked devices are told to stay CLOSED - never trusted with
  * their own farmId/plotId, the server resolves it from the assignment.
  */
-router.get('/devices/command', async (req, res) => {
+router.get('/devices/command', deviceLimiter, async (req, res) => {
   const resolved = await resolveDevice(req, res);
   if (!resolved) return;
   const { deviceId, deviceData } = resolved;
@@ -153,7 +154,7 @@ router.get('/devices/command', async (req, res) => {
  * Reported by the ESP32 right after it actuates the relay. farmId/plotId are
  * resolved server-side from the device's assignment - never trusted from the client.
  */
-router.post('/devices/ack', async (req, res) => {
+router.post('/devices/ack', deviceLimiter, async (req, res) => {
   const resolved = await resolveDevice(req, res);
   if (!resolved) return;
   const { deviceId, deviceData } = resolved;

@@ -32,11 +32,15 @@ router.get('/admin/platform-overview', standardApiLimiter, authenticate, require
  */
 router.get('/admin/scan-reports', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 1000);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
-    const { totalScans, bySource, scans } = await platformAnalytics.getScanStats({ limit, offset });
+    const isCsvExport = req.query.format === 'csv';
+    // CSV export is a deliberate one-off download, not paginated browsing -
+    // allow a much larger single page for it. Table browsing defaults to 20
+    // ("load more" pattern) and is cursor-paginated via `cursor`/`nextCursor`.
+    const limit = Math.min(Math.max(Number(req.query.limit) || (isCsvExport ? 1000 : 20), 1), 1000);
+    const cursor = req.query.cursor || null;
+    const { totalScans, bySource, scans, nextCursor, hasMore } = await platformAnalytics.getScanStats({ limit, cursor });
 
-    if (req.query.format === 'csv') {
+    if (isCsvExport) {
       const columns = ['scanId', 'farmId', 'plotId', 'plantNumber', 'plantName', 'timestamp', 'syncedAt', 'vitalityScore', 'ndvi', 'ndre'];
       const rows = scans.map(s => columns.map(c => {
         if (c === 'scanId') return s.scanId || s.id || '';
@@ -52,7 +56,7 @@ router.get('/admin/scan-reports', standardApiLimiter, authenticate, requireAdmin
       return res.status(200).send(csv);
     }
 
-    res.status(200).json({ success: true, totalScans, bySource, count: scans.length, offset, limit, data: scans });
+    res.status(200).json({ success: true, totalScans, bySource, count: scans.length, limit, cursor: nextCursor, hasMore, data: scans });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

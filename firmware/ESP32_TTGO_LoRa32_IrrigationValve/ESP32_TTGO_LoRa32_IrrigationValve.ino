@@ -23,6 +23,7 @@
  * Required libraries (Arduino Library Manager):
  *   - WiFiManager (by tzapu)
  *   - ArduinoJson (by Benoit Blanchon)
+ *   - U8g2 (by oliver) — drives the onboard 0.96" OLED status display
  */
 
 #include <WiFi.h>
@@ -31,7 +32,21 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <U8x8lib.h>
 #include "secrets.h"
+
+// TTGO LoRa32 onboard SSD1306 OLED: reset=GPIO16, SCL=GPIO22, SDA=GPIO21
+U8X8_SSD1306_128X64_NONAME_HW_I2C u8x8(/* reset=*/ 16, /* clock=*/ 22, /* data=*/ 21);
+
+// Shows up to 4 short status lines on the OLED so connection/registration
+// progress is visible on the device itself, not just over Serial.
+void showStatus(const String &l1, const String &l2 = "", const String &l3 = "", const String &l4 = "") {
+  u8x8.clear();
+  u8x8.drawString(0, 0, l1.substring(0, 16).c_str());
+  if (l2.length()) u8x8.drawString(0, 1, l2.substring(0, 16).c_str());
+  if (l3.length()) u8x8.drawString(0, 2, l3.substring(0, 16).c_str());
+  if (l4.length()) u8x8.drawString(0, 3, l4.substring(0, 16).c_str());
+}
 
 // ---------------------------------------------------------------------------
 // Hardware test phase
@@ -91,17 +106,20 @@ void connectWiFi() {
 
   String apName = "ESP32-Valve-Setup-" + deviceId.substring(deviceId.length() - 4);
   Serial.printf("[WiFi] If unprovisioned, join AP '%s' from your phone to configure WiFi.\n", apName.c_str());
+  showStatus("WiFi: connecting", "If unprovisioned", "join WiFi AP:", "...-" + deviceId.substring(deviceId.length() - 4));
 
   wm.setConnectTimeout(15);        // give up on a saved/stale network after 15s instead of ~60s
   wm.setConfigPortalTimeout(300);  // give up holding the setup AP open after 5 min of inactivity, then retry
   bool connected = wm.autoConnect(apName.c_str());
   if (!connected) {
     Serial.println("[WiFi] Provisioning failed/timed out, restarting...");
+    showStatus("WiFi FAILED", "Restarting...");
     delay(2000);
     ESP.restart();
   }
   Serial.printf("[WiFi] Connected. IP=%s RSSI=%ddBm\n",
                 WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  showStatus("WiFi connected!", WiFi.localIP().toString(), "RSSI: " + String(WiFi.RSSI()) + "dBm");
 }
 
 // ---------------------------------------------------------------------------
@@ -129,15 +147,20 @@ bool registerDevice() {
   bool ok = false;
 
   if (code == 200 || code == 201) {
+    // Read the full body first rather than deserializing https.getStream()
+    // directly - Render's chunked-encoding responses can otherwise trip up
+    // ArduinoJson's stream parser ("InvalidInput") even though the body is
+    // valid JSON.
+    String respBody = https.getString();
     JsonDocument resp;
-    DeserializationError err = deserializeJson(resp, https.getStream());
+    DeserializationError err = deserializeJson(resp, respBody);
     if (!err) {
       authToken = resp["authToken"].as<String>();
       const char *status = resp["status"] | "UNKNOWN";
       Serial.printf("[Register] status=%s token=%s\n", status, authToken.length() ? "received" : "MISSING");
       ok = authToken.length() > 0;
     } else {
-      Serial.printf("[Register] JSON parse error: %s\n", err.c_str());
+      Serial.printf("[Register] JSON parse error: %s (body: %s)\n", err.c_str(), respBody.c_str());
     }
   } else {
     Serial.printf("[Register] HTTP %d\n", code);
@@ -164,14 +187,15 @@ bool pollCommand(String &outState, bool &assigned) {
   bool ok = false;
 
   if (code == 200) {
+    String respBody = https.getString();
     JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, https.getStream());
+    DeserializationError err = deserializeJson(doc, respBody);
     if (!err && doc["success"] == true) {
       assigned = doc["assigned"] | false;
       outState = doc["valveState"].as<String>();
       ok = true;
     } else {
-      Serial.printf("[Poll] JSON parse error: %s\n", err.c_str());
+      Serial.printf("[Poll] JSON parse error: %s (body: %s)\n", err.c_str(), respBody.c_str());
     }
   } else if (code == 401) {
     // Stored token was rejected (device record deleted/reset server-side) — re-register
@@ -218,11 +242,16 @@ void setup() {
   Serial.begin(115200);
   delay(300);
 
+  u8x8.begin();
+  u8x8.setFont(u8x8_font_chroma48medium8_r);
+  showStatus("Booting...");
+
   pinMode(OUTPUT_PIN, OUTPUT);
   setValve("CLOSED"); // Always boot into a known-safe closed state
 
   deviceId = computeDeviceId();
   Serial.printf("[Device] ID: %s\n", deviceId.c_str());
+  showStatus("Device ID:", "..." + deviceId.substring(deviceId.length() - 8));
 
   prefs.begin("valvectl", false);
   authToken = prefs.getString("authToken", "");
@@ -233,6 +262,7 @@ void setup() {
     Serial.println("[Register] No stored token — registering with backend...");
   } else {
     Serial.println("[Register] Using stored token from flash.");
+    showStatus(WiFi.localIP().toString(), "Token: stored", "Starting up...");
   }
 }
 
@@ -248,9 +278,13 @@ void loop() {
   if (authToken.length() == 0) {
     if (nowMs - lastPoll >= REGISTER_RETRY_MS) {
       lastPoll = nowMs;
+      showStatus(WiFi.localIP().toString(), "Registering...");
       if (registerDevice()) {
         prefs.putString("authToken", authToken);
         Serial.println("[Register] Token saved to flash.");
+        showStatus("Registered OK!", "Waiting for", "admin to assign", "this device");
+      } else {
+        showStatus("Register FAILED", "Retrying in 5s", WiFi.localIP().toString());
       }
     }
     return;
@@ -268,12 +302,18 @@ void loop() {
         if (desiredState != lastAppliedState) {
           setValve(desiredState);
         }
-      } else if (lastAppliedState != "CLOSED") {
-        // Not yet claimed by an admin — stay safely closed
-        setValve("CLOSED");
+        showStatus("Valve: " + lastAppliedState, "Backend: online", WiFi.localIP().toString());
+      } else {
+        if (lastAppliedState != "CLOSED") {
+          // Not yet claimed by an admin — stay safely closed
+          setValve("CLOSED");
+        }
+        showStatus("Unassigned", "Valve: CLOSED", "Waiting for admin");
       }
 
       postAck(lastAppliedState);
+    } else {
+      showStatus("Backend offline", "Valve: " + lastAppliedState, "Retrying...");
     }
   }
 
@@ -282,5 +322,6 @@ void loop() {
       (nowMs - lastSuccessfulPollMs) > FAILSAFE_TIMEOUT_MS) {
     Serial.println("[Failsafe] Lost contact with backend. Force-closing valve.");
     setValve("CLOSED");
+    showStatus("FAILSAFE CLOSE", "Backend lost", "for 5+ minutes");
   }
 }

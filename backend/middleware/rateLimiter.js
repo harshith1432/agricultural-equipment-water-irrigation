@@ -100,3 +100,13 @@ export const valveActuationLimiter = new MemoryRateLimiter({
   max: 15,
   message: "Hydraulic solenoid actuation frequency exceeded. Hardware thermal protection engaged."
 }).middleware();
+
+// 4. ESP32 device bridge limiter (registerDevice/getValveCommand/postValveAck).
+// Firmware polls every ~3s (≈20 req/min per device) plus an ack per poll, so
+// 120/min per IP comfortably covers one device's steady-state traffic with
+// margin while still bounding enrollment-key brute-force / registration flooding.
+export const deviceLimiter = new MemoryRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: "Device bridge rate limit exceeded. Please reduce polling frequency."
+}).middleware();

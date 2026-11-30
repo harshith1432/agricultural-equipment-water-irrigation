@@ -2,12 +2,15 @@
  * AgriSpectra Admin Portal
  * Username/password login (checked server-side against ADMIN_USERNAME /
  * ADMIN_PASSWORD env vars, synced into Firestore) backed by real
- * Firestore/Firestore-durable endpoints. 4 tabs: Identity & RBAC,
- * Hardware Fleet, Hydraulic Safety, Commercial (honestly left empty -
- * not yet implemented, see tab content).
+ * Firestore-durable endpoints. 4 sections via sidebar nav: Identity & Access,
+ * Hardware Fleet, Hydraulic Safety, ESP32 Devices. Every list table uses
+ * server-side pagination (20 rows per page, "Load 20 more") instead of
+ * downloading full collections - see backend/services/firestoreClient.js
+ * (countCollection/queryPage) for why that mattered at 800+ scans.
  */
 const BACKEND_URL = 'https://agricultural-equipment-water-irrigation.onrender.com';
 const TOKEN_STORAGE_KEY = 'agrispectra_admin_token';
+const PAGE_SIZE = 20;
 
 const loginWrap = document.getElementById('loginWrap');
 const adminMain = document.getElementById('adminMain');
@@ -130,37 +133,94 @@ function getStoredToken() {
 }
 
 // ---------------------------------------------------------------------------
-// Tab Navigation
+// Sidebar Navigation
 // ---------------------------------------------------------------------------
-document.querySelectorAll('.admin-tab-btn').forEach(btn => {
+document.querySelectorAll('.ops-nav-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.ops-nav-btn').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.admin-tab-panel').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
   });
 });
 
-// ---------------------------------------------------------------------------
-// Dashboard Loading (Tab 1 + Tab 2 scan data)
-// ---------------------------------------------------------------------------
-let allUsers = [];
-let allDevices = [];
+function statusDot(label) {
+  return `<span class="status-dot-row ${escapeHtml(label)}"><span class="status-dot ${escapeHtml(label)}"></span>${escapeHtml(label)}</span>`;
+}
 
+// ---------------------------------------------------------------------------
+// Generic "load 20 more" pagination controller
+// Each section owns its own fetchPage(param) -> {items, nextParam, hasMore, total}
+// and supplies a renderRow(item) -> <tr>...</tr>. This controller just wires
+// the button/count-label/append mechanics shared by every paginated table.
+// ---------------------------------------------------------------------------
+function createPagination({ tbodyId, loadMoreBtnId, countLabelId, colSpan, emptyMessage, fetchPage, renderRow, onRendered }) {
+  const tbody = document.getElementById(tbodyId);
+  const loadMoreBtn = document.getElementById(loadMoreBtnId);
+  const countLabel = document.getElementById(countLabelId);
+  let items = [];
+  let param = null;
+  let hasMore = false;
+  let loading = false;
+
+  function updateCountLabel(total) {
+    if (!countLabel) return;
+    countLabel.textContent = typeof total === 'number'
+      ? `Showing ${items.length} of ${total}`
+      : `${items.length} loaded`;
+  }
+
+  async function loadPage(isFirstPage) {
+    if (loading) return;
+    loading = true;
+    if (loadMoreBtn) { loadMoreBtn.disabled = true; loadMoreBtn.textContent = 'Loading…'; }
+    try {
+      const { newItems, nextParam, more, total } = await fetchPage(isFirstPage ? null : param);
+      if (isFirstPage) {
+        items = [];
+        tbody.innerHTML = '';
+      }
+      if (items.length === 0 && newItems.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="admin-empty">${emptyMessage}</td></tr>`;
+      } else {
+        tbody.insertAdjacentHTML('beforeend', newItems.map(renderRow).join(''));
+      }
+      items = items.concat(newItems);
+      param = nextParam;
+      hasMore = Boolean(more);
+      updateCountLabel(total);
+      if (loadMoreBtn) loadMoreBtn.hidden = !hasMore;
+      if (onRendered) onRendered(items);
+    } catch (err) {
+      console.error(`[AdminPortal] Pagination failed for ${tbodyId}:`, err);
+      if (items.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="admin-empty">Failed to load - try refreshing.</td></tr>`;
+      }
+    } finally {
+      loading = false;
+      if (loadMoreBtn) { loadMoreBtn.disabled = false; loadMoreBtn.textContent = `Load ${PAGE_SIZE} more`; }
+    }
+  }
+
+  if (loadMoreBtn) loadMoreBtn.addEventListener('click', () => loadPage(false));
+
+  return { reload: () => loadPage(true), getItems: () => items };
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard Loading
+// ---------------------------------------------------------------------------
 async function loadDashboard() {
   adminMain.classList.add('active');
   adminLoading.style.display = 'block';
   adminLoading.textContent = 'Loading platform data… (waking up the server if it was idle, this can take up to a minute)';
   adminContent.style.display = 'none';
 
-  let overviewRes, usersRes, fleetRes, auditRes, devicesRes;
+  let overviewRes, fleetRes;
   try {
-    [overviewRes, usersRes, fleetRes, auditRes, devicesRes] = await Promise.all([
+    [overviewRes, fleetRes] = await Promise.all([
       apiFetch('/api/admin/platform-overview'),
-      apiFetch('/api/admin/users'),
-      apiFetch('/api/admin/fleet'),
-      apiFetch('/api/admin/audit-logs?limit=30'),
-      apiFetch('/api/admin/devices')
+      apiFetch('/api/admin/fleet')
     ]);
   } catch (err) {
     adminLoading.textContent = err.name === 'AbortError'
@@ -169,7 +229,7 @@ async function loadDashboard() {
     return;
   }
 
-  if ([overviewRes, usersRes, fleetRes, auditRes, devicesRes].some(r => r.status === 401 || r.status === 403)) {
+  if ([overviewRes, fleetRes].some(r => r.status === 401 || r.status === 403)) {
     adminLoading.style.display = 'none';
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -179,36 +239,28 @@ async function loadDashboard() {
   }
 
   const overview = (await overviewRes.json()).data;
-  const usersData = await usersRes.json();
   const fleetData = (await fleetRes.json()).data;
-  const auditData = await auditRes.json();
-  const devicesData = await devicesRes.json();
 
-  allUsers = usersData.data || [];
-  allDevices = devicesData.data || [];
-
-  renderIdentityTab(overview, usersData);
+  renderKpis(overview);
   renderFleetTab(overview, fleetData);
-  renderHydraulicTab(auditData, overview);
-  renderDeviceRegistry(allDevices);
+
+  await Promise.all([
+    usersPagination.reload(),
+    auditPagination.reload(),
+    devicesPagination.reload(),
+    scansPagination.reload()
+  ]);
 
   adminLoading.style.display = 'none';
   adminContent.style.display = 'block';
 }
 
-function renderIdentityTab(overview, usersData) {
+function renderKpis(overview) {
   document.getElementById('kpiDownloads').textContent = overview.totalDownloads ?? 0;
   document.getElementById('kpiUsers').textContent = overview.totalRegisteredUsers ?? 0;
   document.getElementById('kpiFarmers').textContent = overview.totalFarmers ?? 0;
   document.getElementById('kpiScans').textContent = overview.totalScans ?? 0;
   document.getElementById('kpiEvents').textContent = overview.totalAppEvents ?? 0;
-
-  const roleEl = document.getElementById('roleBreakdown');
-  const roles = usersData.rolesBreakdown || {};
-  roleEl.innerHTML = Object.entries(roles).map(([role, count]) =>
-    `<span class="breakdown-pill">${escapeHtml(role)}: ${count}</span>`).join('') || '<span class="admin-empty">No data</span>';
-
-  renderUserDirectory(allUsers);
 
   const eventsBody = document.getElementById('recentEventsBody');
   const events = overview.recentAppEvents || [];
@@ -216,42 +268,68 @@ function renderIdentityTab(overview, usersData) {
     ? events.map(e => `
         <tr>
           <td>${escapeHtml(e.eventType)}</td>
-          <td>${escapeHtml(e.email || '—')}</td>
-          <td>${escapeHtml(e.clientTimestamp || e.createdAt || '—')}</td>
+          <td class="mono">${escapeHtml(e.email || '—')}</td>
+          <td class="mono">${escapeHtml(e.clientTimestamp || e.createdAt || '—')}</td>
         </tr>
       `).join('')
     : `<tr><td colspan="3" class="admin-empty">No app events logged yet</td></tr>`;
 }
 
-function renderUserDirectory(users) {
-  const body = document.getElementById('userDirectoryBody');
-  body.innerHTML = users.length
-    ? users.map(u => {
-        const role = (u.role || 'unknown').toLowerCase();
-        const roleClass = ['superadmin', 'farm_owner', 'agronomist', 'field_operator'].includes(role) ? role : 'unknown';
-        return `
-          <tr>
-            <td>${escapeHtml(u.name || u.displayName || '—')}</td>
-            <td>${escapeHtml(u.email || '—')}</td>
-            <td><span class="role-badge ${roleClass}">${escapeHtml(u.role || 'unknown')}</span></td>
-            <td>${escapeHtml((u.assignedFarms || []).join(', ') || '—')}</td>
-            <td>${escapeHtml(u.lastActive ? new Date(u.lastActive).toLocaleString() : '—')}</td>
-            <td><button class="btn btn-outline btn-xs role-change-btn" data-uid="${escapeHtml(u.uid || u.id)}" data-name="${escapeHtml(u.name || u.email)}" data-role="${escapeHtml(u.role)}">Change Role</button></td>
-          </tr>
-        `;
-      }).join('')
-    : `<tr><td colspan="6" class="admin-empty">No users found</td></tr>`;
+// ---------------------------------------------------------------------------
+// User Directory (20 at a time; search re-queries the server, not a
+// client-side filter over already-loaded rows, since the full list is no
+// longer downloaded up front)
+// ---------------------------------------------------------------------------
+let currentUserSearch = '';
 
-  body.querySelectorAll('.role-change-btn').forEach(btn => {
-    btn.addEventListener('click', () => openRoleModal(btn.dataset.uid, btn.dataset.name, btn.dataset.role));
-  });
-}
+const usersPagination = createPagination({
+  tbodyId: 'userDirectoryBody',
+  loadMoreBtnId: 'usersLoadMoreBtn',
+  countLabelId: 'usersCountLabel',
+  colSpan: 6,
+  emptyMessage: 'No users found',
+  renderRow: (u) => `
+    <tr>
+      <td>${escapeHtml(u.name || u.displayName || '—')}</td>
+      <td class="mono">${escapeHtml(u.email || '—')}</td>
+      <td><span class="role-badge">${escapeHtml(u.role || 'unknown')}</span></td>
+      <td class="mono">${escapeHtml((u.assignedFarms || []).join(', ') || '—')}</td>
+      <td class="mono">${escapeHtml(u.lastActive ? new Date(u.lastActive).toLocaleString() : '—')}</td>
+      <td><button class="btn btn-outline btn-xs role-change-btn" data-uid="${escapeHtml(u.uid || u.id)}" data-name="${escapeHtml(u.name || u.email)}" data-role="${escapeHtml(u.role)}">Change role</button></td>
+    </tr>
+  `,
+  fetchPage: async (offset) => {
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset || 0) });
+    if (currentUserSearch) params.set('search', currentUserSearch);
+    const res = await apiFetch(`/api/admin/users?${params.toString()}`);
+    const body = await res.json();
 
+    const roleEl = document.getElementById('roleBreakdown');
+    const roles = body.rolesBreakdown || {};
+    roleEl.innerHTML = Object.entries(roles).map(([role, count]) =>
+      `<span class="breakdown-pill">${escapeHtml(role)}: <b>${count}</b></span>`).join('') || '<span class="admin-empty">No data</span>';
+
+    return {
+      newItems: body.data || [],
+      nextParam: (Number(body.offset) || 0) + (Number(body.limit) || PAGE_SIZE),
+      more: Boolean(body.hasMore),
+      total: body.totalMatching
+    };
+  },
+  onRendered: () => {
+    document.querySelectorAll('.role-change-btn').forEach(btn => {
+      btn.onclick = () => openRoleModal(btn.dataset.uid, btn.dataset.name, btn.dataset.role);
+    });
+  }
+});
+
+let userSearchDebounceId = null;
 document.getElementById('userSearchInput').addEventListener('input', (e) => {
-  const q = e.target.value.toLowerCase();
-  const filtered = allUsers.filter(u =>
-    (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q));
-  renderUserDirectory(filtered);
+  clearTimeout(userSearchDebounceId);
+  userSearchDebounceId = setTimeout(() => {
+    currentUserSearch = e.target.value.trim();
+    usersPagination.reload();
+  }, 300);
 });
 
 // ---------------------------------------------------------------------------
@@ -285,53 +363,61 @@ document.getElementById('roleModalConfirmBtn').addEventListener('click', async (
       return;
     }
     roleModalOverlay.classList.remove('open');
-    await loadDashboard();
+    await usersPagination.reload();
   } catch (err) {
     alert(`Failed to update role: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Confirm Change';
+    btn.textContent = 'Save role';
   }
 });
 
 // ---------------------------------------------------------------------------
-// Tab 2: Hardware Fleet
+// Tab 2: Hardware Fleet - scans (paginated) + valve zone grid
 // ---------------------------------------------------------------------------
 function renderFleetTab(overview, fleetData) {
-  const sourceEl = document.getElementById('scanSourceBreakdown');
-  const sources = overview.scansBySource || {};
-  sourceEl.innerHTML = Object.entries(sources).map(([src, count]) =>
-    `<span class="breakdown-pill">${escapeHtml(src)}: ${count}</span>`).join('');
-
-  const scansBody = document.getElementById('recentScansBody');
-  const scans = overview.recentScans || [];
-  scansBody.innerHTML = scans.length
-    ? scans.map(s => `
-        <tr>
-          <td>${escapeHtml(s.scanId || s.id)}</td>
-          <td>${escapeHtml(s.farmId || '—')}</td>
-          <td>${escapeHtml(s.plantNumber || s.plantName || '—')}</td>
-          <td>${escapeHtml(s.timestamp || s.syncedAt || '—')}</td>
-          <td>${escapeHtml(s.chemometrics?.vitalityScore ?? '—')}</td>
-        </tr>
-      `).join('')
-    : `<tr><td colspan="5" class="admin-empty">No scans recorded yet</td></tr>`;
-
   const zoneGrid = document.getElementById('zoneGrid');
   const zones = fleetData?.zones || [];
   zoneGrid.innerHTML = zones.length
     ? zones.map(z => `
         <div class="zone-card">
           <h4>${escapeHtml(z.zoneName || z.plotId)}</h4>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <span style="font-size:0.78rem;color:var(--slate-500);">Valve ${escapeHtml(z.valve?.id || '')}</span>
-            <span class="valve-state-badge ${escapeHtml(z.valve?.state || 'CLOSED')}">${escapeHtml(z.valve?.state || 'CLOSED')}</span>
-          </div>
-          <div style="font-size:0.78rem;color:var(--slate-500);">Delivered: ${(z.totalLitersDelivered ?? 0).toLocaleString()} L</div>
+          ${statusDot(z.valve?.state || 'CLOSED')}
+          <div class="zone-meta">Valve ${escapeHtml(z.valve?.id || '')} · Delivered ${(z.totalLitersDelivered ?? 0).toLocaleString()} L</div>
         </div>
       `).join('')
     : '<div class="admin-empty">No zones configured</div>';
 }
+
+const scansPagination = createPagination({
+  tbodyId: 'recentScansBody',
+  loadMoreBtnId: 'scansLoadMoreBtn',
+  countLabelId: 'scansCountLabel',
+  colSpan: 5,
+  emptyMessage: 'No scans recorded yet',
+  renderRow: (s) => `
+    <tr>
+      <td class="mono">${escapeHtml(s.scanId || s.id)}</td>
+      <td class="mono">${escapeHtml(s.farmId || '—')}</td>
+      <td>${escapeHtml(s.plantNumber || s.plantName || '—')}</td>
+      <td class="mono">${escapeHtml(s.timestamp || s.syncedAt || '—')}</td>
+      <td class="mono">${escapeHtml(s.chemometrics?.vitalityScore ?? '—')}</td>
+    </tr>
+  `,
+  fetchPage: async (cursor) => {
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
+    if (cursor) params.set('cursor', cursor);
+    const res = await apiFetch(`/api/admin/scan-reports?${params.toString()}`);
+    const body = await res.json();
+
+    const sourceEl = document.getElementById('scanSourceBreakdown');
+    const sources = body.bySource || {};
+    sourceEl.innerHTML = Object.entries(sources).map(([src, count]) =>
+      `<span class="breakdown-pill">${escapeHtml(src)}: <b>${count}</b></span>`).join('');
+
+    return { newItems: body.data || [], nextParam: body.cursor, more: Boolean(body.hasMore), total: body.totalScans };
+  }
+});
 
 document.getElementById('downloadCsvBtn').addEventListener('click', async () => {
   if (!currentToken) return;
@@ -352,23 +438,31 @@ document.getElementById('downloadCsvBtn').addEventListener('click', async () => 
 });
 
 // ---------------------------------------------------------------------------
-// Tab 3: Hydraulic Safety
+// Tab 3: Hydraulic Safety - killswitch + paginated audit trail
 // ---------------------------------------------------------------------------
-function renderHydraulicTab(auditData, overview) {
-  const body = document.getElementById('auditLogBody');
-  const logs = auditData?.data || [];
-  body.innerHTML = logs.length
-    ? logs.map(l => `
-        <tr>
-          <td>${escapeHtml(l.severity)}</td>
-          <td>${escapeHtml(l.category)}</td>
-          <td>${escapeHtml(l.action)}</td>
-          <td>${escapeHtml(l.actor)}</td>
-          <td>${escapeHtml(l.timestamp ? new Date(l.timestamp).toLocaleString() : '—')}</td>
-        </tr>
-      `).join('')
-    : `<tr><td colspan="5" class="admin-empty">No audit events yet</td></tr>`;
-}
+const auditPagination = createPagination({
+  tbodyId: 'auditLogBody',
+  loadMoreBtnId: 'auditLoadMoreBtn',
+  countLabelId: 'auditCountLabel',
+  colSpan: 5,
+  emptyMessage: 'No audit events yet',
+  renderRow: (l) => `
+    <tr>
+      <td>${escapeHtml(l.severity)}</td>
+      <td>${escapeHtml(l.category)}</td>
+      <td>${escapeHtml(l.action)}</td>
+      <td class="mono">${escapeHtml(l.actor)}</td>
+      <td class="mono">${escapeHtml(l.timestamp ? new Date(l.timestamp).toLocaleString() : '—')}</td>
+    </tr>
+  `,
+  fetchPage: async (cursor) => {
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
+    if (cursor) params.set('before', cursor);
+    const res = await apiFetch(`/api/admin/audit-logs?${params.toString()}`);
+    const body = await res.json();
+    return { newItems: body.data || [], nextParam: body.nextCursor, more: Boolean(body.hasMore) };
+  }
+});
 
 const killswitchModalOverlay = document.getElementById('killswitchModalOverlay');
 document.getElementById('killswitchBtn').addEventListener('click', () => killswitchModalOverlay.classList.add('open'));
@@ -391,62 +485,69 @@ document.getElementById('killswitchModalConfirmBtn').addEventListener('click', a
     document.getElementById('lastKillswitchInfo').textContent =
       `Last triggered: ${new Date(body.data.timestamp).toLocaleString()} — ${body.data.closedCount} zones closed.`;
     killswitchModalOverlay.classList.remove('open');
-    await loadDashboard();
-    document.querySelector('.admin-tab-btn[data-tab="hydraulic"]').click();
+    await auditPagination.reload();
+    document.querySelector('.ops-nav-btn[data-tab="hydraulic"]').click();
   } catch (err) {
     alert(`Killswitch request failed: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Confirm Shutdown';
+    btn.textContent = 'Confirm shutdown';
   }
 });
 
 // ---------------------------------------------------------------------------
 // Tab 4: ESP32 Device Registry (provisioning / block / unblock)
 // ---------------------------------------------------------------------------
-function renderDeviceRegistry(devices) {
-  const body = document.getElementById('deviceRegistryBody');
-  body.innerHTML = devices.length
-    ? devices.map(d => {
-        const statusLabel = d.blocked ? 'BLOCKED' : (d.status || 'UNASSIGNED');
-        const plotLabel = (d.farmId && d.plotId) ? `${d.farmId} / ${d.plotId}` : '—';
-        const lastSeen = d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : '—';
-        return `
-          <tr>
-            <td style="font-family:var(--font-mono);font-size:0.78rem;">${escapeHtml(d.deviceId)}</td>
-            <td><span class="device-status-badge ${statusLabel}">${escapeHtml(statusLabel)}</span></td>
-            <td>${escapeHtml(plotLabel)}</td>
-            <td>${escapeHtml(d.firmwareVersion || '—')}</td>
-            <td>${escapeHtml(lastSeen)}</td>
-            <td style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-outline btn-xs device-assign-btn" data-device-id="${escapeHtml(d.deviceId)}" data-farm-id="${escapeHtml(d.farmId || '')}" data-plot-id="${escapeHtml(d.plotId || '')}">
-                ${d.status === 'ASSIGNED' ? 'Reassign' : 'Assign'}
-              </button>
-              <button class="btn btn-xs device-block-btn" data-device-id="${escapeHtml(d.deviceId)}" data-blocked="${d.blocked ? '1' : '0'}" style="${d.blocked ? 'background:var(--emerald-600);border-color:var(--emerald-600);color:white;' : 'background:#dc2626;border-color:#dc2626;color:white;'}">
-                ${d.blocked ? 'Unblock' : 'Block'}
-              </button>
-            </td>
-          </tr>
-        `;
-      }).join('')
-    : `<tr><td colspan="6" class="admin-empty">No devices have registered yet</td></tr>`;
-
-  body.querySelectorAll('.device-assign-btn').forEach(btn => {
-    btn.addEventListener('click', () => openAssignModal(btn.dataset.deviceId, btn.dataset.farmId, btn.dataset.plotId));
-  });
-  body.querySelectorAll('.device-block-btn').forEach(btn => {
-    btn.addEventListener('click', () => toggleDeviceBlock(btn.dataset.deviceId, btn.dataset.blocked === '1'));
-  });
-}
-
-document.getElementById('refreshDevicesBtn').addEventListener('click', async () => {
-  const res = await apiFetch('/api/admin/devices');
-  const body = await res.json();
-  if (res.ok && body.success) {
-    allDevices = body.data || [];
-    renderDeviceRegistry(allDevices);
+const devicesPagination = createPagination({
+  tbodyId: 'deviceRegistryBody',
+  loadMoreBtnId: 'devicesLoadMoreBtn',
+  countLabelId: 'devicesCountLabel',
+  colSpan: 6,
+  emptyMessage: 'No devices have registered yet',
+  renderRow: (d) => {
+    const statusLabel = d.blocked ? 'BLOCKED' : (d.status || 'UNASSIGNED');
+    const plotLabel = (d.farmId && d.plotId) ? `${d.farmId} / ${d.plotId}` : '—';
+    const lastSeen = d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : '—';
+    return `
+      <tr>
+        <td class="mono">${escapeHtml(d.deviceId)}</td>
+        <td>${statusDot(statusLabel)}</td>
+        <td class="mono">${escapeHtml(plotLabel)}</td>
+        <td class="mono">${escapeHtml(d.firmwareVersion || '—')}</td>
+        <td class="mono">${escapeHtml(lastSeen)}</td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-xs device-assign-btn" data-device-id="${escapeHtml(d.deviceId)}" data-farm-id="${escapeHtml(d.farmId || '')}" data-plot-id="${escapeHtml(d.plotId || '')}">
+            ${d.status === 'ASSIGNED' ? 'Reassign' : 'Assign'}
+          </button>
+          <button class="btn btn-outline btn-xs device-block-btn" data-device-id="${escapeHtml(d.deviceId)}" data-blocked="${d.blocked ? '1' : '0'}">
+            ${d.blocked ? 'Unblock' : 'Block'}
+          </button>
+        </td>
+      </tr>
+    `;
+  },
+  fetchPage: async (offset) => {
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset || 0) });
+    const res = await apiFetch(`/api/admin/devices?${params.toString()}`);
+    const body = await res.json();
+    return {
+      newItems: body.data || [],
+      nextParam: (Number(body.offset) || 0) + (Number(body.limit) || PAGE_SIZE),
+      more: Boolean(body.hasMore),
+      total: body.totalMatching
+    };
+  },
+  onRendered: () => {
+    document.querySelectorAll('.device-assign-btn').forEach(btn => {
+      btn.onclick = () => openAssignModal(btn.dataset.deviceId, btn.dataset.farmId, btn.dataset.plotId);
+    });
+    document.querySelectorAll('.device-block-btn').forEach(btn => {
+      btn.onclick = () => toggleDeviceBlock(btn.dataset.deviceId, btn.dataset.blocked === '1');
+    });
   }
 });
+
+document.getElementById('refreshDevicesBtn').addEventListener('click', () => devicesPagination.reload());
 
 const assignModalOverlay = document.getElementById('assignModalOverlay');
 let assignModalDeviceId = null;
@@ -483,13 +584,13 @@ document.getElementById('assignModalConfirmBtn').addEventListener('click', async
       return;
     }
     assignModalOverlay.classList.remove('open');
-    await loadDashboard();
-    document.querySelector('.admin-tab-btn[data-tab="commercial"]').click();
+    await devicesPagination.reload();
+    document.querySelector('.ops-nav-btn[data-tab="commercial"]').click();
   } catch (err) {
     alert(`Failed to assign device: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Assign';
+    btn.textContent = 'Assign device';
   }
 });
 
@@ -505,8 +606,8 @@ async function toggleDeviceBlock(deviceId, isCurrentlyBlocked) {
       alert(body.error || `Failed to ${action} device.`);
       return;
     }
-    await loadDashboard();
-    document.querySelector('.admin-tab-btn[data-tab="commercial"]').click();
+    await devicesPagination.reload();
+    document.querySelector('.ops-nav-btn[data-tab="commercial"]').click();
   } catch (err) {
     alert(`Failed to ${action} device: ${err.message}`);
   }
