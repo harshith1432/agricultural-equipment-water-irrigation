@@ -14,7 +14,7 @@ export function registerAuthEnterpriseTests() {
       const user = await authService.signInWithGoogle();
       expect(Boolean(user)).toBe(true);
       expect(user.email).toContain('@');
-      expect(['Agronomist', 'Field Technician']).toContain(user.role);
+      expect(user.role).toBe('Farmer');
       expect(authService.getCurrentUser()?.uid).toBe(user.uid);
     });
 
@@ -278,21 +278,21 @@ export function registerAuthEnterpriseTests() {
       expect(profile.role).toBe('Agronomist');
     });
 
-    it('system admin email harshithkd032@gmail.com binds to system-admin-harshith', async () => {
+    it('owner email harshithkd032@gmail.com binds to system-admin-harshith farm identity with the single farmer role (no SuperAdmin/other role)', async () => {
       const adminEmail = 'harshithkd032@gmail.com';
       const adminUser = await authService.signInWithEmail(adminEmail, 'AgriPass2026!');
       expect(adminUser.uid).toBe('system-admin-harshith');
-      expect(adminUser.role).toBe('SuperAdmin');
+      expect(adminUser.role).toBe('Farmer');
       expect(adminUser.farmId).toBe('farm-valley-1');
 
-      // Check profile sync for admin
+      // Check profile sync for admin - must not resurrect a stale SuperAdmin role
       const profile = await authService.syncUserProfile({
         uid: 'some-temp-uid',
         email: adminEmail,
         displayName: 'Harshith'
       });
       expect(profile.uid).toBe('system-admin-harshith');
-      expect(profile.role).toBe('SuperAdmin');
+      expect(profile.role).toBe('Farmer');
       expect(profile.farmId).toBe('farm-valley-1');
     });
 
@@ -326,9 +326,8 @@ export function registerAuthEnterpriseTests() {
       emailInput.value = testEmail;
       passwordInput.value = 'SecureFlow2026!';
 
-      // Select role 'Agronomist'
-      const agronomistRoleBtn = screen.querySelector('button[data-role="Agronomist"]');
-      agronomistRoleBtn?.click();
+      // No role selector should exist - this app is farmer-only
+      expect(screen.querySelector('.role-select-btn')).toBe(null);
 
       // Submit form
       const form = screen.querySelector('#auth-main-form');
@@ -340,7 +339,7 @@ export function registerAuthEnterpriseTests() {
       expect(authUserSuccess !== null).toBe(true);
       expect(authUserSuccess.email).toBe(testEmail);
       expect(authUserSuccess.displayName).toBe('Ramesh Patel');
-      expect(authUserSuccess.role).toBe('Agronomist');
+      expect(authUserSuccess.role).toBe('Farmer');
       expect(authUserSuccess.farmName).toBe('Deccan Organic Block');
     });
   });

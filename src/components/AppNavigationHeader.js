@@ -16,7 +16,7 @@
  */
 
 import { icon } from '../utils/icons.js';
-import { t, getLocale, setLocale, SUPPORTED_LOCALES, onLocaleChange, getCropName, getRoleName } from '../utils/i18n.js';
+import { t, getLocale, setLocale, SUPPORTED_LOCALES, onLocaleChange, getCropName } from '../utils/i18n.js';
 import { createBluetoothDevicePickerModal } from './BluetoothDevicePickerModal.js';
 import { leafClipDevice } from '../hardware/webBluetoothLeafClip.js';
 
@@ -94,7 +94,8 @@ export function createAppNavigationHeader({
     const cleanDisplayName = (rawName.toLowerCase().startsWith('good') || rawName.toLowerCase().startsWith('hello'))
       ? (currentUser?.displayName || currentUser?.email?.split('@')[0] || t('grower', 'Grower'))
       : rawName;
-    const userRole = currentUser?.role || 'Agronomist';
+    // This app is farmer-only - always show the single farmer label, not a role picker.
+    const userRole = t('role_farmer_label', 'Farmer');
     const avatarInitial = (cleanDisplayName.charAt(0) || 'G').toUpperCase();
 
     header.innerHTML = `
@@ -116,7 +117,7 @@ export function createAppNavigationHeader({
                 ${timeGreeting}, ${cleanDisplayName}
               </span>
               <span class="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 whitespace-nowrap">
-                ${getRoleName(userRole)}
+                ${userRole}
               </span>
             </div>
             <span class="text-[11px] font-medium text-emerald-200/90 tracking-wide mt-0.5 block">
@@ -185,11 +186,11 @@ export function createAppNavigationHeader({
                   <div>
                     <div class="text-xs font-bold text-slate-900">${cleanDisplayName}</div>
                     <div class="text-[10px] text-slate-500">${currentUser?.email || 'offline.guest@agrispectra.local'}</div>
-                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${currentUser?.farmName || t('sonoma_parcels', 'Sonoma Parcels')} • ${plots.length || 6} ${t('active_zones', 'Active Zones')}</div>
+                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${currentUser?.farmName || t('farm_not_set', 'My Farm')} • ${plots.length} ${t('active_zones', 'Active Zones')}</div>
                   </div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                  ${getRoleName(currentUser?.role || 'Farm Admin')}
+                  ${userRole}
                 </span>
               </div>
 

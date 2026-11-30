@@ -53,7 +53,7 @@ import { sanitizeText } from '../utils/sanitizer.js';
 import { firestoreService } from './firestoreService.js';
 
 export const DEFAULT_FARM_ID = "farm-valley-1";
-export const DEFAULT_ROLE = "Agronomist";
+export const DEFAULT_ROLE = "Farmer"; // This app is farmer-only - every account gets this single role.
 const STORAGE_USER_KEY = "agrispectra_auth_user";
 const STORAGE_OFFLINE_PROFILE_KEY = "agrispectra_offline_profile";
 
@@ -369,7 +369,7 @@ class AuthService {
     if (!isBrowser || !this.auth) {
       const offlineUid = this._generateSecureUid('usr');
       const offlineFarmId = 'farm_' + offlineUid;
-      return this._activateOfflineFallback("Google Agronomist", "agronomist.grower@agrispectra.io", options?.role || "Agronomist", "Central Valley Alpha Block", false, offlineUid, offlineFarmId);
+      return this._activateOfflineFallback("Google Grower", "grower@agrispectra.io", DEFAULT_ROLE, "", false, offlineUid, offlineFarmId);
     }
 
     // Native Mobile Container (Capacitor Android / iOS) with Google Play Services
@@ -413,9 +413,9 @@ class AuthService {
           }
         }
 
-        const role = isHarshith ? "SuperAdmin" : (options?.role || "Agronomist");
+        const role = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
         const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || DEFAULT_FARM_ID);
-        const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "Sonoma Valley Parcel");
+        const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
         // Establish session IMMEDIATELY for sub-50ms instant transition
         this.currentUser = {
@@ -507,7 +507,7 @@ class AuthService {
             return;
           } catch (redirErr) {
             console.info("[AuthService] Redirect also unavailable, falling back:", redirErr.code);
-            return this._activateOfflineFallback("Google Agronomist", "agronomist.grower@agrispectra.io", options?.role || "Agronomist");
+            return this._activateOfflineFallback("Google Grower", "grower@agrispectra.io", DEFAULT_ROLE);
           }
         }
         throw popupErr;
@@ -517,9 +517,9 @@ class AuthService {
       const cleanEmail = String(user.email || '').trim().toLowerCase();
       const isHarshith = cleanEmail === 'harshithkd0321@gmail.com' || cleanEmail === 'harshithkd032@gmail.com';
       let googleUid = isHarshith ? 'system-admin-harshith' : user.uid;
-      const role = isHarshith ? "SuperAdmin" : (options?.role || "Agronomist");
+      const role = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
       const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || DEFAULT_FARM_ID);
-      const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "Sonoma Valley Parcel");
+      const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
       // Establish session IMMEDIATELY
       this.currentUser = {
@@ -580,7 +580,7 @@ class AuthService {
       };
     } catch (error) {
       console.error("[AuthService] Google Sign-In error:", error);
-      return this._activateOfflineFallback("Google Agronomist", "agronomist.grower@agrispectra.io", options?.role || "Agronomist");
+      return this._activateOfflineFallback("Google Grower", "grower@agrispectra.io", DEFAULT_ROLE);
     }
   }
 
@@ -722,8 +722,8 @@ class AuthService {
       return this._activateOfflineFallback(
         isHarshith ? "Acchu harshith" : cleanEmail.split('@')[0],
         cleanEmail,
-        isHarshith ? "SuperAdmin" : "Farm Owner",
-        isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : "Central Valley Alpha Block",
+        DEFAULT_ROLE,
+        isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : "",
         false,
         isHarshith ? "system-admin-harshith" : this._generateSecureUid('usr'),
         isHarshith ? "farm-valley-1" : undefined
@@ -739,9 +739,9 @@ class AuthService {
       const user = userCredential.user;
 
       const targetUid = isHarshith ? 'system-admin-harshith' : user.uid;
-      const targetRole = isHarshith ? 'SuperAdmin' : DEFAULT_ROLE;
+      const targetRole = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
       const targetFarmId = isHarshith ? 'farm-valley-1' : `farm_${user.uid}`;
-      const targetFarmName = isHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : 'Sonoma Valley Parcel';
+      const targetFarmName = isHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : '';
       const targetDisplayName = isHarshith ? 'Acchu harshith' : (user.displayName || cleanEmail.split('@')[0]);
 
       // Establish session IMMEDIATELY for sub-50ms instant transition
@@ -812,7 +812,7 @@ class AuthService {
     } catch (error) {
       console.error("[AuthService] Email Sign-In error:", error);
 
-      // SuperAdmin resilience: If Harshith is signing in, ensure he is never locked out
+      // Login resilience: If Harshith is signing in, ensure he is never locked out
       if (isHarshith) {
         if (
           error.code === 'auth/user-not-found' ||
@@ -829,7 +829,7 @@ class AuthService {
               updateProfile(u, { displayName: "Acchu harshith" }).catch(() => {});
               this.syncUserProfile(u, {
                 displayName: "Acchu harshith",
-                role: "SuperAdmin",
+                role: DEFAULT_ROLE,
                 farmId: "farm-valley-1",
                 farmName: "AgriSpectra Precision Block A (1-Acre High-Density)",
                 isNewUser: true
@@ -839,7 +839,7 @@ class AuthService {
                 ...u,
                 uid: 'system-admin-harshith',
                 displayName: "Acchu harshith",
-                role: "SuperAdmin",
+                role: DEFAULT_ROLE,
                 farmId: "farm-valley-1",
                 farmName: "AgriSpectra Precision Block A (1-Acre High-Density)",
                 email: cleanEmail
@@ -858,7 +858,7 @@ class AuthService {
                 ...finalUser,
                 success: true,
                 user: finalUser,
-                message: "Signed in as SuperAdmin."
+                message: "Signed in successfully."
               };
             }
           } catch (createErr) {
@@ -878,7 +878,7 @@ class AuthService {
           return this._activateOfflineFallback(
             "Acchu harshith",
             cleanEmail,
-            'SuperAdmin',
+            DEFAULT_ROLE,
             'AgriSpectra Precision Block A (1-Acre High-Density)',
             false,
             'system-admin-harshith',
@@ -896,8 +896,8 @@ class AuthService {
         return this._activateOfflineFallback(
           cleanEmail.split('@')[0],
           cleanEmail,
-          isHarshith ? 'SuperAdmin' : DEFAULT_ROLE,
-          isHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : "Central Valley Alpha Block",
+          DEFAULT_ROLE,
+          isHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : "",
           false,
           isHarshith ? 'system-admin-harshith' : this._generateSecureUid('usr'),
           isHarshith ? 'farm-valley-1' : undefined
@@ -963,8 +963,8 @@ class AuthService {
       };
     }
 
-    let farmName = "Central Valley Alpha Block";
-    let role = "Farm Owner";
+    let farmName = "";
+    let role = DEFAULT_ROLE;
 
     const knownRoles = [
       "farm owner",
@@ -1010,7 +1010,6 @@ class AuthService {
     const cleanEmail = email.trim().toLowerCase();
     const isHarshith = cleanEmail === 'harshithkd0321@gmail.com' || cleanEmail === 'harshithkd032@gmail.com';
     if (isHarshith) {
-      role = 'SuperAdmin';
       farmName = 'AgriSpectra Precision Block A (1-Acre High-Density)';
     }
 
@@ -1583,9 +1582,12 @@ class AuthService {
       existingData?.name ||
       (isHarshith ? "Acchu harshith" : (cleanEmail ? cleanEmail.split('@')[0] : "Farmer"));
 
-    const effectiveRole = isHarshith
-      ? 'SuperAdmin'
-      : (additionalData.role || user.role || existingData?.role || DEFAULT_ROLE);
+    // This app is farmer-only. For Harshith's own account, ignore any stale
+    // 'SuperAdmin' role a past session may have already written to Firestore
+    // (existingData) unless something in this very call explicitly passes a
+    // role - everyone else keeps normal passthrough/caching behavior.
+    const effectiveRole = additionalData.role || user.role ||
+      (isHarshith ? DEFAULT_ROLE : existingData?.role) || DEFAULT_ROLE;
 
     const effectiveFarmId = isHarshith
       ? 'farm-valley-1'
@@ -1596,7 +1598,7 @@ class AuthService {
 
     const effectiveFarmName = isHarshith
       ? 'AgriSpectra Precision Block A (1-Acre High-Density)'
-      : (additionalData.farmName || user.farmName || existingData?.farmName || "Central Valley Alpha Block");
+      : (additionalData.farmName || user.farmName || existingData?.farmName || "");
 
     const effectiveOrgId = additionalData.orgId ||
       existingData?.orgId ||
@@ -1876,7 +1878,7 @@ class AuthService {
       }
     }
 
-    const assignedRole = isHarshith ? 'SuperAdmin' : role;
+    const assignedRole = role;
     const assignedFarm = isHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : (farmName || 'Personal Farm Parcel');
 
     const isGuest = Boolean(isAnonymous || customUid === GUEST_USER.uid);

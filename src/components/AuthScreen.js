@@ -5,11 +5,10 @@
  * Features:
  *  - Native Google Play Services Credential Manager / Firebase Google OAuth One-Tap
  *  - Email & Password Sign In with brute-force lockout protection (OWASP MASVS-AUTH)
- *  - Multi-Role Account Creation & Registration (Farm Owner, Agronomist, Field Tech)
+ *  - Farmer-Only Account Creation & Registration (no role selection - this app is for growers only)
  *  - Offline Field Guest Mode for zero-reception rural field operations
  *  - Multilingual Language Selector (EN, HI, KN, TE, TA, ML, MR, ES)
  *  - Visual Theme Selector
- *  - 1-Click Instant Demo Persona Access (Farm Owner, Agronomist, Field Tech, SuperAdmin)
  *  - Forest Green (#1E462A) & Earth Cream (#FBF9F4) Agricultural Palette
  */
 
@@ -33,7 +32,7 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
   let mode = 'SIGN_IN'; // 'SIGN_IN' | 'SIGN_UP' | 'FORGOT_PASSWORD'
   let showPassword = false;
   let rememberMe = true;
-  let selectedRole = 'Farm Owner'; // 'Farm Owner' | 'Agronomist' | 'Field Tech'
+  const FARMER_ROLE = 'Farmer'; // This app is farmer-only - there is no role to choose.
   let bannerState = null; // { type: 'success' | 'error', message: string }
   let isSubmitting = false;
   let currentEmail = '';
@@ -227,7 +226,7 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
                   </p>
                 </div>
               ` : `
-                <!-- SIGN UP FIELDS: Name, Farm Name, Role -->
+                <!-- SIGN UP FIELDS: Name, Farm Name -->
                 ${mode === 'SIGN_UP' ? `
                   <div>
                     <label class="block text-xs font-bold text-[#1E462A] dark:text-emerald-200 mb-1">
@@ -257,31 +256,6 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
                     />
                   </div>
 
-                  <div>
-                    <label class="block text-xs font-bold text-[#1E462A] dark:text-emerald-200 mb-1.5">
-                      ${t('operational_role_label', 'Operational Persona / Role')}
-                    </label>
-                    <div class="grid grid-cols-3 gap-2">
-                      ${[
-                        { id: 'Farm Owner', label: 'Farm Owner', icon: '👨‍🌾' },
-                        { id: 'Agronomist', label: 'Agronomist', icon: '🔬' },
-                        { id: 'Field Tech', label: 'Field Tech', icon: '💧' }
-                      ].map(r => `
-                        <button 
-                          type="button" 
-                          data-role="${r.id}" 
-                          class="role-select-btn min-h-[46px] px-2 py-2 rounded-xl text-xs font-bold border transition flex flex-col items-center justify-center cursor-pointer ${
-                            selectedRole === r.id 
-                              ? 'bg-[#1E462A] text-white border-[#1E462A] shadow-md shadow-emerald-950/20 ring-2 ring-emerald-500/40' 
-                              : 'bg-stone-50 dark:bg-slate-900 text-stone-700 dark:text-emerald-200 border-[#DDD5C7] dark:border-emerald-800 hover:bg-stone-100 dark:hover:bg-slate-800'
-                          }"
-                        >
-                          <span class="text-base mb-0.5">${r.icon}</span>
-                          <span class="leading-tight text-[11px]">${r.label}</span>
-                        </button>
-                      `).join('')}
-                    </div>
-                  </div>
                 ` : ''}
 
                 <!-- EMAIL ADDRESS -->
@@ -457,21 +431,13 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
       render();
     });
 
-    // Role selector buttons
-    container.querySelectorAll('.role-select-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        selectedRole = btn.getAttribute('data-role') || 'Farm Owner';
-        render();
-      });
-    });
-
     // One-Tap Google Sign-In
     container.querySelector('#btn-google-auth')?.addEventListener('click', async () => {
       try {
         isSubmitting = true;
         bannerState = null;
         render();
-        const res = await authService.signInWithGoogle({ role: selectedRole });
+        const res = await authService.signInWithGoogle({ role: FARMER_ROLE });
         if (res && res.success === false) throw new Error(res.message);
         const user = res.user || res;
         bannerState = { type: 'success', message: `Welcome back, ${user.displayName || user.email}!` };
@@ -535,7 +501,7 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
         }
 
         if (mode === 'SIGN_UP') {
-          const res = await authService.registerWithEmail(email, password, name, selectedRole, farm);
+          const res = await authService.registerWithEmail(email, password, name, FARMER_ROLE, farm);
           if (res && res.success === false) {
             throw new Error(res.message);
           }

@@ -1,10 +1,11 @@
 /**
  * AgriSpectra Authentication Modal
  * Designed with Creamy Light & Agricultural Forest Green Palette (#F7F4EB & #1E462A).
- * Supports: Sign In, Sign Up (Multi-Role), Forgot Password, Google OAuth One-Tap,
+ * Supports: Sign In, Sign Up, Forgot Password, Google OAuth One-Tap,
  * and Instant Offline Field Guest Mode (for areas with no cellular reception).
+ * Farmer-only: there is no role selection - every account is a grower.
  */
-import { authService } from '../firebase/authService.js';
+import { authService, DEFAULT_ROLE } from '../firebase/authService.js';
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -25,7 +26,6 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
   let verifiedEmail = null;
   let showPassword = false;
   let rememberMe = true;
-  let selectedRole = 'Farm Owner'; // 'Farm Owner' | 'Agronomist' | 'Field Tech'
   let bannerState = null; // { type: 'success' | 'error', message: string }
   let isSubmitting = false;
 
@@ -189,20 +189,6 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
                   </div>
                 </div>
 
-                <div>
-                  <label class="block text-xs font-bold text-[#1E462A] mb-1.5">Operational Role</label>
-                  <div class="grid grid-cols-3 gap-2">
-                    ${['Farm Owner', 'Agronomist', 'Field Tech'].map(r => `
-                      <button type="button" data-role="${r}" class="role-select-btn min-h-[46px] px-2 py-2 rounded-xl text-xs font-bold border transition text-center flex flex-col items-center justify-center cursor-pointer ${
-                        selectedRole === r 
-                          ? 'bg-[#1E462A] text-white border-[#1E462A] shadow-md shadow-emerald-950/20' 
-                          : 'bg-white text-stone-700 border-[#DDD5C7] hover:bg-stone-50'
-                      }">
-                        <span class="leading-tight">${r}</span>
-                      </button>
-                    `).join('')}
-                  </div>
-                </div>
               ` : ''}
 
               <!-- EMAIL ADDRESS FIELD (Sign In, Sign Up, Forgot Password) -->
@@ -367,15 +353,14 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
     if (offlineGuestBtn) {
       offlineGuestBtn.addEventListener('click', () => {
         try {
-          const guestRole = selectedRole === 'Field Tech' ? 'Field Operator' : selectedRole;
           const user = authService.signInAsOfflineGuest(
-            `Field Guest (${guestRole})`,
-            guestRole,
-            "Sonoma Valley Parcel"
+            `Field Guest`,
+            DEFAULT_ROLE,
+            ""
           );
           bannerState = {
             type: 'success',
-            message: `Logged in as Offline Field Guest (${guestRole}). Offline telemetry & valve commands active.`
+            message: `Logged in as Offline Field Guest. Offline telemetry & valve commands active.`
           };
           render();
           setTimeout(() => {
@@ -388,14 +373,6 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
         }
       });
     }
-
-    // Role selection in SIGN_UP
-    overlay.querySelectorAll('.role-select-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedRole = btn.getAttribute('data-role');
-        render();
-      });
-    });
 
     // Toggle password eye
     const togglePwdBtn = overlay.querySelector('#auth-toggle-pwd');
@@ -527,9 +504,8 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
             }, 600);
           } else if (mode === 'SIGN_UP') {
             const displayName = overlay.querySelector('#auth-name-input')?.value?.trim() || email.split('@')[0];
-            const farmName = overlay.querySelector('#auth-farm-input')?.value?.trim() || 'Sonoma Valley Parcel';
-            const mappedRole = selectedRole === 'Field Tech' ? 'Field Operator' : selectedRole;
-            const res = await authService.signUpWithEmail(email, password, displayName, farmName, mappedRole);
+            const farmName = overlay.querySelector('#auth-farm-input')?.value?.trim() || '';
+            const res = await authService.signUpWithEmail(email, password, displayName, farmName, DEFAULT_ROLE);
             if (res && res.success === false) throw new Error(res.message);
             const user = res.user || res;
             bannerState = { type: 'success', message: `Account created for ${displayName}! Welcome to AgriSpectra.` };

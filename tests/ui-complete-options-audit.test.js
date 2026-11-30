@@ -14,7 +14,7 @@
  *     - Auxiliary: Usage Analytics (Timeframe pills: Today, 7D, 30D, Season; CSV export generation & audit verification)
  *  2. Every Modal & Overlay (All 9 Modals / Drawers):
  *     - Modal 1: Onboarding Carousel (Next, Prev, Dot navigation, Skip intro, Get Started, Offline Guest mode)
- *     - Modal 2: Auth Modal (Tab switch, Inputs, Password visibility, Forgot password flow, Role selection, Google OAuth, Offline Field Guest)
+ *     - Modal 2: Auth Modal (Tab switch, Inputs, Password visibility, Forgot password flow, Google OAuth, Offline Field Guest)
  *     - Modal 3: Dashboard Bento Settings Modal (Toggle each of the 8 widgets, Reset Defaults, Cancel, Save Layout)
  *     - Modal 4: Telemetry Simulator Modal (MQTT stream toggle, Weather disturbances, Database reset, Done / Close)
  *     - Modal 5: Leaf Spectrometer Calibration Wizard (Dark current sweep, PTFE white disc step, Cancel, Complete & Return)
@@ -619,10 +619,8 @@ export function registerUICompleteOptionsAuditTests() {
       expect(authModal.textContent).toContain('Create Farm Workspace');
       expect(Boolean(authModal.querySelector('#auth-name-input'))).toBe(true);
 
-      // Select operational role
-      const agronomistRoleBtn = authModal.querySelector('.role-select-btn[data-role="Agronomist"]');
-      expect(Boolean(agronomistRoleBtn)).toBe(true);
-      agronomistRoleBtn.click();
+      // No role selector should exist - this app is farmer-only
+      expect(authModal.querySelector('.role-select-btn')).toBe(null);
 
       // Return to SignIn tab
       const signInTab = authModal.querySelector('#tab-mode-signin');
