@@ -141,7 +141,11 @@ export function registerCropZoneManagerTests() {
     });
 
     it('deletes a plot and triggers safe fallback selection', async () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - this test needs pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       let fallbackPlot = null;
       const modal = createCropZoneManagerModal({

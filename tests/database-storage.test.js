@@ -12,7 +12,11 @@ import { authService } from '../src/firebase/authService.js';
 export function registerDatabaseStorageTests() {
   describe('Database & Storage Architecture - Real-Time Plot CRUD & Reactive Synchronization', () => {
     it('creates a new plot with validation, auto-generated ID, and triggers real-time subscriber', async () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - this test needs pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       let subscriberPlots = [];
       let notificationCount = 0;
@@ -71,7 +75,8 @@ export function registerDatabaseStorageTests() {
     });
 
     it('updates an existing plot in real-time, modifying attributes and triggering listener', async () => {
-      mockFirestore.resetToDefault();
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       let latestPlots = [];
       const unsubscribe = firestoreService.subscribePlots((plots) => {
@@ -112,7 +117,8 @@ export function registerDatabaseStorageTests() {
     });
 
     it('deletes a plot from database, cleans up references, and triggers real-time listener', async () => {
-      mockFirestore.resetToDefault();
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       let latestPlots = [];
       const unsubscribe = firestoreService.subscribePlots((plots) => {
@@ -450,9 +456,10 @@ export function registerDatabaseStorageTests() {
       const farmDoc = await firestoreService.getFarm();
       expect(farmDoc.farmId).toBe(`farm_${newUserId}`);
 
+      // A newly registered farmer's chamber must start genuinely empty - no
+      // fabricated zones, crops, or sensor readings until they add their own.
       const plots = await firestoreService.getPlots();
-      expect(plots.length).toBe(1);
-      expect(plots[0].plotNumber).toBe(1);
+      expect(plots.length).toBe(0);
 
       // Verify persistence key is partition-isolated
       const storedChamber = localStorage.getItem(`agrispectra_offline_db_farm_${newUserId}`);

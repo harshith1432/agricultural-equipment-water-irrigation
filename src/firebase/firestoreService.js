@@ -359,7 +359,9 @@ export class FirestoreDataService {
         const plotsRef = collection(this.db, "farms", farmId, "plots");
         return onSnapshot(plotsRef, (snapshot) => {
           if (snapshot.empty) {
-            callback(mockFirestore.getChannelSnapshot('plots', farmId));
+            // Firestore has confirmed there are genuinely zero plots for this
+            // farm - show an empty list, never substitute fabricated demo data.
+            callback([]);
             return;
           }
           const plots = [];
@@ -641,7 +643,7 @@ export class FirestoreDataService {
         const q = query(scansRef, orderBy("timestamp", "desc"), limit(100));
         return onSnapshot(q, (snapshot) => {
           if (snapshot.empty) {
-            callback(mockFirestore.getChannelSnapshot('spectralScans', farmId));
+            callback([]);
             return;
           }
           const scans = [];
@@ -680,7 +682,7 @@ export class FirestoreDataService {
         const q = query(scansRef, orderBy("scannedAt", "desc"), limit(50));
         return onSnapshot(q, (snapshot) => {
           if (snapshot.empty) {
-            callback(mockFirestore.getChannelSnapshot('leafScans', farmId));
+            callback([]);
             return;
           }
           const scans = [];
@@ -899,7 +901,7 @@ export class FirestoreDataService {
         const q = query(logsRef, orderBy("timestamp", "desc"), limit(100));
         return onSnapshot(q, (snapshot) => {
           if (snapshot.empty) {
-            callback(mockFirestore.getChannelSnapshot('irrigationLogs', farmId));
+            callback([]);
             return;
           }
           const logs = [];
@@ -974,7 +976,7 @@ export class FirestoreDataService {
         const q = query(recsRef, orderBy("generatedAt", "desc"), limit(50));
         return onSnapshot(q, (snapshot) => {
           if (snapshot.empty) {
-            callback(mockFirestore.getChannelSnapshot('actionRecommendations', farmId));
+            callback([]);
             return;
           }
           const recs = [];

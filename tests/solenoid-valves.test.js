@@ -11,7 +11,11 @@ import { irrigationControllerAdapter, IrrigationControllerAdapter, VALVE_STATES 
 export function registerSolenoidValveTests() {
   describe('Solenoid Valve Latching - Bi-Stable Actuation & Pulse Polarity', () => {
     it('applies a positive +12V pulse to actuate latching solenoid to OPEN', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
       const plotId = 'plot-1';
       const durationMinutes = 25;
       const now = new Date();
@@ -93,7 +97,11 @@ export function registerSolenoidValveTests() {
 
   describe('Emergency 1-Tap Killswitch & Multi-Valve Isolation', () => {
     it('instantly shuts off all 6 gates simultaneously during hydraulic anomaly or manual killswitch', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       // Open gates G1, G3, and G5
       const openGates = ['plot-1', 'plot-3', 'plot-5'];
@@ -158,7 +166,11 @@ export function registerSolenoidValveTests() {
 
   describe('Scheduled Countdown Failsafe Watchdog', () => {
     it('detects and shuts off valves when countdown timer has elapsed', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
       const plotId = 'plot-2';
       const pastTime = new Date(Date.now() - 5000).toISOString(); // Expired 5 seconds ago
 

@@ -1027,7 +1027,11 @@ class ReactiveMockFirestore {
 
   getSeedDataForFarm(farmId) {
     const norm = this.normalizeFarmId(farmId);
-    if (norm === "farm-valley-1") return JSON.parse(JSON.stringify(SEED_CARLOS_FARM));
+    // "farm-valley-1" is a real user's actual working farm (it's the farm
+    // the admin dashboard, backend, and ESP32 device-assignment flow all
+    // operate on) - it must never be pre-filled with Carlos's fictional
+    // demo vineyard data. The explicitly-named "farm-carlos-valley-1" below
+    // is where that demo persona's data actually belongs.
     if (norm === "farm-carlos-valley-1") {
       const carlosSeed = JSON.parse(JSON.stringify(SEED_CARLOS_FARM));
       carlosSeed.farmId = "farm-carlos-valley-1";
@@ -1039,49 +1043,22 @@ class ReactiveMockFirestore {
     if (norm === "farm-mateo-hydraulic-3") return JSON.parse(JSON.stringify(SEED_MATEO_FARM));
     if (norm === "farm-guest-local-0") return JSON.parse(JSON.stringify(SEED_GUEST_FARM));
 
-    // Dynamic clean chamber for newly registered farmers
+    // Genuinely clean chamber for a newly registered/real farmer - no
+    // fabricated zones, growth curves, or sensor readings. `crops` is just
+    // a selectable reference catalog (not "your data"), so it's fine to
+    // keep populated; everything that would imply real field activity
+    // starts empty until the farmer actually adds it.
     return {
       farmId: norm,
       name: `Precision Agro Parcel (${norm.replace(/^farm[_-]/, '')})`,
-      totalArea: "1.00 Acre (1 Zone)",
+      totalArea: "0.00 Acre (0 Zones)",
       location: { latitude: 36.7783, longitude: -119.4179 },
       createdAt: new Date().toISOString(),
       ownerId: norm.replace(/^farm[_-]/, ''),
       managers: [norm.replace(/^farm[_-]/, '')],
       operators: [],
       members: [],
-      plots: {
-        [`plot-${norm}-1`]: {
-          id: `plot-${norm}-1`,
-          name: "Zone 1 - Primary Field Zone",
-          plotNumber: 1,
-          crop: "Potato Crop",
-          stage: "Vegetative",
-          targetVwcMin: 22.0,
-          targetVwcMax: 35.0,
-          plantAgeDays: 20,
-          totalCycleDays: 90,
-          daysToHarvest: 70,
-          areaHa: 1.0,
-          projectedYieldTons: 5.0,
-          currentHeightCm: 35,
-          growthRateData: [
-            { day: 0, heightCm: 0, label: "Day 0" },
-            { day: 15, heightCm: 25, label: "Day 15" },
-            { day: 30, heightCm: 45, label: "Day 30" },
-            { day: 60, heightCm: 70, label: "Day 60" },
-            { day: 90, heightCm: 85, label: "Day 90" }
-          ],
-          valve: { id: "G1", state: "CLOSED", flowRate: 480.0, timerEnd: null },
-          soilSensors: [
-            { probeId: "S1_10cm", depthCm: 10, vwc: 24.5, temperature: 22.5, salinityEc: 1.10, lastUpdated: new Date().toISOString() },
-            { probeId: "S1_30cm", depthCm: 30, vwc: 27.2, temperature: 21.0, salinityEc: 1.00, lastUpdated: new Date().toISOString() },
-            { probeId: "S1_50cm", depthCm: 50, vwc: 30.0, temperature: 20.0, salinityEc: 0.90, lastUpdated: new Date().toISOString() }
-          ],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        }
-      },
+      plots: {},
       leafScans: [],
       spectralScans: [],
       irrigationLogs: [],

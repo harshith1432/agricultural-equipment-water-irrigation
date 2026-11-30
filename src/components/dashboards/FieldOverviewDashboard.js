@@ -337,10 +337,21 @@ export function createFieldOverviewDashboard({
           </div>
 
           <div class="space-y-2.5">
-            ${plots.map(plot => {
+            ${plots.length === 0 ? `
+              <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-dashed border-slate-200 dark:border-slate-700 text-center">
+                <p class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('no_zones_yet', 'No zones yet')}</p>
+                <p class="text-[11px] text-slate-400 mt-1">${t('no_zones_yet_desc', 'Add your first irrigation zone to start monitoring and controlling a valve.')}</p>
+              </div>
+            ` : plots.map(plot => {
               const valve = valves.find(v => v.plotId === plot.id) || valves[0];
               const isOpen = valve?.state === VALVE_STATES.OPEN;
               const isSelected = plot.id === selectedPlotId;
+              const sensors = Array.isArray(plot.soilSensors) ? plot.soilSensors : [];
+              const avgVwc = sensors.length
+                ? sensors.reduce((sum, s) => sum + (Number(s.vwc) || 0), 0) / sensors.length
+                : null;
+              const vwcMax = Number(plot.targetVwcMax) || 40;
+              const vwcPct = avgVwc !== null ? Math.min(100, Math.round((avgVwc / vwcMax) * 100)) : 0;
 
               return `
                 <div 
@@ -392,9 +403,9 @@ export function createFieldOverviewDashboard({
                     <span class="text-slate-500">${t('root_zone_vwc', 'Root-zone VWC:')}</span>
                     <div class="flex items-center gap-2">
                       <div class="w-24 h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                        <div class="h-full bg-[#0E5431] rounded-full" style="width: 70%"></div>
+                        <div class="h-full bg-[#0E5431] rounded-full" style="width: ${vwcPct}%"></div>
                       </div>
-                      <span class="font-mono font-bold text-slate-800 dark:text-white">28.5%</span>
+                      <span class="font-mono font-bold text-slate-800 dark:text-white">${avgVwc !== null ? avgVwc.toFixed(1) + '%' : t('no_sensor_data', 'No sensor yet')}</span>
                     </div>
                   </div>
                 </div>

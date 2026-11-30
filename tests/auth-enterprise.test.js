@@ -180,7 +180,10 @@ export function registerAuthEnterpriseTests() {
     });
 
     it('fetches aggregated usage statistics (liters today/all-time, cycles, leaf scans, vitality)', async () => {
-      const stats = await firestoreService.getAggregatedStats('farm-valley-1');
+      // farm-valley-1 is a real user's farm now (intentionally empty until
+      // they add their own data) - this test needs a farm with fixture
+      // data pre-populated, which is what farm-carlos-valley-1 is for.
+      const stats = await firestoreService.getAggregatedStats('farm-carlos-valley-1');
       expect(typeof stats.totalLitersDeliveredToday).toBe('number');
       expect(typeof stats.totalLitersDeliveredAllTime).toBe('number');
       expect(stats.totalLitersDeliveredAllTime).toBeGreaterThanOrEqual(stats.totalLitersDeliveredToday);

@@ -186,11 +186,23 @@ export function createSettingsView({
         <div class="space-y-3 text-xs">
           <div>
             <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('full_name_label', 'Full Name')}</label>
-            <input 
-              type="text" 
-              id="profile-name-input" 
-              value="${user.displayName || ''}" 
-              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500" 
+            <input
+              type="text"
+              id="profile-name-input"
+              value="${user.displayName || ''}"
+              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('grower_id_label', 'Grower ID')}</label>
+            <input
+              type="text"
+              id="profile-grower-id-input"
+              value="${user.uid ? ('GRW-' + String(user.uid).slice(0, 10).toUpperCase()) : '—'}"
+              readonly
+              title="${t('grower_id_readonly_hint', 'System-assigned - not editable')}"
+              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 text-xs font-mono font-medium cursor-not-allowed"
             />
           </div>
 
@@ -210,7 +222,8 @@ export function createSettingsView({
               <input 
                 type="text" 
                 id="profile-farm-input" 
-                value="${user.farmName || 'Sonoma Valley Parcel'}" 
+                value="${user.farmName || ''}"
+                placeholder="${t('farm_parcel_placeholder', 'Not set yet')}"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500" 
               />
             </div>

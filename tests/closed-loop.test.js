@@ -10,7 +10,11 @@ import { mockFirestore } from '../src/firebase/mockFirestore.js';
 export function registerClosedLoopTests() {
   describe('Closed-Loop Synergy - Cross-Validation & Smart Recommendation Triggers', () => {
     it('triggers a PENDING recommendation when leaf stress is confirmed by soil deficit', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       // Plot 2 initial state: Tomato with low soil moisture (13.8% topsoil, avg ~17.6%)
       // Target min is 20.0%, valve is CLOSED
@@ -50,7 +54,11 @@ export function registerClosedLoopTests() {
     });
 
     it('suppresses false irrigation trigger when leaf is stressed but soil moisture is ADEQUATE/HIGH', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       // Set Plot 1 soil moisture high (32% VWC, well above targetVwcMin 22%)
       mockFirestore.updatePlot('plot-1', {
@@ -77,7 +85,11 @@ export function registerClosedLoopTests() {
     });
 
     it('suppresses recommendation when target valve is already OPEN', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
 
       // Open Gate 2
       mockFirestore.updatePlot('plot-2', {
@@ -109,7 +121,11 @@ export function registerClosedLoopTests() {
 
   describe('Recommendation Lifecycle - Approval and Execution', () => {
     it('transitions recommendation from PENDING to APPROVED and EXECUTED', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
       const recs = mockFirestore.getChannelSnapshot('actionRecommendations');
       const rec = recs.find(r => r.status === 'PENDING');
       expect(rec).toBeTruthy();
@@ -148,7 +164,11 @@ export function registerClosedLoopTests() {
     });
 
     it('allows operator to DISMISS recommendation with justification', () => {
-      mockFirestore.resetToDefault();
+      // farm-valley-1 (the default/unset farm) is a real user's farm now and
+      // starts intentionally empty - these tests need pre-populated plots,
+      // which is what the farm-carlos-valley-1 fixture farm is for.
+      mockFirestore.resetToDefault('farm-carlos-valley-1');
+      mockFirestore.currentFarmId = 'farm-carlos-valley-1';
       const recs = mockFirestore.getChannelSnapshot('actionRecommendations');
       const rec = recs[0];
 
