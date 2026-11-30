@@ -9,6 +9,15 @@ export const LEGACY_STORAGE_KEY = "AGRISPECTRA_FIRESTORE_DATA_V2";
 const STORAGE_KEY = PRIMARY_STORAGE_KEY;
 export const USER_PREFS_STORAGE_KEY = "agrispectra_user_prefs";
 
+// Bump this whenever the *shape or intent* of seeded/default data changes -
+// e.g. when farm-valley-1 stopped being fabricated demo content. A device
+// that already has an older cached chamber in localStorage (from before
+// this fix) would otherwise keep serving that stale fake data forever,
+// since loadData() normally trusts whatever's already cached over
+// re-deriving fresh seed data. Any cached chamber stamped with an older
+// version is discarded and regenerated on next load instead.
+const SEED_SCHEMA_VERSION = 2;
+
 /**
  * Generates an authoritative 76-band reflectance array (350nm to 1100nm in 10nm increments)
  * bounded strictly within [0.0 ... 1.0]. Models standard plant chlorophyll reflectance peak
@@ -1087,6 +1096,12 @@ class ReactiveMockFirestore {
         const stored = localStorage.getItem(key);
         if (stored) {
           const parsed = JSON.parse(stored);
+          if (parsed.__seedVersion !== SEED_SCHEMA_VERSION) {
+            // Stale cache from before a seed-data fix (e.g. still holding
+            // fabricated demo zones for a real farm) - discard and
+            // regenerate fresh instead of trusting it.
+            return this.getSeedDataForFarm(normId);
+          }
           if (!parsed.crops || Object.keys(parsed.crops).length === 0) {
             parsed.crops = this.getSeedDataForFarm(normId).crops;
           }
@@ -1103,6 +1118,9 @@ class ReactiveMockFirestore {
           const legacy = localStorage.getItem(PRIMARY_STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
           if (legacy) {
             const parsed = JSON.parse(legacy);
+            if (parsed.__seedVersion !== SEED_SCHEMA_VERSION) {
+              return this.getSeedDataForFarm(normId);
+            }
             if (!parsed.crops || Object.keys(parsed.crops).length === 0) {
               parsed.crops = JSON.parse(JSON.stringify(PRESEEDED_CROPS));
             }
@@ -1125,6 +1143,7 @@ class ReactiveMockFirestore {
     try {
       if (typeof localStorage !== 'undefined') {
         const payload = this.farmsData[normId] || this.getSeedDataForFarm(normId);
+        payload.__seedVersion = SEED_SCHEMA_VERSION;
         const serialized = JSON.stringify(payload);
         // Isolated partition key
         localStorage.setItem(`agrispectra_offline_db_${normId}`, serialized);

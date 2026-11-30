@@ -22,15 +22,8 @@ export function createUsageAnalyticsView({
 
   let timeframe = '7d'; // 'today' | '7d' | '30d' | 'season'
 
-  // Standard mock baseline history if none provided
-  const defaultScanHistory = scanHistory.length > 0 ? scanHistory : [
-    { timestamp: new Date(Date.now() - 3600000 * 2).toISOString(), plotId: 'plot-1', crop: 'Heirloom Potato', vitality: 82, ndvi: 0.74, lwi: 0.91, nitrogen: 'Optimal (0 kg/ac)' },
-    { timestamp: new Date(Date.now() - 3600000 * 6).toISOString(), plotId: 'plot-2', crop: 'Drip Tomatoes', vitality: 64, ndvi: 0.58, lwi: 0.81, nitrogen: 'Deficit (14.5 kg/ac)' },
-    { timestamp: new Date(Date.now() - 3600000 * 18).toISOString(), plotId: 'plot-3', crop: 'Bell Peppers', vitality: 78, ndvi: 0.69, lwi: 0.88, nitrogen: 'Optimal (0 kg/ac)' },
-    { timestamp: new Date(Date.now() - 3600000 * 30).toISOString(), plotId: 'plot-4', crop: 'Sweet Corn', vitality: 55, ndvi: 0.49, lwi: 0.76, nitrogen: 'Severe Deficit (22.5 kg/ac)' },
-    { timestamp: new Date(Date.now() - 3600000 * 48).toISOString(), plotId: 'plot-5', crop: 'Carrots', vitality: 88, ndvi: 0.81, lwi: 0.93, nitrogen: 'Optimal (0 kg/ac)' },
-    { timestamp: new Date(Date.now() - 3600000 * 72).toISOString(), plotId: 'plot-6', crop: 'Strawberries', vitality: 71, ndvi: 0.62, lwi: 0.85, nitrogen: 'Moderate (6.0 kg/ac)' }
-  ];
+  // No seeded baseline - an empty scan history means the grower hasn't run any scans yet.
+  const defaultScanHistory = scanHistory;
 
   function getZoneUsageData() {
     const valves = irrigationControllerAdapter.getAllValves();
@@ -38,9 +31,9 @@ export function createUsageAnalyticsView({
 
     return plots.map((plot, idx) => {
       const valve = valves.find(v => v.plotId === plot.id) || valves[idx] || {};
-      const baseLiters = plot.totalLitersDelivered || (320 + idx * 75);
+      const baseLiters = Number(plot.totalLitersDelivered) || 0;
       const deliveredLiters = Math.round(baseLiters * (timeframe === 'today' ? 1 : multiplier * 0.18));
-      const cycles = Math.round((valve.cycleCount || (14 + idx * 6)) * (timeframe === 'today' ? 1 : multiplier * 0.22));
+      const cycles = Math.round((Number(valve.cycleCount) || 0) * (timeframe === 'today' ? 1 : multiplier * 0.22));
 
       return {
         zoneNumber: plot.plotNumber || (idx + 1),
@@ -48,8 +41,8 @@ export function createUsageAnalyticsView({
         crop: plot.crop || `Zone ${idx + 1}`,
         deliveredLiters,
         cycles,
-        avgFlowLph: valve.calibratedFlowLph || 480,
-        valveHealth: cycles > 80000 ? 'Service Recommended' : 'Optimal (99.8%)'
+        avgFlowLph: valve.calibratedFlowLph || 0,
+        valveHealth: cycles === 0 ? 'No Cycles Yet' : (cycles > 80000 ? 'Service Recommended' : 'Optimal (99.8%)')
       };
     });
   }
@@ -61,7 +54,7 @@ export function createUsageAnalyticsView({
     let csv = `AGRISPECTRA FLOW & FIELD - PRECISION USAGE & IRRIGATION AUDIT REPORT\n`;
     csv += `Generated At,${new Date().toISOString()}\n`;
     csv += `Timeframe Scope,${timeframe.toUpperCase()}\n`;
-    csv += `Mainline Pressure,${telemetryMetrics.mainlinePressureBar || 2.42} Bar\n\n`;
+    csv += `Mainline Pressure,${telemetryMetrics.mainlinePressureBar || 0} Bar\n\n`;
 
     csv += `--- CUMULATIVE WATER VOLUME & VALVE CYCLES PER ZONE ---\n`;
     csv += `Zone,Plot ID,Crop,Delivered Water (Liters),Delivered Water (m³),Valve Latch Cycles,Calibrated Flow (L/hr),Solenoid Status\n`;
@@ -229,7 +222,7 @@ export function createUsageAnalyticsView({
 
           <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800">
             <span class="text-[10px] text-slate-400 block">${t('mainline_dynamic_pressure', 'Mainline Dynamic Pressure')}</span>
-            <span class="font-bold font-mono text-slate-800 dark:text-white mt-0.5 block">${telemetryMetrics.mainlinePressureBar || 2.42} Bar</span>
+            <span class="font-bold font-mono text-slate-800 dark:text-white mt-0.5 block">${telemetryMetrics.mainlinePressureBar ? `${telemetryMetrics.mainlinePressureBar} Bar` : '—'}</span>
             <span class="text-[9.5px] text-emerald-600 font-mono">${t('pressure_nominal_range', 'Nominal (1.8 - 3.0 Bar)')}</span>
           </div>
         </div>
@@ -246,7 +239,12 @@ export function createUsageAnalyticsView({
         </div>
 
         <div class="space-y-2">
-          ${defaultScanHistory.map(s => {
+          ${defaultScanHistory.length === 0 ? `
+            <div class="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center">
+              <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('no_scans_yet', 'No scans yet')}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${t('no_scans_yet_desc', 'Run a leaf scan to see it here.')}</p>
+            </div>
+          ` : defaultScanHistory.map(s => {
             const timeStr = new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             return `
               <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">

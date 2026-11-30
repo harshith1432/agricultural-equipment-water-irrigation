@@ -28,7 +28,6 @@ export function createFarmOwnerDashboard({
   const container = document.createElement('div');
   container.className = "space-y-6 animate-fadeIn";
 
-  const totalPlots = plots.length || 6;
   const activeValves = plots.filter(p => p.valve?.state === 'OPEN').length;
 
   // Farm-wide averages
@@ -44,11 +43,11 @@ export function createFarmOwnerDashboard({
     });
   });
 
-  const avgVwc = sensorCount > 0 ? (totalVwc / sensorCount).toFixed(1) : "25.2";
-  const consumedLiters = telemetryMetrics.consumedLitersToday || 1845;
-  const dailyBudgetLiters = 3000;
-  const budgetPercent = Math.min(100, Math.round((consumedLiters / dailyBudgetLiters) * 100));
-  const estimatedSavingsLiters = Math.max(850, Math.round(consumedLiters * 0.42));
+  const avgVwc = sensorCount > 0 ? (totalVwc / sensorCount).toFixed(1) : null;
+  const consumedLiters = Number(telemetryMetrics.consumedLitersToday) || 0;
+  const dailyBudgetLiters = Number(telemetryMetrics.dailyBudgetLiters) || 3000;
+  const budgetPercent = dailyBudgetLiters > 0 ? Math.min(100, Math.round((consumedLiters / dailyBudgetLiters) * 100)) : 0;
+  const estimatedSavingsLiters = Math.round(consumedLiters * 0.42);
   const estimatedDollarSavings = (estimatedSavingsLiters * 0.038).toFixed(2); // ~$0.038/liter agronomic value
 
   // Count zones with stress (<18% moisture)
@@ -74,13 +73,13 @@ export function createFarmOwnerDashboard({
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30 uppercase tracking-widest">
               Executive View
             </span>
-            <span class="text-xs text-emerald-200/80 font-mono font-medium">1.00 Acre Drip Parcel • Sonoma Valley</span>
+            <span class="text-xs text-emerald-200/80 font-mono font-medium">${plots.length} Zone${plots.length === 1 ? '' : 's'} Under Management</span>
           </div>
           <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight font-sans text-white">
             Farm Owner Executive Dashboard
           </h1>
           <p class="text-xs sm:text-sm text-emerald-100/80 mt-1 max-w-2xl font-medium">
-            Real-time financial resource allocation, water conservation accounting, and closed-loop agronomic yields across all 6 zones.
+            Real-time financial resource allocation, water conservation accounting, and closed-loop agronomic yields across your ${plots.length === 0 ? '' : 'active '}zones.
           </p>
         </div>
 
@@ -185,12 +184,12 @@ export function createFarmOwnerDashboard({
           </div>
           <div class="mt-2 text-xs text-stone-600 dark:text-slate-300 font-medium">
             <span>Average Soil Moisture: </span>
-            <span class="font-bold text-emerald-600 dark:text-emerald-400 font-mono">${avgVwc}% VWC</span>
+            <span class="font-bold text-emerald-600 dark:text-emerald-400 font-mono">${avgVwc !== null ? `${avgVwc}% VWC` : 'No sensor data'}</span>
           </div>
         </div>
         <div class="mt-4 pt-3 border-t border-stone-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-stone-500 dark:text-slate-400">
           <span>Active Canopy Surveillance</span>
-          <span class="font-bold text-stone-800 dark:text-slate-200 font-mono">6 of 6 Zones</span>
+          <span class="font-bold text-stone-800 dark:text-slate-200 font-mono">${plots.length} Zone${plots.length === 1 ? '' : 's'} Monitored</span>
         </div>
       </div>
 
@@ -207,11 +206,11 @@ export function createFarmOwnerDashboard({
           </div>
           <div class="flex items-baseline gap-2">
             <span class="text-3xl font-extrabold tracking-tight text-stone-900 dark:text-white font-mono">${activeValves}</span>
-            <span class="text-xs text-stone-500 dark:text-slate-400">/ 6 Active Valves</span>
+            <span class="text-xs text-stone-500 dark:text-slate-400">/ ${plots.length} Active Valves</span>
           </div>
           <div class="mt-2 text-xs text-stone-600 dark:text-slate-300 font-medium">
             <span>Line Pressure: </span>
-            <span class="font-bold text-stone-800 dark:text-white font-mono">${telemetryMetrics.mainlinePressureBar || 2.42} Bar</span>
+            <span class="font-bold text-stone-800 dark:text-white font-mono">${telemetryMetrics.mainlinePressureBar ? `${telemetryMetrics.mainlinePressureBar} Bar` : 'No data'}</span>
           </div>
         </div>
         <div class="mt-4 pt-3 border-t border-stone-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-stone-500 dark:text-slate-400">
@@ -271,7 +270,7 @@ export function createFarmOwnerDashboard({
       </div>
     ` : ''}
 
-    <!-- 6-Zone 1-Acre Field Status Summary Matrix -->
+    <!-- Field Status Summary Matrix -->
     <div class="bg-white dark:bg-slate-850 rounded-3xl p-6 border border-stone-200 dark:border-slate-750 shadow-md">
       <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div>
@@ -279,7 +278,7 @@ export function createFarmOwnerDashboard({
             <svg class="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/>
             </svg>
-            1-Acre 6-Zone Field Status Matrix
+            Field Status Matrix
           </h2>
           <p class="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
             Operational snapshot of crop varieties, multi-depth moisture levels, and solenoid gate status.
@@ -291,20 +290,28 @@ export function createFarmOwnerDashboard({
         </div>
       </div>
 
+      ${plots.length === 0 ? `
+        <div class="rounded-2xl border border-dashed border-stone-300 dark:border-slate-700 p-8 text-center">
+          <p class="text-sm font-bold text-stone-700 dark:text-slate-300">No zones yet</p>
+          <p class="text-xs text-stone-400 dark:text-slate-500 mt-1">Add your first irrigation zone to start monitoring crops and controlling valves.</p>
+        </div>
+      ` : `
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         ${plots.map(plot => {
-          let plotAvgVwc = 25.0;
+          let plotAvgVwc = null;
           if (plot.soilSensors && plot.soilSensors.length > 0) {
             const sum = plot.soilSensors.reduce((a, s) => a + Number(s.vwc), 0);
             plotAvgVwc = Number((sum / plot.soilSensors.length).toFixed(1));
           }
           const isOpen = plot.valve?.state === 'OPEN';
-          const moistureStatus = plotAvgVwc >= 22 ? 'OPTIMAL' : (plotAvgVwc >= 18 ? 'MODERATE' : 'DEFICIT');
-          const statusBadgeColor = moistureStatus === 'OPTIMAL' 
+          const moistureStatus = plotAvgVwc === null ? 'NO DATA' : (plotAvgVwc >= 22 ? 'OPTIMAL' : (plotAvgVwc >= 18 ? 'MODERATE' : 'DEFICIT'));
+          const statusBadgeColor = moistureStatus === 'OPTIMAL'
             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-300'
-            : (moistureStatus === 'MODERATE' 
+            : (moistureStatus === 'MODERATE'
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300'
-              : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-300 animate-pulse');
+              : (moistureStatus === 'NO DATA'
+                ? 'bg-stone-100 text-stone-500 dark:bg-slate-800 dark:text-slate-400 border-stone-300'
+                : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-300 animate-pulse'));
 
           return `
             <div class="p-4 rounded-2xl border border-stone-200 dark:border-slate-700/80 bg-stone-50/60 dark:bg-slate-800/60 hover:border-emerald-500/50 transition-all flex flex-col justify-between">
@@ -328,15 +335,15 @@ export function createFarmOwnerDashboard({
                 <div class="grid grid-cols-3 gap-1.5 my-3 py-2 px-2.5 rounded-xl bg-white dark:bg-slate-850 border border-stone-200 dark:border-slate-700 text-center text-xs">
                   <div>
                     <div class="text-[10px] text-stone-400 font-mono">10cm</div>
-                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[0]?.vwc || '24.2'}%</div>
+                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[0]?.vwc !== undefined ? plot.soilSensors[0].vwc + '%' : '—'}</div>
                   </div>
                   <div>
                     <div class="text-[10px] text-stone-400 font-mono">30cm</div>
-                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[1]?.vwc || '26.1'}%</div>
+                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[1]?.vwc !== undefined ? plot.soilSensors[1].vwc + '%' : '—'}</div>
                   </div>
                   <div>
                     <div class="text-[10px] text-stone-400 font-mono">50cm</div>
-                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[2]?.vwc || '28.0'}%</div>
+                    <div class="font-bold text-stone-800 dark:text-slate-100 font-mono">${plot.soilSensors?.[2]?.vwc !== undefined ? plot.soilSensors[2].vwc + '%' : '—'}</div>
                   </div>
                 </div>
 
@@ -346,7 +353,7 @@ export function createFarmOwnerDashboard({
                     <span class="w-2 h-2 rounded-full ${isOpen ? 'bg-emerald-500 animate-ping' : 'bg-stone-400'}"></span>
                     <span class="font-mono font-bold">${plot.valve?.id || 'G' + plot.plotNumber}: ${isOpen ? 'OPEN' : 'CLOSED'}</span>
                   </div>
-                  <span class="font-mono text-[11px] text-stone-500">${plot.totalLitersDelivered || 310} L total</span>
+                  <span class="font-mono text-[11px] text-stone-500">${Number(plot.totalLitersDelivered) || 0} L total</span>
                 </div>
               </div>
 
@@ -361,6 +368,7 @@ export function createFarmOwnerDashboard({
           `;
         }).join('')}
       </div>
+      `}
     </div>
 
     <!-- Crop Ripening & Yield Forecast Table -->
@@ -374,11 +382,14 @@ export function createFarmOwnerDashboard({
             Canopy spectral indices model projected harvest windows and fertilizer requirements.
           </p>
         </div>
-        <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-          Urea Balance: 36.5 kg total
-        </span>
       </div>
 
+      ${plots.length === 0 ? `
+        <div class="rounded-2xl border border-dashed border-stone-300 dark:border-slate-700 p-8 text-center">
+          <p class="text-sm font-bold text-stone-700 dark:text-slate-300">No crops to forecast yet</p>
+          <p class="text-xs text-stone-400 dark:text-slate-500 mt-1">Add a zone and run leaf/soil scans to unlock harvest and fertilizer forecasts.</p>
+        </div>
+      ` : `
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs">
           <thead>
@@ -392,87 +403,25 @@ export function createFarmOwnerDashboard({
             </tr>
           </thead>
           <tbody class="divide-y divide-stone-100 dark:divide-slate-800 font-medium">
+            ${plots.map(plot => `
             <tr>
               <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Plot 1: Bell Peppers
+                Plot ${plot.plotNumber}: ${escapeHtml(plot.crop || 'Unassigned')}
               </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Fruit Formation</td>
-              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">58% Ripening</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">~24 Days</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">6.0 kg/acre Urea (Maintenance)</td>
+              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">${escapeHtml(plot.stage || 'Not yet analyzed')}</td>
+              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">Pending Analysis</td>
+              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">—</td>
+              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">Run a leaf scan for a prescription</td>
               <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">ON TRACK</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-stone-100 text-stone-600 dark:bg-slate-800 dark:text-slate-400">AWAITING SCAN</span>
               </td>
             </tr>
-            <tr>
-              <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-amber-500"></span>
-                Plot 2: Heirloom Drip Tomatoes
-              </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Fruit Sizing & Ripening</td>
-              <td class="py-3 px-3 font-mono font-bold text-amber-600 dark:text-amber-400">77% Ripening</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">~9 Days (Urgent)</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">14.5 kg/acre Urea (Moderate)</td>
-              <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">WATER STRESS</span>
-              </td>
-            </tr>
-            <tr>
-              <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Plot 3: Sweet Corn (Golden Bantam)
-              </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Silking & Tasseling</td>
-              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">42% Ripening</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">~31 Days</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">0.0 kg/acre (Optimal)</td>
-              <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">OPTIMAL</span>
-              </td>
-            </tr>
-            <tr>
-              <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Plot 4: Romaine Lettuce
-              </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Head Formation</td>
-              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">84% Maturity</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">~6 Days</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">8.0 kg/acre Calcium Nitrate</td>
-              <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">HARVEST READY</span>
-              </td>
-            </tr>
-            <tr>
-              <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Plot 5: Strawberries (Albion Everbearing)
-              </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Continuous Berry Ripening</td>
-              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">65% Brix Target</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">Ongoing (Every 3 Days)</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">4.0 kg/acre Potassium</td>
-              <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">OPTIMAL</span>
-              </td>
-            </tr>
-            <tr>
-              <td class="py-3 px-3 font-bold text-stone-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                Plot 6: Wine Grapes (Cabernet Sauvignon)
-              </td>
-              <td class="py-3 px-3 text-stone-600 dark:text-slate-300">Véraison (Berry Softening)</td>
-              <td class="py-3 px-3 font-mono font-bold text-stone-800 dark:text-slate-200">22.4° Brix</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300 font-mono">~18 Days</td>
-              <td class="py-3 px-3 text-stone-700 dark:text-slate-300">Water Deficit Deficit Strategy</td>
-              <td class="py-3 px-3 text-right">
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">REGULATED</span>
-              </td>
-            </tr>
+            `).join('')}
           </tbody>
         </table>
       </div>
+      `}
     </div>
   `;
 
@@ -517,16 +466,16 @@ function exportFarmAuditCSV(plots, telemetryMetrics) {
   const timestamp = new Date().toISOString();
   let csv = `AgriSpectra Flow & Field - Farm Executive Audit Report\n`;
   csv += `Generated At: ${timestamp}\n`;
-  csv += `Mainline Pressure: ${telemetryMetrics.mainlinePressureBar || 2.42} Bar\n`;
-  csv += `Total Consumed Today: ${telemetryMetrics.consumedLitersToday || 1845} Liters\n\n`;
+  csv += `Mainline Pressure: ${telemetryMetrics.mainlinePressureBar || 0} Bar\n`;
+  csv += `Total Consumed Today: ${telemetryMetrics.consumedLitersToday || 0} Liters\n\n`;
   csv += `Zone,Gate,Crop,Growth Stage,Soil 10cm (%),Soil 30cm (%),Soil 50cm (%),Valve State,Delivered Liters\n`;
 
   plots.forEach(p => {
-    const s10 = p.soilSensors?.[0]?.vwc || '24.2';
-    const s30 = p.soilSensors?.[1]?.vwc || '26.1';
-    const s50 = p.soilSensors?.[2]?.vwc || '28.0';
+    const s10 = p.soilSensors?.[0]?.vwc ?? '';
+    const s30 = p.soilSensors?.[1]?.vwc ?? '';
+    const s50 = p.soilSensors?.[2]?.vwc ?? '';
     const valveState = p.valve?.state || 'CLOSED';
-    const liters = p.totalLitersDelivered || 310;
+    const liters = Number(p.totalLitersDelivered) || 0;
     csv += `Plot ${p.plotNumber},${p.valve?.id || 'G' + p.plotNumber},"${p.crop}","${p.stage}",${s10},${s30},${s50},${valveState},${liters}\n`;
   });
 

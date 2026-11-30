@@ -67,6 +67,11 @@ export class IrrigationControllerAdapter {
     // Dynamic Valve Map: key is valveId (string), value is ValveState object
     this.valves = new Map();
 
+    // True while an emergencyAllStop() sweep is in progress - blocks any
+    // concurrent openValve() so a safety-default auto-open can't race past
+    // the kill switch and leave a valve open.
+    this.emergencyStopEngaged = false;
+
     // Multi-slot irrigation schedules: key is valveId, value is Array<ScheduleSlot>
     this.schedules = new Map();
 
@@ -401,6 +406,10 @@ export class IrrigationControllerAdapter {
       return { success: true, message: 'Valve is already open', valve };
     }
 
+    if (this.emergencyStopEngaged) {
+      return { success: false, blockedBySafety: true, reason: 'EMERGENCY_STOP_ENGAGED', message: 'Cannot open a valve while Emergency All-Stop is engaged.', valve };
+    }
+
     // Step 1: Send +12V pulse actuation command with ACK protocol
     const pulseResult = await this._sendPulseActuation({
       valveId,
@@ -408,6 +417,10 @@ export class IrrigationControllerAdapter {
       polarity: 'POSITIVE',
       durationMs: CONTROLLER_DEFAULTS.PULSE_DURATION_MS
     });
+
+    if (this.emergencyStopEngaged) {
+      return { success: false, blockedBySafety: true, reason: 'EMERGENCY_STOP_ENGAGED', message: 'Cannot open a valve while Emergency All-Stop is engaged.', valve };
+    }
 
     if (!pulseResult.ack) {
       valve.state = VALVE_STATES.FAULT;
@@ -534,6 +547,10 @@ export class IrrigationControllerAdapter {
     console.warn(`[IrrigationController] EMERGENCY ALL-STOP INITIATED: ${reason}`);
     const results = [];
 
+    // Block any concurrent openValve() (e.g. a pending pipe-burst safety
+    // auto-open) from racing past this sweep and leaving a valve open.
+    this.emergencyStopEngaged = true;
+
     const openValves = Array.from(this.valves.values()).filter(v => v.state === VALVE_STATES.OPEN || v.state === VALVE_STATES.FAULT);
 
     await Promise.all(openValves.map(async (valve) => {
@@ -547,6 +564,13 @@ export class IrrigationControllerAdapter {
         results.push({ valveId: valve.id, success: false, error: err.message });
       }
     }));
+
+    // Stay latched briefly past the closing sweep so any openValve() pulse
+    // that was already mid-flight when the stop was triggered has time to
+    // resolve and see the flag before it's lifted (closes the race instead
+    // of just narrowing it).
+    await new Promise(resolve => setTimeout(resolve, CONTROLLER_DEFAULTS.PULSE_DURATION_MS + 50));
+    this.emergencyStopEngaged = false;
 
     this._recomputeMainlineTelemetry();
 

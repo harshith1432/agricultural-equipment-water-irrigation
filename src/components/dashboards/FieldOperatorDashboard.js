@@ -32,10 +32,10 @@ export function createFieldOperatorDashboard({
   container.className = "space-y-6 animate-fadeIn";
 
   const activeValves = plots.filter(p => p.valve?.state === 'OPEN').length;
-  const pressure = telemetryMetrics.mainlinePressureBar || 2.42;
+  const pressure = telemetryMetrics.mainlinePressureBar || 0;
   const isOverpressure = pressure > 3.0;
   const activeFlow = telemetryMetrics.activeFlowLph || (activeValves * 480);
-  const consumedToday = telemetryMetrics.consumedLitersToday || 1845;
+  const consumedToday = telemetryMetrics.consumedLitersToday || 0;
 
   // 1. Top Hydraulic Command Banner
   const banner = document.createElement('div');

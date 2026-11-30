@@ -20,6 +20,7 @@ import { createPlotCanvas6Zone } from '../PlotCanvas6Zone.js';
 import { createClosedLoopSynergySection } from '../ClosedLoopSynergyCard.js';
 import { locationService } from '../../services/locationService.js';
 import { openGPSPermissionModal } from '../GPSPermissionModal.js';
+import { authService } from '../../firebase/authService.js';
 
 function stripLeadingPlus(text) {
   if (!text) return '';
@@ -50,9 +51,13 @@ export function createFieldOverviewDashboard({
 
       const valves = irrigationControllerAdapter.getAllValves ? irrigationControllerAdapter.getAllValves() : [];
       const openValvesCount = valves.filter(v => v.state === VALVE_STATES.OPEN).length;
-      const pressure = telemetryMetrics.mainlinePressureBar || 2.42;
-      const consumedLiters = telemetryMetrics.consumedLitersToday || 1845;
+      const pressure = telemetryMetrics.mainlinePressureBar || 0;
+      const consumedLiters = telemetryMetrics.consumedLitersToday || 0;
       const activeFlow = telemetryMetrics.activeFlowLph || (openValvesCount * 480);
+      const currentUser = authService.getCurrentUser ? authService.getCurrentUser() : null;
+      const parcelTitle = currentUser?.farmName
+        ? `${currentUser.farmName} (${plots.length} Zone${plots.length === 1 ? '' : 's'})`
+        : t('dash_parcel_title_generic', `My Farm (${plots.length} Zone${plots.length === 1 ? '' : 's'})`);
 
       const location = locationService.getLocation();
       const weather = locationService.getWeather();
@@ -65,7 +70,7 @@ export function createFieldOverviewDashboard({
         <div class="flex items-center gap-2">
           <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <h2 class="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            ${t('dash_parcel_title', 'Sonoma Valley Parcel (1 Acre)')}
+            ${parcelTitle}
           </h2>
         </div>
 
@@ -87,7 +92,7 @@ export function createFieldOverviewDashboard({
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 min-w-0">
               ${icon('mapPin', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
-              <span class="text-xs font-bold tracking-tight truncate">${location.displayName || t('parcel_location_name', 'Chateauneuf-du-Pape • Sonoma')}</span>
+              <span class="text-xs font-bold tracking-tight truncate">${location.displayName || t('parcel_location_unset', 'Location not set')}</span>
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">

@@ -47,45 +47,33 @@ export function createIrrigationManagementView({
   // Track status transitions: 'IDLE' | 'COMMAND_SENT' | 'ACKNOWLEDGED' | 'ON' | 'OFF' | 'FAULT'
   const valveStatusPills = new Map();
 
-  // Initialize controller with default 6 farm valves if missing
-  const defaultValves = [
-    { id: 'valve-1', gateIdentifier: 'G1', name: 'Zone 1 - Tuber Sprinklers', plotId: 'plot-1', nominalFlowRateLph: 450, state: VALVE_STATES.OPEN },
-    { id: 'valve-2', gateIdentifier: 'G2', name: 'Zone 2 - Heirloom Tomato Drip', plotId: 'plot-2', nominalFlowRateLph: 420 },
-    { id: 'valve-3', gateIdentifier: 'G3', name: 'Zone 3 - Sweet Bell Pepper Micro-Jets', plotId: 'plot-3', nominalFlowRateLph: 380 },
-    { id: 'valve-4', gateIdentifier: 'G4', name: 'Zone 4 - Sweet Corn Furrow Drip', plotId: 'plot-4', nominalFlowRateLph: 520 },
-    { id: 'valve-5', gateIdentifier: 'G5', name: 'Zone 5 - Durum Wheat Drip Line', plotId: 'plot-5', nominalFlowRateLph: 600 },
-    { id: 'valve-6', gateIdentifier: 'G6', name: 'Zone 6 - Pima Cotton Deep Root Line', plotId: 'plot-6', nominalFlowRateLph: 480 }
-  ];
-  defaultValves.forEach(v => {
-    if (!irrigationControllerAdapter.getValve || !irrigationControllerAdapter.getValve(v.id)) {
-      irrigationControllerAdapter.registerValve(v);
+  // No fabricated default valves are registered here - a real/new farmer
+  // starts with zero valves until they add their own zone/valve, or until
+  // their own farm data already assigns a valve to a zone. This previously
+  // auto-registered 6 fabricated demo valves (Potato/Tomato/Bell Pepper/
+  // Sweet Corn/Wheat/Cotton with invented flow rates) on every fresh load,
+  // plus a fake pre-seeded schedule.
+
+  // Sync each zone's own assigned valve (from the farmer's real plot data)
+  // into the hardware controller singleton. A plot with no valve assigned
+  // contributes nothing. Already-registered valves are left untouched so
+  // live toggle state/flow telemetry isn't reset on every re-render.
+  plots.forEach((plot, idx) => {
+    if (plot.valve?.id && !irrigationControllerAdapter.getValve(plot.valve.id)) {
+      irrigationControllerAdapter.registerValve({
+        id: plot.valve.id,
+        gateIdentifier: plot.valve.id,
+        name: `Zone ${plot.plotNumber || idx + 1}${plot.crop ? ' - ' + plot.crop : ''}`,
+        plotId: plot.id || null,
+        nominalFlowRateLph: Number(plot.valve.flowRate) || 420.0,
+        state: plot.valve.state === 'OPEN' ? VALVE_STATES.OPEN : VALVE_STATES.CLOSED
+      });
     }
   });
 
-  // Ensure minimum valves are open on boot (Pipe burst protection)
+  // Ensure minimum valves are open on boot (Pipe burst protection) - a no-op
+  // when there are zero valves registered yet.
   irrigationControllerAdapter.ensureMinimumValvesOpen();
-
-  // Pre-seed a schedule if empty
-  const allValves = irrigationControllerAdapter.getAllValves ? irrigationControllerAdapter.getAllValves() : [];
-  if (allValves.length > 0) {
-    const existingSchedules = irrigationControllerAdapter.getSchedules ? irrigationControllerAdapter.getSchedules(allValves[0].id) : [];
-    if (!existingSchedules || existingSchedules.length === 0) {
-      const scheduleOptions = {
-        slotName: 'Morning Root Hydration',
-        startTime: '05:30',
-        endTime: '06:15',
-        activeDays: [1, 2, 3, 4, 5],
-        targetVolumeLiters: 350,
-        flowLimitLpm: 12.0,
-        enabled: true
-      };
-      if (typeof irrigationControllerAdapter.registerSchedule === 'function') {
-        irrigationControllerAdapter.registerSchedule(allValves[0].id, scheduleOptions);
-      } else if (typeof irrigationControllerAdapter.addSchedule === 'function') {
-        irrigationControllerAdapter.addSchedule(allValves[0].id, scheduleOptions);
-      }
-    }
-  }
 
   function render() {
     try {
@@ -285,7 +273,12 @@ export function createIrrigationManagementView({
 
         <!-- Valves Grid -->
         <div class="space-y-2.5" id="valves-list-container">
-          ${valves.map(valve => {
+          ${valves.length === 0 ? `
+            <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-dashed border-slate-200 dark:border-slate-700 text-center">
+              <p class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('no_valves_yet', 'No valves yet')}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${t('no_valves_yet_desc', 'Add your first solenoid valve to start controlling irrigation.')}</p>
+            </div>
+          ` : valves.map(valve => {
             const isOpen = valve.state === VALVE_STATES.OPEN;
             const currentPill = valveStatusPills.get(valve.id) || (isOpen ? 'ON' : 'OFF');
             const targetAction = isOpen ? 'CLOSE' : 'OPEN';
