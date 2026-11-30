@@ -30,7 +30,7 @@
       ]
     },
     {
-      "source": "**/*.@(html|js|css)",
+      "source": "/(.*)\\.(html|js|css)",
       "headers": [
         {
           "key": "Cache-Control",
