@@ -12,10 +12,11 @@
 
 import { icon } from '../../utils/icons.js';
 import { t, onLocaleChange, getCropName } from '../../utils/i18n.js';
-import { 
-  irrigationControllerAdapter, 
-  VALVE_STATES 
+import {
+  irrigationControllerAdapter,
+  VALVE_STATES
 } from '../../hardware/irrigationControllerAdapter.js';
+import { firestoreService } from '../../firebase/firestoreService.js';
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -729,21 +730,37 @@ export function createIrrigationManagementView({
       modal.classList.add('hidden');
     });
 
-    modal.querySelector('#confirm-add-valve')?.addEventListener('click', () => {
-      const name = modal.querySelector('#new-valve-name')?.value;
-      const gate = modal.querySelector('#new-valve-gate')?.value;
+    modal.querySelector('#confirm-add-valve')?.addEventListener('click', async () => {
+      const name = modal.querySelector('#new-valve-name')?.value || `Zone ${nextNum} Lateral Drip`;
+      const gate = (modal.querySelector('#new-valve-gate')?.value || `G${nextNum}`).toUpperCase();
       const flow = parseFloat(modal.querySelector('#new-valve-flow')?.value) || 420;
 
+      // Register locally first so the valve appears instantly without
+      // waiting on the network round-trip.
       const newId = `valve-${Date.now().toString().slice(-4)}`;
       irrigationControllerAdapter.registerValve({
         id: newId,
-        gateIdentifier: gate || `G${nextNum}`,
-        name: name || `Zone ${nextNum}`,
+        gateIdentifier: gate,
+        name,
         nominalFlowRateLph: flow
       });
 
       modal.classList.add('hidden');
       render();
+
+      // Persist as a real plot/valve under the farmer's own cloud farm so it's
+      // actually visible to admins (e.g. to assign an ESP32 to it) instead of
+      // existing only in this device's local hardware simulation state.
+      try {
+        await firestoreService.createPlot({
+          name,
+          plotNumber: plots.length + 1,
+          crop: null,
+          valve: { id: gate, state: 'CLOSED', flowRate: flow, timerEnd: null }
+        });
+      } catch (err) {
+        console.warn('[IrrigationManagementView] Could not persist new valve to cloud farm:', err?.message || err);
+      }
     });
   }
 

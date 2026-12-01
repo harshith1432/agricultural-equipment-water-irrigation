@@ -554,11 +554,18 @@ class SchemaManager {
         // never get a second write otherwise, so keep this identity data fresh
         // on every login/sync without touching farm fields the owner or an
         // admin may have since customized (name, location, totalArea, etc.).
+        // Only touch identity fields when this call's ownerId actually matches
+        // the farm's recorded owner. A shared/fallback farm doc (e.g. the
+        // legacy default tenant) can otherwise get its owner identity
+        // clobbered by whichever unrelated user's session last happened to
+        // resolve to that same farmId.
         const existing = farmDoc.data() || {};
         const patch = {};
-        if (ownerName && existing.ownerName !== ownerName) patch.ownerName = ownerName;
-        if (ownerEmail && existing.ownerEmail !== ownerEmail) patch.ownerEmail = ownerEmail;
-        if (ownerPhone && existing.ownerPhone !== ownerPhone) patch.ownerPhone = ownerPhone;
+        if (!existing.ownerId || existing.ownerId === ownerId) {
+          if (ownerName && existing.ownerName !== ownerName) patch.ownerName = ownerName;
+          if (ownerEmail && existing.ownerEmail !== ownerEmail) patch.ownerEmail = ownerEmail;
+          if (ownerPhone && existing.ownerPhone !== ownerPhone) patch.ownerPhone = ownerPhone;
+        }
         if (Object.keys(patch).length > 0) {
           patch.updatedAt = new Date().toISOString();
           await farmRef.set(patch, { merge: true });

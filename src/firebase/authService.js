@@ -414,7 +414,10 @@ class AuthService {
         }
 
         const role = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
-        const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || DEFAULT_FARM_ID);
+        // Every real farmer gets their OWN isolated farm chamber (farm_<uid>), never
+        // the shared demo tenant DEFAULT_FARM_ID -- that constant exists only for the
+        // guest/offline sandbox and the hardcoded admin seed, never a real signup.
+        const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || ('farm_' + googleUid));
         const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
         // Establish session IMMEDIATELY for sub-50ms instant transition
@@ -518,7 +521,7 @@ class AuthService {
       const isHarshith = cleanEmail === 'harshithkd0321@gmail.com' || cleanEmail === 'harshithkd032@gmail.com';
       let googleUid = isHarshith ? 'system-admin-harshith' : user.uid;
       const role = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
-      const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || DEFAULT_FARM_ID);
+      const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || ('farm_' + googleUid));
       const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
       // Establish session IMMEDIATELY
