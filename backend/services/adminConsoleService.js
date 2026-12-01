@@ -1580,17 +1580,25 @@ export class AdminConsoleService {
       status: f.status || 'active',
       ownerId: f.ownerId || null,
       ownerEmail: f.ownerEmail || null,
+      ownerName: f.ownerName || null,
+      ownerPhone: f.ownerPhone || null,
       createdAt: toIso(f.createdAt),
       updatedAt: toIso(f.updatedAt)
     }));
 
     if (search) {
-      const q = String(search).trim().toLowerCase();
+      // Admins look farms up by what they actually know about the farmer --
+      // their name, email, or phone number -- not the farm's own name/id, so
+      // match against the owner identity fields too (spaces/case-insensitive).
+      const q = String(search).trim().toLowerCase().replace(/\s+/g, '');
+      const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
       bases = bases.filter(f =>
-        String(f.id).toLowerCase().includes(q) ||
-        String(f.name).toLowerCase().includes(q) ||
-        String(f.ownerEmail || '').toLowerCase().includes(q) ||
-        String(f.region || '').toLowerCase().includes(q)
+        norm(f.id).includes(q) ||
+        norm(f.name).includes(q) ||
+        norm(f.ownerEmail).includes(q) ||
+        norm(f.ownerName).includes(q) ||
+        norm(f.ownerPhone).includes(q) ||
+        norm(f.region).includes(q)
       );
     }
     bases.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));

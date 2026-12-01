@@ -520,7 +520,7 @@ class SchemaManager {
    * NEVER invents fake plots, recommendations, or irrigation logs on normal farms;
    * demo plots/recommendations/logs are only seeded when AUTO_SEED_DEMO === 'true'.
    */
-  async ensureFarmChamberAndPlots(farmId, farmName, ownerId, ownerEmail, location = null) {
+  async ensureFarmChamberAndPlots(farmId, farmName, ownerId, ownerEmail, location = null, ownerName = null, ownerPhone = null) {
     await firestoreClient.ensureReady();
     const db = firestoreClient.adminDb;
     if (!db) {
@@ -542,9 +542,27 @@ class SchemaManager {
           totalArea: null,
           ownerId: ownerId,
           ownerEmail: ownerEmail,
+          ownerName: ownerName || null,
+          ownerPhone: ownerPhone || null,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         }, { merge: true });
+      } else {
+        // The admin console's farm search/assignment UI looks farmers up by their
+        // actual name/email, not the farm's own name. Older farm docs (created
+        // before ownerName existed, or whose owner's display name changed since)
+        // never get a second write otherwise, so keep this identity data fresh
+        // on every login/sync without touching farm fields the owner or an
+        // admin may have since customized (name, location, totalArea, etc.).
+        const existing = farmDoc.data() || {};
+        const patch = {};
+        if (ownerName && existing.ownerName !== ownerName) patch.ownerName = ownerName;
+        if (ownerEmail && existing.ownerEmail !== ownerEmail) patch.ownerEmail = ownerEmail;
+        if (ownerPhone && existing.ownerPhone !== ownerPhone) patch.ownerPhone = ownerPhone;
+        if (Object.keys(patch).length > 0) {
+          patch.updatedAt = new Date().toISOString();
+          await farmRef.set(patch, { merge: true });
+        }
       }
 
       if (process.env.AUTO_SEED_DEMO === 'true') {
@@ -647,6 +665,7 @@ class SchemaManager {
       role,
       farmId,
       farmName,
+      ...(userData.phoneNumber ? { phoneNumber: userData.phoneNumber } : {}),
       status: userData.status || 'active',
       createdAt: userData.createdAt || new Date().toISOString(),
       lastLoginAt: new Date().toISOString(),
@@ -667,7 +686,7 @@ class SchemaManager {
     }
 
     // 2. Automatically provision user's dedicated farm chamber and 6 precision plots if not existing
-    await this.ensureFarmChamberAndPlots(farmId, farmName, uid, email);
+    await this.ensureFarmChamberAndPlots(farmId, farmName, uid, email, null, displayName, userData.phoneNumber || null);
 
     // 3. Update in-memory enterprise store
     const existingIdx = enterpriseStore.users.findIndex(u => u.uid === uid || (u.email && u.email.toLowerCase() === email));

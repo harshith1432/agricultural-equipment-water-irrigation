@@ -365,14 +365,21 @@ async function openAssignDeviceModal(device, onDone) {
   // query at 50) - fine for the scope selector, but not enough to reliably
   // find one specific farm once there are more tenants than that. This
   // search box queries the backend directly instead of relying on that cache.
+  // Admins know the farmer's name/email/phone, not the farm's internal id, so
+  // the option label leads with the owner's identity.
+  const farmOptionLabel = (f) => {
+    const who = f.ownerName || f.ownerEmail || f.ownerPhone || 'Unassigned owner';
+    const contact = f.ownerName && f.ownerEmail ? ` (${f.ownerEmail})` : '';
+    return `${who}${contact} — ${f.name}`;
+  };
   const farmSearchIn = el('input', {
     type: 'search',
     id: 'assignFarmSearch',
-    placeholder: 'Search farm by name or ID…',
+    placeholder: 'Search by farmer name, email, or phone…',
     autocomplete: 'off'
   });
   const farmIn = el('select', { id: 'assignFarmSelect', required: true },
-    state.farms.map(f => el('option', { value: f.id, selected: (device.assignedFarmId || state.scopeFarmId || state.farms[0]?.id) === f.id }, `${f.name} (${f.id})`))
+    state.farms.map(f => el('option', { value: f.id, selected: (device.assignedFarmId || state.scopeFarmId || state.farms[0]?.id) === f.id }, farmOptionLabel(f)))
   );
   const plotIn = el('select', { id: 'assignPlotSelect', required: true });
   const gateIn = el('input', { type: 'text', id: 'assignGateIn', value: device.gateId || '', placeholder: 'Optional override e.g. G1' });
@@ -402,7 +409,7 @@ async function openAssignDeviceModal(device, onDone) {
       }
       const prevValue = farmIn.value;
       for (const f of matches) {
-        farmIn.appendChild(el('option', { value: f.id, selected: f.id === prevValue }, `${f.name} (${f.id})`));
+        farmIn.appendChild(el('option', { value: f.id, selected: f.id === prevValue }, farmOptionLabel(f)));
       }
       if (!matches.some(f => f.id === prevValue)) {
         await populatePlots(farmIn.value);
