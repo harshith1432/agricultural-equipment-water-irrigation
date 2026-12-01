@@ -399,17 +399,29 @@ class AuthService {
         const isHarshith = cleanGoogleEmail === 'harshithkd0321@gmail.com' || cleanGoogleEmail === 'harshithkd032@gmail.com';
         const googleName = tokenPayload.name || nativeUser.displayName || nativeUser.name || (isHarshith ? "Acchu harshith" : googleEmail.split('@')[0]);
         const googlePhoto = tokenPayload.picture || nativeUser.photoUrl || nativeUser.imageUrl || null;
-        let googleUid = isHarshith ? 'system-admin-harshith' : (tokenPayload.sub || nativeUser.uid || this._generateSecureUid('usr_g'));
 
-        // Link with web Firebase Auth instance in background (non-blocking)
-        if (idToken && this.auth) {
+        // Link with the web Firebase Auth SDK instance - this MUST be awaited and
+        // MUST win on uid. Firestore's security rules check request.auth.uid,
+        // which Firestore derives only from this web SDK session, never from the
+        // native plugin's own idea of uid (tokenPayload.sub). Those two differ for
+        // Google sign-in (Firebase assigns its own uid for the linked identity),
+        // so every farmId/ownerId computed from the native uid pointed at a farm
+        // doc Firestore's rules would never recognize as owned by the real
+        // request.auth.uid -- every single write silently permission-denied,
+        // forever, regardless of farmId correctness otherwise. This previously
+        // ran unawaited in the background, so the app would also report "signed
+        // in" and let the user start using Firestore-backed features before (or
+        // even if never, on failure) a real authenticated session existed at all.
+        let googleUid = isHarshith ? 'system-admin-harshith' : (tokenPayload.sub || nativeUser.uid || this._generateSecureUid('usr_g'));
+        if (!isHarshith && idToken && this.auth) {
           try {
             const credential = GoogleAuthProvider.credential(idToken);
-            signInWithCredential(this.auth, credential).catch(credErr => {
-              console.warn("[AuthService] Firebase credential sync note (cross-project token):", credErr.message);
-            });
+            const webCred = await signInWithCredential(this.auth, credential);
+            if (webCred?.user?.uid) {
+              googleUid = webCred.user.uid;
+            }
           } catch (credErr) {
-            console.warn("[AuthService] Firebase credential sync note:", credErr.message);
+            console.warn("[AuthService] Firebase credential sync note (cross-project token):", credErr.message);
           }
         }
 
