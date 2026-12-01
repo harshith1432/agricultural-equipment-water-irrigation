@@ -18,7 +18,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import { firestoreClient } from '../services/firestoreClient.js';
 import { adminConsoleService } from '../services/adminConsoleService.js';
-import { deviceLimiter } from '../middleware/rateLimiter.js';
+import { deviceLimiter, standardApiLimiter } from '../middleware/rateLimiter.js';
 import {
   deviceWsManager,
   hashDeviceToken,
@@ -225,7 +225,7 @@ router.post('/devices/ack', (req, res) => {
  * Preserved HTTP endpoint for environmental / hydraulic / sensor telemetry ingestion
  * (separate from valve command control, authenticated with hashed device token).
  */
-router.post('/devices/telemetry', deviceLimiter, async (req, res) => {
+router.post('/devices/telemetry', standardApiLimiter, deviceLimiter, async (req, res) => {
   try {
     const auth = await authenticateDeviceHttp(req);
     if (!auth.ok) {

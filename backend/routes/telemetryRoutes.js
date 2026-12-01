@@ -108,6 +108,18 @@ router.post('/farms/:farmId/plots/:plotId/valve',
         idempotencyKey
       } = req.body || {};
 
+      // Explicitly reject an out-of-range ack-wait timeout rather than
+      // letting an arbitrary caller-supplied duration reach setTimeout()
+      // further downstream (CWE-400 resource exhaustion).
+      let validTimeoutMs;
+      if (timeoutMs !== undefined && timeoutMs !== null) {
+        const n = Number(timeoutMs);
+        if (!Number.isFinite(n) || n < 300 || n > 60000) {
+          return res.status(400).json({ success: false, error: 'timeoutMs must be a number between 300 and 60000 (ms).' });
+        }
+        validTimeoutMs = n;
+      }
+
       const result = await adminConsoleService.actuatePlotValve({
         farmId,
         plotId,
@@ -116,7 +128,7 @@ router.post('/farms/:farmId/plots/:plotId/valve',
         reason,
         overrideInterlock: Boolean(overrideInterlock && role === 'superadmin'),
         waitForAck: waitForAck !== false,
-        timeoutMs,
+        timeoutMs: validTimeoutMs,
         idempotencyKey: idempotencyKey || req.headers['x-idempotency-key'] || null,
         actor: req.user
       });
@@ -141,6 +153,7 @@ router.post('/farms/:farmId/plots/:plotId/valve',
  * Real-time authenticated SSE push stream for mobile/web apps (valve_ack, device_event, safety_incident).
  */
 router.get('/farms/:farmId/events/stream',
+  standardApiLimiter,
   authenticate,
   async (req, res) => {
     const { farmId } = req.params;

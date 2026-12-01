@@ -6,8 +6,10 @@
  * spot, reviewing/retesting it before it's kept, and finally exporting the
  * whole session as one Excel-compatible (CSV) report named after the test.
  *
- * Flow: NAMING -> CAPTURING(spot N) -> REVIEW(spot N) -> [retest | save & next]
- *       -> ... -> END TEST -> FINALIZED (export + persisted report)
+ * Flow: NAMING -> CAPTURING(spot N) -> REVIEW(spot N) -> [retest | save]
+ *       -> SAVED (waits here - probe needs to physically move) -> [scan new
+ *       spot -> CAPTURING(spot N+1) | end test] -> ... -> FINALIZED (export
+ *       + persisted report)
  */
 import { icon } from '../utils/icons.js';
 import { t } from '../utils/i18n.js';
@@ -23,6 +25,17 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+// Sensor readings arrive over USB serial as plain numbers in the happy path,
+// but nothing stops a malformed/malicious packet (or corrupted localStorage)
+// from putting a string there instead - coercing through Number() and
+// formatting with toFixed() (rather than interpolating the raw value
+// directly into innerHTML) means the worst a bad reading can do is display
+// "—", never get reinterpreted as markup.
+function fmtNum(value, decimals = 1) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(decimals) : '—';
 }
 
 export function loadSoilTestSessions() {
@@ -150,13 +163,15 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
   const overlay = document.createElement('div');
   overlay.className = "fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4";
 
-  let step = 'NAMING'; // NAMING | CAPTURING | REVIEW | ERROR | FINALIZING | FINALIZED
+  let step = 'NAMING'; // NAMING | CAPTURING | REVIEW | SAVED | ERROR | FINALIZING | FINALIZED
   let reportName = '';
   let spots = [];
   let spotNumber = 1;
   let pendingReading = null;
   let errorMessage = null;
   let exportInfo = null;
+  let captureSecondsLeft = 5;
+  let lastSavedLabel = '';
 
   function close() {
     if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
@@ -165,6 +180,7 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
 
   async function startCapture() {
     step = 'CAPTURING';
+    captureSecondsLeft = 5;
     render();
     try {
       // A guided survey must never silently substitute simulated readings
@@ -172,7 +188,13 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
       if (!labartSoilSensorUSB.isConnected || labartSoilSensorUSB.isSimulated) {
         await labartSoilSensorUSB.autoDetectAndConnect({ cropKey, allowSimulationFallback: false });
       }
-      const reading = await labartSoilSensorUSB.readData({ cropKey });
+      // Settle window: a probe just pressed into a new spot needs a moment,
+      // so the value taken is the last stable poll at the end of 5 seconds
+      // rather than one instant (and often noisy) read.
+      const reading = await labartSoilSensorUSB.readStableData({
+        cropKey,
+        onTick: (secondsLeft) => { captureSecondsLeft = secondsLeft; render(); }
+      });
       pendingReading = reading;
       step = 'REVIEW';
     } catch (e) {
@@ -188,10 +210,11 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
     startCapture();
   }
 
-  function saveCurrentSpotAndContinue(label) {
+  function saveCurrentSpot(label) {
+    const savedLabel = label || `Spot ${spotNumber}`;
     spots.push({
       spotNumber,
-      label: label || `Spot ${spotNumber}`,
+      label: savedLabel,
       timestamp: pendingReading.timestamp,
       source: pendingReading.source,
       isSimulated: pendingReading.isSimulated,
@@ -200,7 +223,13 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
     });
     spotNumber += 1;
     pendingReading = null;
-    startCapture();
+    lastSavedLabel = savedLabel;
+    // Just saves - does NOT start reading the next spot. The probe is still
+    // physically sitting in the spot that was just saved, so scanning again
+    // immediately would just re-read the same ground. Scanning only resumes
+    // once the user has moved the probe and explicitly taps "Scan New Spot".
+    step = 'SAVED';
+    render();
   }
 
   async function endTest() {
@@ -249,14 +278,19 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
           </button>
         </div>
       `;
-    } else if (step === 'CAPTURING' || step === 'FINALIZING') {
+    } else if (step === 'FINALIZING') {
       bodyHtml = `
         <div class="py-10 flex flex-col items-center justify-center gap-3 text-center">
           <div class="w-10 h-10 border-4 border-emerald-200 border-t-emerald-600 rounded-full animate-spin"></div>
-          <p class="text-sm font-bold text-slate-800 dark:text-white">
-            ${step === 'FINALIZING' ? t('soil_test_finalizing', 'Saving report...') : t('soil_test_reading_spot', `Reading Spot ${spotNumber}...`)}
-          </p>
-          <p class="text-xs text-slate-400">${t('soil_test_hold_probe', 'Hold the probe steady in the soil.')}</p>
+          <p class="text-sm font-bold text-slate-800 dark:text-white">${t('soil_test_finalizing', 'Saving report...')}</p>
+        </div>
+      `;
+    } else if (step === 'CAPTURING') {
+      bodyHtml = `
+        <div class="py-8 flex flex-col items-center justify-center gap-3 text-center">
+          <div class="text-4xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">${captureSecondsLeft}</div>
+          <p class="text-sm font-bold text-slate-800 dark:text-white">${t('soil_test_reading_spot', `Reading Spot ${spotNumber}...`)}</p>
+          <p class="text-xs text-slate-400">${t('soil_test_hold_probe', 'Hold the probe steady in the soil - taking the final value once the timer ends.')}</p>
         </div>
       `;
     } else if (step === 'ERROR') {
@@ -289,35 +323,35 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
           <div class="grid grid-cols-4 gap-1.5 text-center">
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_temp')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${Number(r.temperature_c).toFixed(1)}°C</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.temperature_c, 1)}°C</div>
             </div>
             <div class="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
               <div class="text-[9px] text-emerald-600">${t('param_moisture')}</div>
-              <div class="text-xs font-bold text-emerald-800 dark:text-emerald-200 font-mono">${Number(r.moisture_vwc).toFixed(1)}%</div>
+              <div class="text-xs font-bold text-emerald-800 dark:text-emerald-200 font-mono">${fmtNum(r.moisture_vwc, 1)}%</div>
             </div>
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_ec')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${r.ec_us_cm}</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.ec_us_cm, 1)}</div>
             </div>
             <div class="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
               <div class="text-[9px] text-amber-600">${t('param_ph')}</div>
-              <div class="text-xs font-bold text-amber-800 dark:text-amber-200 font-mono">${Number(r.ph).toFixed(1)}</div>
+              <div class="text-xs font-bold text-amber-800 dark:text-amber-200 font-mono">${fmtNum(r.ph, 1)}</div>
             </div>
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_nitrogen')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${r.nitrogen_mg_kg}</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.nitrogen_mg_kg, 0)}</div>
             </div>
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_phosphorus')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${r.phosphorus_mg_kg}</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.phosphorus_mg_kg, 0)}</div>
             </div>
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_potassium')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${r.potassium_mg_kg}</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.potassium_mg_kg, 0)}</div>
             </div>
             <div class="p-2 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700">
               <div class="text-[9px] text-slate-400">${t('param_fertility')}</div>
-              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${r.fertility_mg_kg}</div>
+              <div class="text-xs font-bold text-slate-800 dark:text-white font-mono">${fmtNum(r.fertility_mg_kg, 0)}</div>
             </div>
           </div>
 
@@ -326,7 +360,7 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
               ${t('soil_test_retest_btn', 'Retest This Spot')}
             </button>
             <button type="button" id="soil-test-save-next-btn" class="flex-1 py-2.5 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold active:scale-95 transition">
-              ${t('soil_test_save_next_btn', 'Save & Read Next')}
+              ${t('soil_test_save_btn', 'Save Spot')}
             </button>
           </div>
 
@@ -335,6 +369,22 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
               ${t('end_test_count', `End Test (${spots.length} spot${spots.length === 1 ? '' : 's'} saved)`)}
             </button>
           ` : ''}
+        </div>
+      `;
+    } else if (step === 'SAVED') {
+      bodyHtml = `
+        <div class="py-6 flex flex-col items-center justify-center gap-3 text-center">
+          <div class="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center">
+            ${icon('shieldCheck', 'w-6 h-6')}
+          </div>
+          <p class="text-sm font-bold text-slate-800 dark:text-white">${t('soil_test_spot_saved', `${escapeHtml(lastSavedLabel)} saved`)}</p>
+          <p class="text-xs text-slate-400">${t('soil_test_move_probe_desc', 'Move the probe to the next spot, then tap Scan New Spot when it\'s in place.')}</p>
+          <button type="button" id="soil-test-scan-next-btn" class="w-full py-3 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-sm font-bold shadow-sm transition active:scale-95 mt-2">
+            ${t('soil_test_scan_new_spot_btn', 'Scan New Spot')}
+          </button>
+          <button type="button" id="soil-test-end-btn-saved" class="w-full py-2 rounded-full text-rose-600 dark:text-rose-400 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/30 transition">
+            ${t('end_test_count', `End Test (${spots.length} spot${spots.length === 1 ? '' : 's'} saved)`)}
+          </button>
         </div>
       `;
     } else if (step === 'FINALIZED') {
@@ -389,9 +439,12 @@ export function createSoilTestSessionModal({ cropKey = 'DEFAULT', onClose, onSes
     overlay.querySelector('#soil-test-retest-btn')?.addEventListener('click', retestCurrentSpot);
     overlay.querySelector('#soil-test-save-next-btn')?.addEventListener('click', () => {
       const labelInput = overlay.querySelector('#soil-test-spot-label-input');
-      saveCurrentSpotAndContinue((labelInput?.value || '').trim());
+      saveCurrentSpot((labelInput?.value || '').trim());
     });
     overlay.querySelector('#soil-test-end-btn')?.addEventListener('click', endTest);
+
+    overlay.querySelector('#soil-test-scan-next-btn')?.addEventListener('click', startCapture);
+    overlay.querySelector('#soil-test-end-btn-saved')?.addEventListener('click', endTest);
 
     overlay.querySelector('#soil-test-done-btn')?.addEventListener('click', close);
   }
@@ -420,7 +473,7 @@ export function createSoilTestReportsModal({ onClose } = {}) {
     const openSession = sessions.find(s => s.id === openSessionId);
 
     overlay.innerHTML = `
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col">
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 ${openSession ? 'max-w-md' : 'max-w-sm'} w-full max-h-[85vh] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col">
         <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5 mb-3 shrink-0">
           <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             ${icon('history', 'w-4 h-4 text-[#0E5431]')}
@@ -434,23 +487,39 @@ export function createSoilTestReportsModal({ onClose } = {}) {
         <div class="overflow-y-auto space-y-2 pr-1 flex-1">
           ${openSession ? `
             <button type="button" id="soil-reports-back-btn" class="text-xs font-bold text-[#0E5431] dark:text-emerald-400 mb-1">&larr; ${t('back', 'Back')}</button>
-            <p class="text-[11px] text-slate-400">${new Date(openSession.endedAt || openSession.createdAt).toLocaleString()} • ${openSession.spots.length} ${t('spots', 'spots')}</p>
-            ${openSession.spots.map(spot => `
-              <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 text-[11px] space-y-1">
-                <div class="flex items-center justify-between font-bold text-slate-800 dark:text-white">
-                  <span>${escapeHtml(spot.label)}</span>
-                  <span class="font-mono text-emerald-700 dark:text-emerald-300">${Number(spot.raw?.moisture_vwc ?? 0).toFixed(1)}% VWC</span>
-                </div>
-                <div class="grid grid-cols-3 gap-1 text-slate-500 font-mono">
-                  <span>T: ${spot.raw?.temperature_c}°C</span>
-                  <span>pH: ${spot.raw?.ph}</span>
-                  <span>EC: ${spot.raw?.ec_us_cm}</span>
-                  <span>N: ${spot.raw?.nitrogen_mg_kg}</span>
-                  <span>P: ${spot.raw?.phosphorus_mg_kg}</span>
-                  <span>K: ${spot.raw?.potassium_mg_kg}</span>
-                </div>
-              </div>
-            `).join('')}
+            <p class="text-[11px] text-slate-400 mb-2">${new Date(openSession.endedAt || openSession.createdAt).toLocaleString()} • ${openSession.spots.length} ${t('spots', 'spots')}</p>
+            <div class="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+              <table class="w-full text-[10px] sm:text-[11px] border-collapse">
+                <thead class="sticky top-0 z-10">
+                  <tr class="bg-slate-100 dark:bg-slate-800">
+                    <th class="px-2 py-1.5 text-left font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('soil_col_spot', 'Spot')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_temp')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">${t('param_moisture')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_ec')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">${t('param_ph')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_nitrogen')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_phosphorus')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_potassium')}</th>
+                    <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_fertility')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${openSession.spots.map((spot, i) => `
+                    <tr class="${i % 2 === 0 ? 'bg-white dark:bg-slate-900' : 'bg-slate-50 dark:bg-slate-850'} border-t border-slate-100 dark:border-slate-800">
+                      <td class="px-2 py-1.5 whitespace-nowrap font-bold text-slate-800 dark:text-white">${escapeHtml(spot.label)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.temperature_c, 1)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-300">${fmtNum(spot.raw?.moisture_vwc, 1)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.ec_us_cm, 1)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-amber-700 dark:text-amber-300">${fmtNum(spot.raw?.ph, 1)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.nitrogen_mg_kg, 0)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.phosphorus_mg_kg, 0)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.potassium_mg_kg, 0)}</td>
+                      <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(spot.raw?.fertility_mg_kg, 0)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
             <button type="button" id="soil-reports-export-btn" class="w-full mt-2 py-2.5 rounded-full bg-[#0E5431] text-white text-xs font-bold flex items-center justify-center gap-1.5">
               ${icon('download', 'w-3.5 h-3.5')}
               <span>${t('export_csv', 'Export CSV')}</span>

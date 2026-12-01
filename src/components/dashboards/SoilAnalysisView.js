@@ -16,12 +16,34 @@ import { t, onLocaleChange, getCropName } from '../../utils/i18n.js';
 import {
   labartSoilSensorUSB,
   CONNECTION_MODES,
-  CROP_THRESHOLDS
+  CROP_THRESHOLDS,
+  interpretSoilReading
 } from '../../hardware/labartSoilSensorUSB.js';
 import { createSoilTestSessionModal, createSoilTestReportsModal } from '../SoilTestSessionModal.js';
 
 const SOIL_HISTORY_STORAGE_KEY = 'agrispectra_soil_history';
 const SOIL_HISTORY_MAX_ENTRIES = 50;
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+// Sensor readings arrive over USB serial as plain numbers in the happy path,
+// but nothing stops a malformed/malicious packet (or corrupted localStorage)
+// from putting a string there instead - coercing through Number() and
+// formatting with toFixed() (rather than interpolating the raw value
+// directly into innerHTML) means the worst a bad reading can do is display
+// "—", never get reinterpreted as markup.
+function fmtNum(value, decimals = 1) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(decimals) : '—';
+}
 
 function loadSoilHistory() {
   try {
@@ -114,11 +136,22 @@ export function createSoilAnalysisView({
   let pollingIntervalId = null;
   let isSettingsOpen = false;
   let connectError = null;
+  let isCapturing = false;
+  let captureSecondsLeft = 0;
 
   // History buffer for 'Data History' modal - real past readings, persisted locally.
   let historyLog = loadSoilHistory();
 
-  async function loadReading() {
+  /**
+   * `stable: true` (the explicit Read Sensor button) runs a 5-second settle
+   * window via readStableData() instead of one instant poll - a probe just
+   * pressed into soil needs a moment, so a single read bounces around and
+   * felt like it required mashing the button repeatedly to get a sane
+   * number. Passive/background calls (initial mount, mode switch, cloud
+   * polling) stay a single fast read so they don't introduce a 5s stall
+   * somewhere the user didn't explicitly ask to wait.
+   */
+  async function loadReading({ stable = false } = {}) {
     try {
       if (!labartSoilSensorUSB.isConnected) {
         // No silent simulation fallback here - if there's no real probe
@@ -135,7 +168,17 @@ export function createSoilAnalysisView({
         // in simulated mode - don't display or persist that as a reading.
         throw new Error('PROBE_NOT_CONNECTED');
       }
-      currentReading = await labartSoilSensorUSB.readData({ cropKey: selectedCropKey });
+      if (stable) {
+        isCapturing = true;
+        captureSecondsLeft = 5;
+        render();
+        currentReading = await labartSoilSensorUSB.readStableData({
+          cropKey: selectedCropKey,
+          onTick: (secondsLeft) => { captureSecondsLeft = secondsLeft; render(); }
+        });
+      } else {
+        currentReading = await labartSoilSensorUSB.readData({ cropKey: selectedCropKey });
+      }
       connectionMode = labartSoilSensorUSB.connectionMode || connectionMode;
       appendSoilHistory(currentReading);
       historyLog = loadSoilHistory();
@@ -143,6 +186,7 @@ export function createSoilAnalysisView({
       console.warn("Soil read error:", e);
       currentReading = null;
     } finally {
+      isCapturing = false;
       render();
     }
   }
@@ -315,18 +359,30 @@ export function createSoilAnalysisView({
               <p class="text-[10px] text-slate-500 leading-normal break-words mt-0.5">${t('soil_matrix_sub')}</p>
             </div>
 
-            <button 
-              type="button" 
+            <button
+              type="button"
               id="btn-take-soil-reading"
-              class="px-3 py-1.5 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition shrink-0 active:scale-95 whitespace-nowrap"
+              ${isCapturing ? 'disabled' : ''}
+              class="px-3 py-1.5 rounded-full bg-[#0E5431] hover:bg-[#083820] disabled:opacity-70 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition shrink-0 active:scale-95 whitespace-nowrap"
             >
-              ${icon('refresh', 'w-3.5 h-3.5')}
-              <span>${t('read_sensor')}</span>
+              ${isCapturing ? `
+                <span class="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin"></span>
+                <span>${t('soil_reading_countdown', 'Reading...')} ${captureSecondsLeft}s</span>
+              ` : `
+                ${icon('refresh', 'w-3.5 h-3.5')}
+                <span>${t('read_sensor')}</span>
+              `}
             </button>
           </div>
 
           <!-- 8 Tiles Grid (Clean 2x4 on mobile, 4x2 on tablet) -->
-          ${!hasReading ? `
+          ${isCapturing ? `
+            <div class="rounded-2xl border border-dashed border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 p-8 text-center">
+              <div class="text-3xl font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">${captureSecondsLeft}</div>
+              <p class="text-xs font-bold text-slate-600 dark:text-slate-300 mt-2">${t('soil_settling_title', 'Settling probe reading...')}</p>
+              <p class="text-[11px] text-slate-400 mt-1">${t('soil_settling_desc', 'Hold the probe steady in the soil - taking the final value once the timer ends.')}</p>
+            </div>
+          ` : !hasReading ? `
             <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
               <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('soil_no_probe_title', 'No probe connected')}</p>
               <p class="text-[11px] text-slate-400 mt-1">${t('soil_no_probe_desc', 'Plug in the USB-C soil probe and tap Read Sensor - readings only appear from real hardware.')}</p>
@@ -706,15 +762,33 @@ export function createSoilAnalysisView({
       }
     });
 
-    // Crop Selector Dropdown
+    // Crop Selector Dropdown - re-interprets the reading already on screen
+    // against the new crop's thresholds instantly; it must NOT trigger a
+    // fresh 5-second hardware capture just for picking a different crop.
     container.querySelector('#soil-crop-select')?.addEventListener('change', (e) => {
       selectedCropKey = e.target.value;
-      loadReading();
+      if (currentReading?.raw) {
+        const camelRaw = {
+          temperatureC: currentReading.raw.temperature_c,
+          moistureVwc: currentReading.raw.moisture_vwc,
+          ecUsCm: currentReading.raw.ec_us_cm,
+          ph: currentReading.raw.ph,
+          nitrogenMgKg: currentReading.raw.nitrogen_mg_kg,
+          phosphorusMgKg: currentReading.raw.phosphorus_mg_kg,
+          potassiumMgKg: currentReading.raw.potassium_mg_kg,
+          fertilityMgKg: currentReading.raw.fertility_mg_kg
+        };
+        currentReading.interpretation = interpretSoilReading(camelRaw, selectedCropKey);
+        render();
+      } else {
+        loadReading();
+      }
     });
 
-    // Read Sensor Button
+    // Read Sensor Button - explicit action, runs the full 5s settle window.
     container.querySelector('#btn-take-soil-reading')?.addEventListener('click', () => {
-      loadReading();
+      if (isCapturing) return;
+      loadReading({ stable: true });
     });
 
     // New Guided Soil Test (multi-spot survey)
@@ -763,7 +837,7 @@ export function createSoilAnalysisView({
     if (!modal) return;
 
     modal.innerHTML = `
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-md w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
         <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
           <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             ${icon('history', 'w-4 h-4 text-[#0E5431]')}
@@ -774,29 +848,45 @@ export function createSoilAnalysisView({
           </button>
         </div>
 
-        <div class="space-y-2 max-h-72 overflow-y-auto pr-1">
-          ${historyLog.length === 0 ? `
-            <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center">
-              <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('soil_no_history_title', 'No readings yet')}</p>
-              <p class="text-[11px] text-slate-400 mt-1">${t('soil_no_history_desc', 'Readings from the real probe will show up here once you take one.')}</p>
-            </div>
-          ` : historyLog.map(log => `
-            <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-              <div class="flex items-center justify-between font-bold text-slate-800 dark:text-white">
-                <span>Reading at ${log.time}</span>
-                <span class="text-emerald-700 dark:text-emerald-300 font-mono">${log.moisture}% VWC</span>
-              </div>
-              <div class="grid grid-cols-3 gap-1 text-[10px] text-slate-500 font-mono">
-                <span>Temp: ${log.temp}°C</span>
-                <span>pH: ${log.ph}</span>
-                <span>EC: ${log.ec}</span>
-                <span>N: ${log.n}</span>
-                <span>P: ${log.p}</span>
-                <span>K: ${log.k}</span>
-              </div>
-            </div>
-          `).join('')}
+        ${historyLog.length === 0 ? `
+          <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center">
+            <p class="text-xs font-bold text-slate-600 dark:text-slate-300">${t('soil_no_history_title', 'No readings yet')}</p>
+            <p class="text-[11px] text-slate-400 mt-1">${t('soil_no_history_desc', 'Readings from the real probe will show up here once you take one.')}</p>
+          </div>
+        ` : `
+        <div class="max-h-72 overflow-y-auto overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
+          <table class="w-full text-[10px] sm:text-[11px] border-collapse">
+            <thead class="sticky top-0 z-10">
+              <tr class="bg-slate-100 dark:bg-slate-800">
+                <th class="px-2 py-1.5 text-left font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('soil_col_time', 'Time')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_temp')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">${t('param_moisture')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_ec')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">${t('param_ph')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_nitrogen')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_phosphorus')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_potassium')}</th>
+                <th class="px-2 py-1.5 text-right font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">${t('param_fertility')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${historyLog.map((log, i) => `
+                <tr class="${i % 2 === 0 ? 'bg-white dark:bg-slate-900' : 'bg-slate-50 dark:bg-slate-850'} border-t border-slate-100 dark:border-slate-800">
+                  <td class="px-2 py-1.5 whitespace-nowrap text-slate-500 dark:text-slate-400">${escapeHtml(log.time)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.temp, 1)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-300">${fmtNum(log.moisture, 1)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.ec, 1)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-amber-700 dark:text-amber-300">${fmtNum(log.ph, 1)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.n, 0)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.p, 0)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.k, 0)}</td>
+                  <td class="px-2 py-1.5 text-right font-mono text-slate-800 dark:text-white">${fmtNum(log.fert, 0)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
         </div>
+        `}
       </div>
     `;
 

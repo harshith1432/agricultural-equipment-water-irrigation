@@ -39,10 +39,16 @@ export function el(tag, attrs = null, ...children) {
   }
   for (const child of children.flat()) {
     if (child === null || child === undefined || child === false) continue;
-    if (typeof child === 'string' || typeof child === 'number') {
-      node.appendChild(document.createTextNode(String(child)));
-    } else {
+    if (child instanceof Node) {
+      // A real DOM node (another el(...) result, a Text node, etc.) - append as-is.
       node.appendChild(child);
+    } else {
+      // Anything else - a string, number, or a non-Node object that
+      // shouldn't have been passed as a child at all (e.g. a raw
+      // exception, an API error payload) - always goes through
+      // createTextNode. This can never be reinterpreted as markup,
+      // unlike a bare appendChild(child) on an unverified value.
+      node.appendChild(document.createTextNode(String(child)));
     }
   }
   return node;

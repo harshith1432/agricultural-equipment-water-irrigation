@@ -686,6 +686,18 @@ router.get('/admin/peripherals', requireAdmin, asyncHandler(async (req, res) => 
 // ===========================================================================
 
 router.post('/admin/farms/:farmId/plots/:plotId/valve', requireAdmin, ensureBodyObject, asyncHandler(async (req, res) => {
+  // Explicitly reject an out-of-range ack-wait timeout rather than letting
+  // an arbitrary caller-supplied duration reach setTimeout() downstream
+  // (CWE-400 resource exhaustion).
+  let validTimeoutMs;
+  if (req.body.timeoutMs !== undefined && req.body.timeoutMs !== null) {
+    const n = Number(req.body.timeoutMs);
+    if (!Number.isFinite(n) || n < 300 || n > 60000) {
+      return res.status(400).json({ success: false, error: 'timeoutMs must be a number between 300 and 60000 (ms).' });
+    }
+    validTimeoutMs = n;
+  }
+
   const result = await adminConsoleService.actuatePlotValve({
     farmId: req.params.farmId,
     plotId: req.params.plotId,
@@ -694,7 +706,7 @@ router.post('/admin/farms/:farmId/plots/:plotId/valve', requireAdmin, ensureBody
     reason: req.body.reason || null,
     overrideInterlock: Boolean(req.body.overrideInterlock),
     waitForAck: req.body.waitForAck !== false,
-    timeoutMs: req.body.timeoutMs || null,
+    timeoutMs: validTimeoutMs,
     idempotencyKey: req.body.idempotencyKey || req.headers['x-idempotency-key'] || null,
     actor: getActor(req)
   });

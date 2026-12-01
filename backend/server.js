@@ -25,7 +25,7 @@ import authRoutes from './routes/authRoutes.js';
 import platformRoutes from './routes/platformRoutes.js';
 import valveDeviceRoutes from './routes/valveDeviceRoutes.js';
 import { adminCredentials } from './services/adminCredentials.js';
-import { authLimiter } from './middleware/rateLimiter.js';
+import { authLimiter, standardApiLimiter } from './middleware/rateLimiter.js';
 import http from 'http';
 import { firestoreClient } from './services/firestoreClient.js';
 import { enterpriseStore } from './services/enterpriseStore.js';
@@ -180,7 +180,7 @@ app.use('/downloads', express.static(path.join(__dirname, 'public', 'downloads')
 const websiteLandingDir = path.resolve(__dirname, '../website/landing');
 const websiteIconsDir = path.resolve(__dirname, '../website/icons');
 if (fs.existsSync(websiteLandingDir)) {
-  app.get(['/landing/admin', '/landing/admin/'], (_req, res) => {
+  app.get(['/landing/admin', '/landing/admin/'], standardApiLimiter, (_req, res) => {
     res.sendFile(path.join(websiteLandingDir, 'admin.html'));
   });
   app.use('/landing', express.static(websiteLandingDir, { extensions: ['html'], redirect: false }));

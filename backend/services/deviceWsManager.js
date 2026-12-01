@@ -37,10 +37,23 @@ const REDIS_CMD_CHANNEL_PREFIX = 'agrispectra:ws:cmd:';
 const REDIS_DISCONNECT_CHANNEL = 'agrispectra:ws:disconnect';
 const REDIS_ACK_CHANNEL = 'agrispectra:ws:ack';
 
+const PBKDF2_ITERATIONS = 100000;
+const PBKDF2_KEYLEN = 32;
+const PBKDF2_DIGEST = 'sha256';
+
+/**
+ * device_token is a server-generated, high-entropy (32-byte random hex)
+ * credential, not a human-chosen password - a fast hash is not brute-forcible
+ * for a secret at that entropy. PBKDF2 is used anyway (rather than a bare
+ * createHash) so a stored-hash leak can't be dictionary/rainbow-table-matched
+ * with off-the-shelf tooling built for that threat model, at negligible cost
+ * (a few ms) per auth check. Storage format: pbkdf2$<iterations>$<saltHex>$<hashHex>.
+ */
 export function hashDeviceToken(rawToken) {
   if (typeof rawToken !== 'string' || !rawToken) return '';
-  const digest = crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
-  return `sha256$${digest}`;
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.pbkdf2Sync(rawToken, salt, PBKDF2_ITERATIONS, PBKDF2_KEYLEN, PBKDF2_DIGEST);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${salt.toString('hex')}$${derived.toString('hex')}`;
 }
 
 function timingSafeHexEqual(hexA, hexB) {
@@ -58,10 +71,31 @@ export function verifyDeviceToken(rawToken, deviceRecord) {
     return false;
   }
   const storedHash = deviceRecord.deviceTokenHash || deviceRecord.device_token_hash || '';
+
+  if (typeof storedHash === 'string' && storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const [, iterStr, saltHex, hashHex] = parts;
+    const iterations = parseInt(iterStr, 10);
+    if (!Number.isFinite(iterations) || iterations <= 0) return false;
+    try {
+      const salt = Buffer.from(saltHex, 'hex');
+      const derived = crypto.pbkdf2Sync(rawToken, salt, iterations, hashHex.length / 2, PBKDF2_DIGEST);
+      return timingSafeHexEqual(derived.toString('hex'), hashHex);
+    } catch {
+      return false;
+    }
+  }
+
+  // Legacy devices registered before the PBKDF2 upgrade still have a
+  // sha256$ hash stored - verify against that algorithm directly rather
+  // than via hashDeviceToken() (which now always produces a freshly-salted
+  // pbkdf2$ string and would never match an old record).
   if (typeof storedHash === 'string' && storedHash.startsWith('sha256$')) {
-    const candidateHash = hashDeviceToken(rawToken);
+    const candidateHash = `sha256$${crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex')}`;
     return timingSafeHexEqual(candidateHash, storedHash);
   }
+
   // Legacy fallback only if an unmigrated Firestore document predates deviceTokenHash
   if (typeof deviceRecord.authToken === 'string' && deviceRecord.authToken.length >= 16) {
     return timingSafeHexEqual(rawToken, deviceRecord.authToken);
