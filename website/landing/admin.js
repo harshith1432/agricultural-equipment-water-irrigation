@@ -241,32 +241,15 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------------------
 // SSE Real-Time Stream
+//
+// Deliberately opt-in, not auto-started (see bootstrapConsole()) - data
+// loads once on page load/refresh and on explicit navigation/force-refresh.
+// Live events (when a user does turn the stream on) only update the tiny
+// counters already carried in their own payload and surface toasts; they
+// never trigger a full section re-fetch, which used to show the
+// "Synchronizing Firestore collections..." bar and re-pull Firestore data
+// on every valve ack / device telemetry / audit event even while idle.
 // ---------------------------------------------------------------------------
-let streamRefreshTimer = null;
-let pendingSseRefresh = false;
-
-function isEditingOrDialogOpen() {
-  if (document.querySelector('dialog[open]')) return true;
-  const active = document.activeElement;
-  if (active && active.closest('#main-content') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
-    return true;
-  }
-  return false;
-}
-
-function flushDeferredSseRefresh() {
-  if (!pendingSseRefresh || isEditingOrDialogOpen() || appShell.hidden) return;
-  pendingSseRefresh = false;
-  triggerSectionRefresh(state.activeSection);
-}
-
-document.addEventListener('admin:dialog-closed', () => {
-  setTimeout(flushDeferredSseRefresh, 120);
-});
-
-document.getElementById('main-content')?.addEventListener('focusout', () => {
-  setTimeout(flushDeferredSseRefresh, 150);
-});
 
 function setStreamBadge(status) {
   state.streamStatus = status;
@@ -330,30 +313,16 @@ const sseStream = createAdminStreamController({
     } else if (eventType === 'metrics_invalidate' && ['farms', 'plots'].includes(payload?.scope)) {
       populateScopeSelect().catch(() => {});
     }
-
-    clearTimeout(streamRefreshTimer);
-    streamRefreshTimer = setTimeout(() => {
-      if (isEditingOrDialogOpen()) {
-        pendingSseRefresh = true;
-        return;
-      }
-      const scope = payload?.scope;
-      const shouldRefresh =
-        ['overview', 'fleet', 'irrigation', 'safety', 'commercial'].includes(state.activeSection) ||
-        (eventType === 'metrics_invalidate' && (
-          (scope === 'users' && state.activeSection === 'identity') ||
-          ((scope === 'farms' || scope === 'plots') && state.activeSection === 'farms') ||
-          (scope === 'settings' && state.activeSection === 'system')
-        )) ||
-        (eventType === 'device_event' && state.activeSection === 'system');
-      if (shouldRefresh) {
-        triggerSectionRefresh(state.activeSection);
-      }
-    }, 350);
   }
 });
 
+let streamEverStarted = false;
 streamToggleBtn?.addEventListener('click', () => {
+  if (!streamEverStarted) {
+    streamEverStarted = true;
+    sseStream.start(state.scopeFarmId);
+    return;
+  }
   if (sseStream.isPaused()) sseStream.resume();
   else sseStream.pause();
 });
@@ -567,8 +536,7 @@ function showAuthenticatedShell() {
 
 function showLoginScreen(errorMessage = '') {
   sseStream.stop();
-  clearTimeout(streamRefreshTimer);
-  pendingSseRefresh = false;
+  streamEverStarted = false;
   setMobileSidebar(false);
   for (const dlg of document.querySelectorAll('dialog[open]')) {
     dlg.close('logout');
@@ -597,7 +565,8 @@ async function bootstrapConsole() {
     document.getElementById('sidebarUserRole').textContent = state.user.role || 'superadmin';
 
     await populateScopeSelect();
-    sseStream.start(state.scopeFarmId);
+    // Live SSE push is opt-in (Live SSE toggle), not started automatically -
+    // see the "SSE Real-Time Stream" comment below for why.
     if (!commandSearchInitialized) {
       initCommandSearch({ onNavigate: navigateTo });
       commandSearchInitialized = true;
