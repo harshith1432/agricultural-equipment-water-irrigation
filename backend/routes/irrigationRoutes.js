@@ -22,6 +22,7 @@ import { Router } from 'express';
 import { centralStorage } from '../services/centralStorage.js';
 import { enterpriseStore } from '../services/enterpriseStore.js';
 import { schemaManager } from '../services/schemaManager.js';
+import { deviceWsManager } from '../services/deviceWsManager.js';
 
 const router = Router();
 
@@ -449,6 +450,21 @@ router.post('/irrigation/emergency-stop', (req, res) => {
         p.valve.timerEnd = null;
       });
       enterpriseStore.lastKillswitchTimestamp = result.timestamp;
+    }
+
+    // Push EMERGENCY OFF via WebSocket to all connected ESP32 hardware nodes
+    const nowIso = result.timestamp || new Date().toISOString();
+    for (const onlineDevId of deviceWsManager.getConnectedDeviceIds()) {
+      deviceWsManager.sendCommand(onlineDevId, {
+        type: 'VALVE_COMMAND',
+        command_id: `CMD_ESTOP_${Date.now()}_${onlineDevId}`,
+        device_id: onlineDevId,
+        action: 'OFF',
+        state: 'CLOSED',
+        issued_at: nowIso,
+        expires_at: new Date(Date.now() + 60000).toISOString(),
+        nonce: Date.now()
+      }).catch(() => {});
     }
 
     res.status(200).json(result);

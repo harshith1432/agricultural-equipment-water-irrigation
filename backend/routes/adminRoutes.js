@@ -693,9 +693,12 @@ router.post('/admin/farms/:farmId/plots/:plotId/valve', requireAdmin, ensureBody
     durationMinutes: req.body.durationMinutes,
     reason: req.body.reason || null,
     overrideInterlock: Boolean(req.body.overrideInterlock),
+    waitForAck: req.body.waitForAck !== false,
+    timeoutMs: req.body.timeoutMs || null,
+    idempotencyKey: req.body.idempotencyKey || req.headers['x-idempotency-key'] || null,
     actor: getActor(req)
   });
-  return res.status(200).json({ success: true, ...result });
+  return res.status(result.pending ? 202 : 200).json({ success: true, ...result });
 }));
 
 router.get('/admin/schedules', requireAdmin, asyncHandler(async (req, res) => {

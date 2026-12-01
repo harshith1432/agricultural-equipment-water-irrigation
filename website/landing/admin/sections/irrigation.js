@@ -161,7 +161,7 @@ function openActuateValveModal(plot, onDone) {
   const overrideCb = el('input', { type: 'checkbox', id: 'actuateOverrideCb' });
 
   const warnings = [];
-  if (v.deviceOnline === false) warnings.push('Linked ESP32 controller is currently offline — command will queue until next poll.');
+  if (v.deviceOnline === false) warnings.push('Linked ESP32 controller is currently offline on WebSocket (/ws/device) — commands are rejected until it reconnects.');
   if (soil.moistureVwc != null && plot.targetVwcMax != null && Number(soil.moistureVwc) > Number(plot.targetVwcMax)) {
     warnings.push(`Measured soil VWC (${fmtNum(soil.moistureVwc, 1)}%) exceeds target max (${fmtNum(plot.targetVwcMax, 0)}%).`);
   }

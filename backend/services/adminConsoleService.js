@@ -26,7 +26,8 @@ import { centralStorage } from './centralStorage.js';
 import { weatherService } from './weatherService.js';
 import { adminSessionStore } from './adminSessionStore.js';
 import { resolveLocations, formatLocation } from './geoIpService.js';
-import * as deviceCommandCache from './deviceCommandCache.js';
+import { deviceWsManager, hashDeviceToken, normalizeRelayAction, relayActionToValveState } from './deviceWsManager.js';
+import * as valveCommandService from './valveCommandService.js';
 
 export const adminEvents = new EventEmitter();
 adminEvents.setMaxListeners(100);
@@ -182,42 +183,55 @@ function normalizeUserRecord(u) {
 
 function sanitizeDeviceRecord(d) {
   if (!d) return null;
-  const { authToken, secret, apiKey, ...rest } = d;
-  const lastSeenIso = toIso(d.lastSeenAt);
-  const lastSeenMs = toMillis(d.lastSeenAt);
-  const online = lastSeenMs > 0 && (Date.now() - lastSeenMs) <= DEVICE_ONLINE_THRESHOLD_MS;
+  const { authToken, secret, apiKey, deviceTokenHash, device_token_hash, ...rest } = d;
+  const deviceId = d.deviceId || d.id;
+  const lastSeenIso = toIso(d.lastSeenAt || d.last_seen);
+  const lastSeenMs = toMillis(d.lastSeenAt || d.last_seen);
+  const liveWsOnline = deviceWsManager.isDeviceOnline(deviceId);
+  const online = liveWsOnline || (
+    String(d.connectionStatus || d.connection_status || '').toUpperCase() === 'ONLINE' &&
+    lastSeenMs > 0 &&
+    (Date.now() - lastSeenMs) <= DEVICE_ONLINE_THRESHOLD_MS
+  );
   const farmId = d.farmId || d.assignedFarmId || null;
   const plotId = d.plotId || d.assignedPlotId || null;
+  const reportedState = d.reportedState || normalizeRelayAction(d.lastHardwareState || d.hardwareState) || 'OFF';
 
   return {
-    deviceId: d.deviceId || d.id,
+    deviceId,
     id: d.id || d.deviceId,
     macAddress: d.macAddress || null,
     firmwareVersion: d.firmwareVersion || null,
+    hardwareType: d.hardwareType || null,
     status: d.status || 'UNASSIGNED',
     connectivity: online ? 'ONLINE' : 'OFFLINE',
+    connectionStatus: online ? 'ONLINE' : 'OFFLINE',
+    connection_status: online ? 'ONLINE' : 'OFFLINE',
     online,
     farmId,
     plotId,
     assignedFarmId: farmId,
     assignedPlotId: plotId,
-    gateId: d.gateId || null,
+    gateId: d.gateId || d.valveId || null,
+    valveId: d.valveId || d.gateId || null,
     blocked: d.blocked === true,
     blockReason: d.blockReason || null,
     registeredAt: toIso(d.registeredAt || d.createdAt),
     assignedAt: toIso(d.assignedAt),
     lastSeenAt: lastSeenIso,
+    last_seen: lastSeenIso,
     uptimeSeconds: numOrNull(d.uptimeSeconds),
     rssiDbm: numOrNull(d.rssiDbm),
     batteryMv: numOrNull(d.batteryMv),
     hardwareState: d.hardwareState || null,
+    reportedState,
     desiredState: d.desiredState || null,
     pressureBar: numOrNull(d.pressureBar),
     lastAckAt: toIso(d.lastAckAt),
     otaTargetVersion: d.otaTargetVersion || null,
     otaStatus: d.otaStatus || null,
     keyRotatedAt: toIso(d.keyRotatedAt),
-    hasAuthToken: Boolean(authToken)
+    hasAuthToken: Boolean(deviceTokenHash || device_token_hash || authToken)
   };
 }
 
@@ -497,6 +511,7 @@ export class AdminConsoleService {
     const data = { ...payload, ts: payload?.ts || new Date().toISOString() };
     adminEvents.emit(eventName, data);
     adminEvents.emit('sse', { event: eventName, data });
+    deviceWsManager.broadcastClientEvent(eventName, data);
   }
 
   emitInvalidation(scope, farmId = null, reason = 'mutation') {
@@ -2293,7 +2308,12 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'ASSIGNED', farmId, plotId, status: 'ASSIGNED' });
     this.emitInvalidation('devices', farmId, 'device_assigned');
-    deviceCommandCache.invalidateDevice(deviceId);
+    deviceWsManager.notifyAssignment(deviceId, {
+      assigned: true,
+      farmId,
+      plotId,
+      valveId: updated.gateId || updated.valveId || null
+    });
     return { ok: true, device: updated };
   }
 
@@ -2344,7 +2364,12 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'UNASSIGNED', farmId: prevFarmId, plotId: prevPlotId, status: 'UNASSIGNED' });
     this.emitInvalidation('devices', prevFarmId, 'device_unassigned');
-    deviceCommandCache.invalidateDevice(deviceId);
+    deviceWsManager.notifyAssignment(deviceId, {
+      assigned: false,
+      farmId: null,
+      plotId: null,
+      valveId: null
+    });
     return { ok: true, device: updated };
   }
 
@@ -2380,7 +2405,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'BLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: 'BLOCKED' });
     this.emitInvalidation('devices', device.farmId || null, 'device_blocked');
-    deviceCommandCache.invalidateDevice(deviceId);
+    deviceWsManager.disconnectDevice(deviceId, 'DEVICE_BLOCKED');
     return { ok: true, device: updated };
   }
 
@@ -2416,7 +2441,6 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'UNBLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: updated.status });
     this.emitInvalidation('devices', device.farmId || null, 'device_unblocked');
-    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, device: updated };
   }
 
@@ -2424,12 +2448,15 @@ export class AdminConsoleService {
     const device = await firestoreClient.getDoc(`devices/${deviceId}`);
     if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
 
-    const newAuthToken = crypto.randomBytes(24).toString('hex');
+    const newAuthToken = crypto.randomBytes(32).toString('hex');
+    const newHash = hashDeviceToken(newAuthToken);
     const now = new Date().toISOString();
     const actorInfo = normalizeActor(actor);
 
     await firestoreClient.setDocument(`devices/${deviceId}`, {
-      authToken: newAuthToken,
+      deviceTokenHash: newHash,
+      device_token_hash: newHash,
+      authToken: null,
       keyRotatedAt: now,
       keyRotatedBy: actorInfo.actorLabel,
       updatedAt: now
@@ -2450,8 +2477,8 @@ export class AdminConsoleService {
     });
 
     this.emitEvent('device_event', { deviceId, action: 'KEY_ROTATED', farmId: device.farmId || null, plotId: device.plotId || null, status: device.status });
-    deviceCommandCache.invalidateDevice(deviceId);
-    return { ok: true, deviceId, newAuthToken, rotatedAt: now };
+    deviceWsManager.disconnectDevice(deviceId, 'KEY_ROTATED');
+    return { ok: true, deviceId, newAuthToken, deviceToken: newAuthToken, rotatedAt: now };
   }
 
   async decommissionDevice(deviceId, actor = 'superadmin_console', reason = null) {
@@ -2479,6 +2506,8 @@ export class AdminConsoleService {
       farmId: null,
       plotId: null,
       gateId: null,
+      deviceTokenHash: null,
+      device_token_hash: null,
       authToken: null,
       decommissionedAt: now,
       decommissionedBy: actorInfo.actorLabel,
@@ -2500,8 +2529,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'DECOMMISSIONED', farmId: prevFarmId, plotId: prevPlotId, status: 'DECOMMISSIONED' });
     this.emitInvalidation('devices', prevFarmId, 'device_decommissioned');
-    deviceCommandCache.invalidateDevice(deviceId);
-    if (prevFarmId && prevPlotId) deviceCommandCache.invalidateCommand(prevFarmId, prevPlotId);
+    deviceWsManager.disconnectDevice(deviceId, 'DEVICE_DECOMMISSIONED');
     return { ok: true, deletedDeviceId: deviceId };
   }
 
@@ -2673,6 +2701,12 @@ export class AdminConsoleService {
   // 6. IRRIGATION CONTROL, SCHEDULES & WATER ACCOUNTING
   // =========================================================================
 
+  /**
+   * Requests a valve state change via persistent ESP32 WebSocket (/ws/device).
+   * Never marks confirmed hardware state before receiving COMMAND_ACK from the
+   * owning ESP32 device. Returns NOOP when already confirmed, 503 when offline,
+   * 504 on ACK timeout, or 200 upon confirmed execution.
+   */
   async actuatePlotValve({
     farmId,
     plotId,
@@ -2680,14 +2714,18 @@ export class AdminConsoleService {
     durationMinutes = 20,
     reason = null,
     overrideInterlock = false,
+    waitForAck = true,
+    timeoutMs = null,
+    idempotencyKey = null,
     actor = 'superadmin_console'
   } = {}) {
     if (!farmId || !plotId || !action) {
       throw createHttpError('farmId, plotId, and action are required.', 400);
     }
-    const normalizedAction = String(action).trim().toUpperCase();
-    if (!['OPEN', 'CLOSE'].includes(normalizedAction)) {
-      throw createHttpError("Parameter 'action' must be 'OPEN' or 'CLOSE'.", 400);
+    const relayAction = normalizeRelayAction(action);
+    const normalizedAction = relayActionToValveState(relayAction);
+    if (!relayAction || !normalizedAction) {
+      throw createHttpError("Parameter 'action' must be 'OPEN'/'ON' or 'CLOSE'/'OFF'.", 400);
     }
 
     const plot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
@@ -2716,77 +2754,520 @@ export class AdminConsoleService {
       }
     }
 
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const dur = isOpening ? Math.max(1, Math.min(1440, Number(durationMinutes) || 20)) : 0;
     const valve = plot.valve || {};
-    const flowRateLph = Number(valve.flowRateLph ?? valve.flowRate) || 0;
-    const prevState = String(valve.state || plot.valveStatus || 'CLOSED').toUpperCase();
-    const nextState = isOpening ? 'OPEN' : 'CLOSED';
-    const commandNonce = (Number(valve.commandNonce) || 0) + 1;
-    const timerEnd = isOpening ? new Date(now.getTime() + dur * 60000).toISOString() : null;
-    const pulseVoltage = isOpening ? 12 : -12;
+    let deviceId = valve.deviceId || null;
 
-    // Calculate delivered liters when closing an open valve from real elapsed time & flow rate
+    // Enforce 1 ESP32 = 1 Valve lookup fallback if plot doc lacks cached deviceId
+    if (!deviceId) {
+      const devices = (await firestoreClient.getCollection('devices')) || [];
+      const matched = devices.find(
+        d => d.farmId === farmId && d.plotId === plotId && d.status === 'ASSIGNED'
+      );
+      if (matched) deviceId = matched.deviceId || matched.id;
+    }
+
+    const prevState = String(valve.state || plot.valveStatus || 'CLOSED').toUpperCase();
+    const prevReported = valve.reportedState || normalizeRelayAction(prevState) || 'OFF';
+    const nextState = normalizedAction; // 'OPEN' | 'CLOSED'
+    const valveId = valve.id || plot.valveId || `G${plot.plotNumber || 1}`;
+    const nowIso = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    if (!deviceId) {
+      throw createHttpError(`Plot '${plotId}' has no ESP32 device assigned to its valve.`, 409);
+    }
+
+    const deviceDoc = await firestoreClient.getDoc(`devices/${deviceId}`);
+    if (!deviceDoc || deviceDoc.status === 'DECOMMISSIONED') {
+      throw createHttpError(`Assigned device '${deviceId}' does not exist or is decommissioned.`, 409);
+    }
+    if (deviceDoc.blocked === true || deviceDoc.status === 'BLOCKED') {
+      throw createHttpError(`Assigned device '${deviceId}' is BLOCKED.`, 409);
+    }
+
+    // Already confirmed in the requested state - avoid unnecessary hardware command.
+    if (
+      prevState === nextState &&
+      prevReported === relayAction &&
+      String(valve.executionStatus || 'CONFIRMED').toUpperCase() !== 'PENDING'
+    ) {
+      return {
+        ok: true,
+        noop: true,
+        status: 'NOOP',
+        executionStatus: 'CONFIRMED',
+        state: prevState,
+        reportedState: prevReported,
+        message: `Valve ${valveId} is already confirmed ${nextState}.`,
+        plot,
+        ...(interlockWarning ? { interlockWarning } : {})
+      };
+    }
+
+    // At most one in-flight command per plot unless force-closing during emergency.
+    const existingPendingId = valveCommandService.getPendingCommandIdForPlot(farmId, plotId);
+    if (existingPendingId) {
+      const existing = await valveCommandService.getCommand(existingPendingId);
+      if (existing && existing.status === 'PENDING') {
+        return {
+          ok: true,
+          status: 'ALREADY_PENDING',
+          executionStatus: 'PENDING',
+          commandId: existingPendingId,
+          command: existing,
+          plot
+        };
+      }
+    }
+
+    const reachable = await valveCommandService.isDeviceReachableAsync(deviceId);
+    if (!reachable) {
+      await Promise.all([
+        firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+          valve: {
+            ...valve,
+            desiredState: nextState,
+            executionStatus: 'OFFLINE',
+            deviceOnline: false,
+            connectionStatus: 'OFFLINE'
+          },
+          updatedAt: nowIso
+        }, { merge: true }),
+        firestoreClient.setDocument(`devices/${deviceId}`, {
+          connectionStatus: 'OFFLINE',
+          connection_status: 'OFFLINE',
+          online: false
+        }, { merge: true })
+      ]);
+
+      await this.writeAuditLog({
+        category: 'VALVE_CONTROL',
+        severity: 'WARN',
+        action: `Valve ${valveId} (${farmId}/${plotId}) command to device '${deviceId}' failed - device offline`,
+        actor: actorInfo.actorLabel,
+        actorUid: actorInfo.actorUid,
+        farmId,
+        targetId: plotId,
+        oldState: { state: prevState, reportedState: prevReported },
+        newState: { requested: nextState, executionStatus: 'OFFLINE' },
+        reason
+      });
+      this.emitEvent('valve_ack', {
+        farmId,
+        plotId,
+        deviceId,
+        valveId,
+        state: prevState,
+        reportedState: prevReported,
+        desiredState: nextState,
+        executionStatus: 'OFFLINE'
+      });
+
+      throw createHttpError(
+        `Device '${deviceId}' is OFFLINE on WebSocket (/ws/device) - cannot deliver ${relayAction} command.`,
+        503
+      );
+    }
+
+    const commandNonce = (Number(valve.commandNonce) || 0) + 1;
+    const { commandId, duplicate, command } = await valveCommandService.createCommand({
+      deviceId,
+      farmId,
+      plotId,
+      valveId,
+      action: relayAction,
+      requestedState: nextState,
+      durationMinutes,
+      nonce: commandNonce,
+      actor: actorInfo.actorLabel,
+      reason,
+      idempotencyKey
+    });
+
+    if (duplicate && command) {
+      return {
+        ok: true,
+        duplicate: true,
+        commandId,
+        status: command.status,
+        executionStatus: command.executionStatus || command.status,
+        command,
+        plot
+      };
+    }
+
+    // Write only desiredState + PENDING status BEFORE hardware ACK arrives.
+    const pendingValvePatch = {
+      ...valve,
+      deviceId,
+      desiredState: nextState,
+      desiredAction: relayAction,
+      executionStatus: 'PENDING',
+      lastCommandId: commandId,
+      commandNonce,
+      durationMinutes: isOpening ? (Number(durationMinutes) || 20) : 0
+    };
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: pendingValvePatch,
+      updatedAt: nowIso
+    }, { merge: true });
+
+    const pendingHandle = valveCommandService.registerPending(
+      farmId,
+      plotId,
+      commandId,
+      () => this.handleCommandTimeout({ commandId, farmId, plotId, deviceId, actor: actorInfo.actorLabel }),
+      timeoutMs || valveCommandService.ACK_TIMEOUT_MS
+    );
+
+    const delivered = await valveCommandService.publish(deviceId, {
+      commandId,
+      deviceId,
+      valveId,
+      action: relayAction,
+      desiredState: nextState,
+      durationMinutes: isOpening ? (Number(durationMinutes) || 20) : null,
+      issuedAt: command.issuedAt,
+      expiresAt: command.expiresAt,
+      nonce: commandNonce
+    });
+
+    if (!delivered) {
+      valveCommandService.clearPending(farmId, plotId, commandId);
+      await valveCommandService.markCommandFailed(commandId, 'WebSocket connection dropped before command dispatch.');
+      await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+        valve: { ...valve, desiredState: nextState, executionStatus: 'FAILED', deviceOnline: false },
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+      this.emitEvent('valve_ack', {
+        farmId,
+        plotId,
+        deviceId,
+        valveId,
+        state: prevState,
+        reportedState: prevReported,
+        desiredState: nextState,
+        executionStatus: 'FAILED',
+        commandId,
+        error: 'WebSocket connection dropped before dispatch'
+      });
+      throw createHttpError('Device WebSocket disconnected before the command could be sent. Please retry.', 503);
+    }
+
+    await this.writeAuditLog({
+      category: 'VALVE_CONTROL',
+      severity: interlockWarning ? 'WARN' : 'INFO',
+      action: `Valve command ${commandId} dispatched via WebSocket to '${deviceId}' for ${valveId} (${farmId}/${plotId}): ${prevState} -> ${nextState}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId,
+      targetId: plotId,
+      oldState: { state: prevState, reportedState: prevReported },
+      newState: { requested: nextState, desiredAction: relayAction, commandId, executionStatus: 'PENDING' },
+      reason: interlockWarning || reason || null
+    });
+
+    this.emitEvent('valve_ack', {
+      farmId,
+      plotId,
+      deviceId,
+      valveId,
+      state: prevState,
+      reportedState: prevReported,
+      desiredState: nextState,
+      executionStatus: 'PENDING',
+      commandId
+    });
+    this.emitInvalidation('irrigation', farmId, 'valve_command_sent');
+
+    if (waitForAck === false) {
+      return {
+        ok: true,
+        pending: true,
+        status: 'PENDING',
+        executionStatus: 'PENDING',
+        commandId,
+        plot: { ...plot, valve: pendingValvePatch, updatedAt: nowIso },
+        ...(interlockWarning ? { interlockWarning } : {})
+      };
+    }
+
+    // Await real hardware COMMAND_ACK (or timeout/failure)
+    const outcome = await pendingHandle.waitForOutcome();
+    const latestPlot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`).catch(() => plot);
+
+    if (outcome?.status === 'CONFIRMED') {
+      return {
+        ok: true,
+        confirmed: true,
+        status: 'CONFIRMED',
+        executionStatus: 'CONFIRMED',
+        state: outcome.command?.actualOutputState || nextState,
+        reportedState: outcome.command?.reportedState || relayAction,
+        commandId,
+        plot: latestPlot,
+        ...(interlockWarning ? { interlockWarning } : {})
+      };
+    }
+
+    if (outcome?.status === 'TIMED_OUT') {
+      throw createHttpError(
+        `Valve command '${commandId}' timed out waiting for ESP32 WebSocket ACK.`,
+        504
+      );
+    }
+
+    throw createHttpError(
+      outcome?.error || `Device '${deviceId}' rejected or failed valve command '${commandId}'.`,
+      502
+    );
+  }
+
+  /** Registered once against deviceWsManager events at server startup (see server.js). */
+  initDeviceWsBridge() {
+    if (this._deviceWsBound) return;
+    this._deviceWsBound = true;
+
+    deviceWsManager.on('ack', (payload) => {
+      this.handleValveAck(payload).catch((err) =>
+        console.error('[AdminConsoleService] handleValveAck error:', err.message)
+      );
+    });
+    deviceWsManager.on('status', (payload) => {
+      this.handleDeviceStatus(payload).catch((err) =>
+        console.error('[AdminConsoleService] handleDeviceStatus error:', err.message)
+      );
+    });
+    deviceWsManager.on('state_report', (payload) => {
+      this.handleDeviceStateReport(payload).catch((err) =>
+        console.error('[AdminConsoleService] handleDeviceStateReport error:', err.message)
+      );
+    });
+    deviceWsManager.on('telemetry', (payload) => {
+      this.handleDeviceTelemetry(payload).catch((err) =>
+        console.error('[AdminConsoleService] handleDeviceTelemetry error:', err.message)
+      );
+    });
+  }
+
+  /**
+   * Routes an ESP32's WebSocket COMMAND_ACK into Firestore. Duplicate acks for
+   * an already-resolved command, expired commands, or acks whose device_id does
+   * not match the target device are ignored safely.
+   */
+  async handleValveAck({
+    device_id,
+    deviceId: legacyDeviceId,
+    command_id: commandId,
+    execution_status,
+    reported_state,
+    relay_output_state,
+    requested_state,
+    actual_output_state,
+    flow_detected,
+    duplicate_ignored,
+    error: ackError,
+    telemetry
+  } = {}) {
+    const deviceId = String(device_id || legacyDeviceId || '').trim();
+    if (!commandId) return;
+
+    const command = await valveCommandService.getCommand(commandId);
+    if (!command || command.deviceId !== deviceId) {
+      console.warn(
+        `[AdminConsoleService] Ignoring WS COMMAND_ACK for unknown/mismatched command '${commandId}' from device '${deviceId}'.`
+      );
+      return;
+    }
+    if (command.status !== 'PENDING') {
+      return; // Already resolved (CONFIRMED, FAILED, or TIMED_OUT) - idempotent ignore
+    }
+
+    valveCommandService.clearPending(command.farmId, command.plotId, commandId);
+
+    const nowIso = new Date().toISOString();
+    const normalizedExec = String(execution_status || '').toUpperCase();
+    const isSuccess = ['SUCCESS', 'CONFIRMED', 'OK', 'DUPLICATE_IGNORED'].includes(normalizedExec);
+    const rawReported = reported_state ?? relay_output_state ?? actual_output_state ?? requested_state ?? command.action;
+    const reportedRelay = normalizeRelayAction(rawReported) || command.action || 'OFF';
+    const outputState = relayActionToValveState(reportedRelay) || 'CLOSED';
+
+    const plot = await firestoreClient.getDoc(`farms/${command.farmId}/plots/${command.plotId}`);
+    const valve = plot?.valve || {};
+    const prevState = String(valve.state || 'CLOSED').toUpperCase();
+    const prevReported = valve.reportedState || normalizeRelayAction(prevState) || 'OFF';
+
+    if (!isSuccess) {
+      const reasonMsg = ackError || execution_status || 'Device reported hardware execution failure';
+      await valveCommandService.markCommandFailed(commandId, reasonMsg);
+      await firestoreClient.setDocument(`farms/${command.farmId}/plots/${command.plotId}`, {
+        valve: {
+          ...valve,
+          executionStatus: 'FAILED',
+          reportedState: prevReported,
+          hardwareState: prevState,
+          lastError: reasonMsg
+        },
+        updatedAt: nowIso
+      }, { merge: true });
+
+      await this.writeAuditLog({
+        category: 'VALVE_CONTROL',
+        severity: 'WARN',
+        action: `Valve command ${commandId} FAILED on device '${deviceId}' for ${command.valveId} (${command.farmId}/${command.plotId})`,
+        actor: command.actor || 'superadmin_console',
+        farmId: command.farmId,
+        targetId: command.plotId,
+        oldState: { state: prevState },
+        newState: { executionStatus: 'FAILED' },
+        reason: reasonMsg
+      });
+      this.emitEvent('valve_ack', {
+        farmId: command.farmId,
+        plotId: command.plotId,
+        deviceId,
+        valveId: command.valveId,
+        state: prevState,
+        reportedState: prevReported,
+        desiredState: valve.desiredState,
+        executionStatus: 'FAILED',
+        error: reasonMsg,
+        commandId
+      });
+      return;
+    }
+
     let litersDelivered = 0;
-    let loggedDurationMin = dur;
-    if (!isOpening && prevState === 'OPEN' && valve.lastActuatedAt && flowRateLph > 0) {
-      const elapsedMin = Math.max(0, (now.getTime() - toMillis(valve.lastActuatedAt)) / 60000);
+    let loggedDurationMin = 0;
+    const flowRateLph = Number(valve.flowRateLph ?? valve.flowRate) || 0;
+    if (outputState === 'CLOSED' && prevState === 'OPEN' && valve.lastActuatedAt && flowRateLph > 0) {
+      const elapsedMin = Math.max(0, (Date.now() - toMillis(valve.lastActuatedAt)) / 60000);
       loggedDurationMin = Number(elapsedMin.toFixed(2));
       litersDelivered = Number(((flowRateLph / 60) * elapsedMin).toFixed(2));
     }
 
+    const durationMins = Number(command.durationMinutes || valve.durationMinutes) || 20;
+    const timerEnd = outputState === 'OPEN'
+      ? new Date(Date.now() + durationMins * 60000).toISOString()
+      : null;
+
+    // Distinguish electrical relay output confirmation from independent water flow sensor feedback
+    const flowVerified = Boolean(
+      flow_detected === true ||
+      (telemetry && Number(telemetry.flowLph) > 0)
+    );
+
     const updatedValve = {
       ...valve,
-      id: valve.id || plot.valveId || `G${plot.plotNumber || 1}`,
-      state: nextState,
-      desiredState: nextState,
-      commandNonce,
-      timerEnd,
-      pulseVoltage,
-      lastActuatedAt: nowIso
+      deviceId,
+      state: outputState,
+      hardwareState: outputState,
+      reportedState: reportedRelay,
+      desiredState: outputState,
+      desiredAction: reportedRelay,
+      executionStatus: 'CONFIRMED',
+      relayOutputConfirmed: true,
+      flowVerified,
+      deviceOnline: true,
+      connectionStatus: 'ONLINE',
+      lastAckAt: nowIso,
+      lastHardwareAckAt: nowIso,
+      lastDeviceAckAt: nowIso,
+      lastActuatedAt: outputState === 'OPEN' ? nowIso : (valve.lastActuatedAt || nowIso),
+      pulseVoltage: outputState === 'OPEN' ? 12 : -12,
+      timerEnd
     };
+    const newTotalLiters = Number(((Number(plot?.totalLitersDelivered) || 0) + litersDelivered).toFixed(2));
 
-    const newTotalLiters = Number(((Number(plot.totalLitersDelivered) || 0) + litersDelivered).toFixed(2));
-    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
-      valve: updatedValve,
-      valveStatus: nextState,
-      totalLitersDelivered: newTotalLiters,
-      lastActuation: nowIso,
-      updatedAt: nowIso
-    }, { merge: true });
-    deviceCommandCache.invalidateCommand(farmId, plotId);
+    await Promise.all([
+      firestoreClient.setDocument(`farms/${command.farmId}/plots/${command.plotId}`, {
+        valve: updatedValve,
+        valveStatus: outputState,
+        totalLitersDelivered: newTotalLiters,
+        lastActuation: nowIso,
+        updatedAt: nowIso
+      }, { merge: true }),
+      firestoreClient.setDocument(`devices/${deviceId}`, {
+        connectionStatus: 'ONLINE',
+        connection_status: 'ONLINE',
+        online: true,
+        lastHardwareState: outputState,
+        reportedState: reportedRelay,
+        desiredState: outputState,
+        lastAckAt: nowIso,
+        lastSeenAt: nowIso,
+        last_seen: nowIso
+      }, { merge: true })
+    ]);
 
-    const actorInfo = normalizeActor(actor);
+    // Resolve the command (and wake up any HTTP request blocked in
+    // actuatePlotValve's waitForOutcome()) only AFTER the plot write above
+    // has actually committed. Doing this before the write - as the previous
+    // version did - let the HTTP response's fresh Firestore read race ahead
+    // of the write it depended on, so a "CONFIRMED" response could still
+    // report the plot's pre-ack (stale) state.
+    const ackRes = await valveCommandService.markCommandAcked(commandId, {
+      executionStatus: 'CONFIRMED',
+      actualOutputState: outputState,
+      reportedState: reportedRelay,
+      flowVerified: Boolean(flow_detected),
+      duplicateIgnored: Boolean(duplicate_ignored) || normalizedExec === 'DUPLICATE_IGNORED'
+    });
+    if (!ackRes.updated) {
+      // Command expired in the narrow window between the PENDING check at
+      // the top of this function and now - the plot write above already
+      // landed, which is an acceptable rare edge case next to the race this
+      // reordering closes for every normal ack.
+      return;
+    }
+
     const logId = secureId('irr');
     const logRecord = {
       id: logId,
       logId,
-      farmId,
-      plotId,
-      valveId: updatedValve.id,
-      action: normalizedAction,
-      state: nextState,
+      farmId: command.farmId,
+      plotId: command.plotId,
+      valveId: command.valveId,
+      action: outputState === 'OPEN' ? 'OPEN' : 'CLOSE',
+      state: outputState,
+      reportedState: reportedRelay,
+      relayOutputConfirmed: true,
+      flowVerified,
       durationMinutes: loggedDurationMin,
       litersDelivered,
       triggeredBy: 'MANUAL',
-      source: 'ADMIN_CONSOLE',
-      actor: actorInfo.actorLabel,
-      operatorId: actorInfo.actorUid || actorInfo.actorLabel,
-      reason: reason || null,
-      notes: reason || null,
-      commandNonce,
+      source: 'WEBSOCKET_DEVICE_ACK',
+      actor: command.actor || 'superadmin_console',
+      operatorId: command.actor || 'superadmin_console',
+      reason: command.reason || null,
+      notes: command.reason || null,
+      commandNonce: valve.commandNonce || 0,
+      commandId,
       timestamp: nowIso
     };
-
+    const telId = secureId('tel');
     await Promise.all([
       firestoreClient.setDocument(`irrigation_logs/${logId}`, logRecord, { merge: false }),
-      firestoreClient.setDocument(`farms/${farmId}/irrigationLogs/${logId}`, logRecord, { merge: false })
+      firestoreClient.setDocument(`farms/${command.farmId}/irrigationLogs/${logId}`, logRecord, { merge: false }),
+      firestoreClient.setDocument(`telemetry_logs/${telId}`, {
+        id: telId,
+        deviceId,
+        farmId: command.farmId,
+        plotId: command.plotId,
+        hardwareState: outputState,
+        reportedState: reportedRelay,
+        desiredState: outputState,
+        commandId,
+        flowLph: telemetry?.flowLph ?? null,
+        pressureBar: telemetry?.pressureBar ?? null,
+        rssiDbm: telemetry?.rssi ?? null,
+        batteryMv: telemetry?.batteryV ? Math.round(Number(telemetry.batteryV) * 1000) : null,
+        timestamp: nowIso
+      }, { merge: false })
     ]);
 
-    // Sync enterpriseStore when targeting farm-valley-1
-    if (farmId === 'farm-valley-1') {
-      const memPlot = enterpriseStore.plots.find(p => p.id === plotId);
+    if (command.farmId === 'farm-valley-1') {
+      const memPlot = enterpriseStore.plots.find(p => p.id === command.plotId);
       if (memPlot) {
         memPlot.valve = { ...memPlot.valve, ...updatedValve };
         memPlot.totalLitersDelivered = newTotalLiters;
@@ -2795,34 +3276,355 @@ export class AdminConsoleService {
 
     await this.writeAuditLog({
       category: 'VALVE_CONTROL',
-      severity: interlockWarning ? 'WARN' : 'INFO',
-      action: `Valve ${updatedValve.id} (${farmId}/${plotId}) set to ${nextState}`,
-      actor: actorInfo.actorLabel,
-      actorUid: actorInfo.actorUid,
+      severity: 'INFO',
+      action: `Valve ${command.valveId} (${command.farmId}/${command.plotId}) confirmed ${outputState} via WebSocket by device '${deviceId}' (command ${commandId})`,
+      actor: command.actor || 'superadmin_console',
+      farmId: command.farmId,
+      targetId: command.plotId,
+      oldState: { state: prevState, reportedState: prevReported },
+      newState: { state: outputState, reportedState: reportedRelay, commandId, flowVerified },
+      reason: null
+    });
+
+    this.emitEvent('valve_ack', {
+      farmId: command.farmId,
+      plotId: command.plotId,
+      deviceId,
+      valveId: command.valveId,
+      state: outputState,
+      reportedState: reportedRelay,
+      desiredState: outputState,
+      hardwareState: outputState,
+      relayOutputConfirmed: true,
+      flowVerified,
+      executionStatus: 'CONFIRMED',
+      commandId
+    });
+    this.emitInvalidation('irrigation', command.farmId, 'valve_command_confirmed');
+
+    if (telemetry) {
+      await this.evaluateTelemetrySafety({
+        deviceId,
+        device: { farmId: command.farmId, plotId: command.plotId, gateId: command.valveId },
+        telemetry,
+        reportedState: outputState
+      });
+    }
+  }
+
+  /** Invoked by valveCommandService after ACK_TIMEOUT_MS if a command is still unresolved. */
+  async handleCommandTimeout({ commandId, farmId, plotId, deviceId, actor }) {
+    const res = await valveCommandService.markCommandTimeout(commandId);
+    const transitioned = Boolean(res?.transitioned);
+    if (!transitioned) return;
+
+    const nowIso = new Date().toISOString();
+    const plot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`).catch(() => null);
+    const valve = plot?.valve || {};
+    const prevState = String(valve.state || 'CLOSED').toUpperCase();
+    const prevReported = valve.reportedState || normalizeRelayAction(prevState) || 'OFF';
+
+    // Never falsify confirmed state on timeout; preserve previous hardware state
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: {
+        ...valve,
+        state: prevState,
+        reportedState: prevReported,
+        executionStatus: 'TIMEOUT',
+        lastTimeoutCommandId: commandId
+      },
+      updatedAt: nowIso
+    }, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'VALVE_CONTROL',
+      severity: 'WARN',
+      action: `Valve command ${commandId} to device '${deviceId}' (${farmId}/${plotId}) TIMED OUT waiting for WebSocket ACK`,
+      actor: normalizeActor(actor).actorLabel,
       farmId,
       targetId: plotId,
-      oldState: { state: prevState },
-      newState: { state: nextState, commandNonce, timerEnd, litersDelivered },
-      reason: interlockWarning || reason || null
+      oldState: { state: prevState, reportedState: prevReported },
+      newState: { executionStatus: 'TIMEOUT', state: prevState }
     });
 
     this.emitEvent('valve_ack', {
       farmId,
       plotId,
-      deviceId: updatedValve.deviceId || null,
-      state: nextState,
-      desiredState: nextState,
-      hardwareState: updatedValve.hardwareState || null,
-      commandNonce
+      deviceId,
+      valveId: valve.id || null,
+      state: prevState,
+      reportedState: prevReported,
+      desiredState: valve.desiredState,
+      executionStatus: 'TIMEOUT',
+      commandId,
+      error: 'ESP32 WebSocket ACK timed out'
     });
-    this.emitInvalidation('irrigation', farmId, 'valve_actuated');
+  }
 
-    return {
-      ok: true,
-      plot: { ...plot, valve: updatedValve, totalLitersDelivered: newTotalLiters, updatedAt: nowIso },
-      log: logRecord,
-      ...(interlockWarning ? { interlockWarning } : {})
+  /**
+   * Tracks per-device connectivity (ONLINE / OFFLINE + last_seen) from persistent
+   * WebSocket lifecycle events and performs safe reconnect state reconciliation.
+   */
+  async handleDeviceStatus({
+    deviceId,
+    online,
+    reportedState = null,
+    firmwareVersion = null,
+    isReconnect = false,
+    batteryMv,
+    rssiDbm,
+    pressureBar
+  } = {}) {
+    if (!deviceId) return;
+    const nowIso = new Date().toISOString();
+    const deviceDoc = await firestoreClient.getDoc(`devices/${deviceId}`).catch(() => null);
+    const farmId = deviceDoc?.farmId || null;
+    const plotId = deviceDoc?.plotId || null;
+
+    const normalizedReported = normalizeRelayAction(reportedState);
+    const reportedValveState = relayActionToValveState(normalizedReported);
+
+    const patch = {
+      connectionStatus: online ? 'ONLINE' : 'OFFLINE',
+      connection_status: online ? 'ONLINE' : 'OFFLINE',
+      online: Boolean(online),
+      lastSeenAt: nowIso,
+      last_seen: nowIso
     };
+    if (firmwareVersion) patch.firmwareVersion = String(firmwareVersion).slice(0, 40);
+    if (normalizedReported) {
+      patch.reportedState = normalizedReported;
+      patch.lastHardwareState = reportedValveState;
+    }
+    if (Number.isFinite(Number(batteryMv))) patch.batteryMv = Number(batteryMv);
+    if (Number.isFinite(Number(rssiDbm))) patch.rssiDbm = Number(rssiDbm);
+    if (Number.isFinite(Number(pressureBar))) patch.pressureBar = Number(pressureBar);
+
+    await firestoreClient.setDocument(`devices/${deviceId}`, patch, { merge: true });
+
+    if (farmId && plotId) {
+      const plot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`).catch(() => null);
+      if (plot) {
+        const valve = plot.valve || {};
+        const desiredState = String(valve.desiredState || valve.state || 'CLOSED').toUpperCase();
+
+        const plotValvePatch = {
+          ...valve,
+          deviceOnline: Boolean(online),
+          connectionStatus: patch.connectionStatus,
+          deviceLastSeen: nowIso
+        };
+
+        // Fail pending in-flight command quickly if socket disconnects mid-flight
+        if (!online) {
+          const pendingId = valveCommandService.getPendingCommandIdForPlot(farmId, plotId);
+          if (pendingId) {
+            valveCommandService.clearPending(farmId, plotId, pendingId);
+            await valveCommandService.markCommandFailed(pendingId, 'Device WebSocket disconnected before ACK.');
+            plotValvePatch.executionStatus = 'FAILED';
+            this.emitEvent('valve_ack', {
+              farmId,
+              plotId,
+              deviceId,
+              valveId: valve.id || null,
+              state: valve.state || 'CLOSED',
+              reportedState: valve.reportedState || 'OFF',
+              desiredState,
+              executionStatus: 'FAILED',
+              commandId: pendingId,
+              error: 'Device disconnected before ACK'
+            });
+          }
+        }
+
+        // Reconnect safety reconciliation: report truth, NEVER auto-reopen valves!
+        if (online && reportedValveState) {
+          plotValvePatch.hardwareState = reportedValveState;
+          plotValvePatch.reportedState = normalizedReported;
+          plotValvePatch.state = reportedValveState;
+
+          // Fail-safe: if DB says valve should be CLOSED (e.g. killswitch happened offline)
+          // while hardware reports OPEN, immediately issue a fresh OFF safety command.
+          if (desiredState === 'CLOSED' && reportedValveState === 'OPEN') {
+            const { commandId, command } = await valveCommandService.createCommand({
+              deviceId,
+              farmId,
+              plotId,
+              valveId: valve.id || plot.valveId || 'G1',
+              action: 'OFF',
+              requestedState: 'CLOSED',
+              actor: 'RECONNECT_SAFETY_RECONCILE'
+            });
+            await valveCommandService.publish(deviceId, {
+              commandId,
+              deviceId,
+              valveId: valve.id || plot.valveId || 'G1',
+              action: 'OFF',
+              desiredState: 'CLOSED',
+              issuedAt: command.issuedAt,
+              expiresAt: command.expiresAt
+            });
+          }
+        }
+
+        await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+          valve: plotValvePatch,
+          ...(online && reportedValveState ? { valveStatus: reportedValveState } : {}),
+          updatedAt: nowIso
+        }, { merge: true });
+      }
+    }
+
+    this.emitEvent('device_event', {
+      deviceId,
+      farmId,
+      plotId,
+      action: online ? (isReconnect ? 'RECONNECTED' : 'ONLINE') : 'OFFLINE',
+      online: Boolean(online),
+      status: patch.connectionStatus,
+      reportedState: normalizedReported || deviceDoc?.reportedState || null
+    });
+  }
+
+  async handleDeviceStateReport({ device_id, reported_state, hardwareState, reason = null } = {}) {
+    if (!device_id) return;
+    const reportedRelay = normalizeRelayAction(reported_state ?? hardwareState);
+    const valveState = relayActionToValveState(reportedRelay);
+    if (!reportedRelay || !valveState) return;
+
+    const nowIso = new Date().toISOString();
+    const deviceDoc = await firestoreClient.getDoc(`devices/${device_id}`).catch(() => null);
+    await firestoreClient.setDocument(`devices/${device_id}`, {
+      reportedState: reportedRelay,
+      lastHardwareState: valveState,
+      hardwareState: valveState,
+      lastSeenAt: nowIso,
+      last_seen: nowIso
+    }, { merge: true });
+
+    if (deviceDoc?.farmId && deviceDoc?.plotId) {
+      const plot = await firestoreClient.getDoc(`farms/${deviceDoc.farmId}/plots/${deviceDoc.plotId}`).catch(() => null);
+      if (plot) {
+        await firestoreClient.setDocument(`farms/${deviceDoc.farmId}/plots/${deviceDoc.plotId}`, {
+          valve: {
+            ...(plot.valve || {}),
+            state: valveState,
+            hardwareState: valveState,
+            reportedState: reportedRelay
+          },
+          valveStatus: valveState,
+          updatedAt: nowIso
+        }, { merge: true });
+        this.emitEvent('valve_ack', {
+          farmId: deviceDoc.farmId,
+          plotId: deviceDoc.plotId,
+          deviceId: device_id,
+          state: valveState,
+          reportedState: reportedRelay,
+          desiredState: plot.valve?.desiredState || valveState,
+          executionStatus: reason || 'STATE_REPORT'
+        });
+      }
+    }
+  }
+
+  async handleDeviceTelemetry({ device_id, farmId, plotId, telemetry, ...flat } = {}) {
+    if (!device_id) return;
+    const payload = telemetry && typeof telemetry === 'object' ? telemetry : flat;
+    const nowIso = new Date().toISOString();
+    const device = await firestoreClient.getDoc(`devices/${device_id}`).catch(() => null);
+    const resolvedFarmId = farmId || device?.farmId || null;
+    const resolvedPlotId = plotId || device?.plotId || null;
+
+    const telId = secureId('tel');
+    const telRecord = {
+      id: telId,
+      deviceId: device_id,
+      farmId: resolvedFarmId,
+      plotId: resolvedPlotId,
+      rssiDbm: numOrNull(payload.rssi ?? payload.rssiDbm),
+      batteryMv: numOrNull(payload.batteryV ? Number(payload.batteryV) * 1000 : payload.batteryMv),
+      pressureBar: numOrNull(payload.pressureBar),
+      flowLph: numOrNull(payload.flowLph),
+      soilMoisture: numOrNull(payload.soilMoisture),
+      ambientTempC: numOrNull(payload.ambientTempC),
+      hardwareState: device?.lastHardwareState || 'CLOSED',
+      timestamp: nowIso
+    };
+
+    await Promise.all([
+      firestoreClient.setDocument(`telemetry_logs/${telId}`, telRecord, { merge: false }),
+      firestoreClient.setDocument(`devices/${device_id}`, {
+        rssiDbm: telRecord.rssiDbm,
+        batteryMv: telRecord.batteryMv,
+        pressureBar: telRecord.pressureBar,
+        lastTelemetry: telRecord,
+        lastSeenAt: nowIso,
+        last_seen: nowIso
+      }, { merge: true })
+    ]);
+
+    if (resolvedFarmId && resolvedPlotId && telRecord.soilMoisture !== null) {
+      await firestoreClient.setDocument(`farms/${resolvedFarmId}/plots/${resolvedPlotId}`, {
+        valve: {
+          rssi: telRecord.rssiDbm,
+          batteryV: payload.batteryV ?? null,
+          flowRateLph: telRecord.flowLph,
+          pressureBar: telRecord.pressureBar
+        },
+        updatedAt: nowIso
+      }, { merge: true });
+    }
+
+    await this.evaluateTelemetrySafety({
+      deviceId: device_id,
+      device: { farmId: resolvedFarmId, plotId: resolvedPlotId, gateId: device?.gateId || device?.valveId },
+      telemetry: payload,
+      reportedState: device?.lastHardwareState || 'CLOSED'
+    });
+  }
+
+  async evaluateTelemetrySafety({ deviceId, device = {}, telemetry = null, reportedState = 'CLOSED' } = {}) {
+    if (!telemetry) return null;
+    const pressure = Number(telemetry.pressureBar ?? telemetry.mainlinePressureBar);
+    const { settings } = await this.getSettings();
+    const overpressureMaxBar = Number(settings.overpressureMaxBar) || DEFAULT_SETTINGS.overpressureMaxBar;
+    if (Number.isFinite(pressure) && pressure > overpressureMaxBar) {
+      const incidentRes = await this.createSafetyIncident({
+        severity: 'CRITICAL',
+        type: 'OVERPRESSURE_LOCKOUT',
+        farmId: device.farmId || null,
+        plotId: device.plotId || null,
+        deviceId,
+        reason: `Mainline overpressure detected (${pressure} bar > ${overpressureMaxBar} bar limit) on device '${deviceId}'.`
+      }, 'TELEMETRY_SAFETY_SENTINEL');
+
+      // Emergency close the affected device immediately via WebSocket if online
+      if (deviceId && deviceWsManager.isDeviceOnline(deviceId)) {
+        const cmdId = `CMD_SAFE_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        await deviceWsManager.sendCommand(deviceId, {
+          type: 'VALVE_COMMAND',
+          command_id: cmdId,
+          device_id: deviceId,
+          valve_id: device.gateId || null,
+          action: 'OFF',
+          state: 'CLOSED',
+          issued_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 60000).toISOString(),
+          nonce: Date.now()
+        });
+      }
+
+      if (device.farmId && device.plotId) {
+        await firestoreClient.setDocument(`farms/${device.farmId}/plots/${device.plotId}`, {
+          valve: { state: 'CLOSED', desiredState: 'CLOSED', safetyLocked: true },
+          valveStatus: 'CLOSED',
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      }
+      return incidentRes.incident;
+    }
+    return null;
   }
 
   async listSchedules({ farmId = null, enabled = null } = {}) {
@@ -3429,7 +4231,6 @@ export class AdminConsoleService {
         lastActuation: now,
         updatedAt: now
       }, { merge: true });
-      deviceCommandCache.invalidateCommand(plot.farmId, plot.id);
 
       const logId = secureId('kill_irr');
       const logEntry = {
@@ -3462,15 +4263,57 @@ export class AdminConsoleService {
         newState: 'CLOSED'
       });
 
+      if (updatedValve.deviceId && deviceWsManager.isDeviceOnline(updatedValve.deviceId)) {
+        valveCommandService.createCommand({
+          farmId: plot.farmId,
+          plotId: plot.id,
+          deviceId: updatedValve.deviceId,
+          valveId: updatedValve.id,
+          action: 'OFF',
+          requestedState: 'CLOSED',
+          nonce: commandNonce,
+          actor: actorInfo.actorLabel
+        }).then(({ commandId, command }) => {
+          return valveCommandService.publish(updatedValve.deviceId, {
+            commandId,
+            deviceId: updatedValve.deviceId,
+            valveId: updatedValve.id,
+            action: 'OFF',
+            desiredState: 'CLOSED',
+            issuedAt: command.issuedAt,
+            expiresAt: command.expiresAt,
+            nonce: commandNonce
+          });
+        }).catch(() => {});
+      }
+
       this.emitEvent('valve_ack', {
         farmId: plot.farmId,
         plotId: plot.id,
         deviceId: updatedValve.deviceId || null,
         state: 'CLOSED',
         desiredState: 'CLOSED',
-        hardwareState: updatedValve.hardwareState || null,
-        commandNonce
+        executionStatus: 'CONFIRMED',
+        ts: now
       });
+    }
+
+    // Also broadcast EMERGENCY OFF to any online device not yet caught via plot doc lookup
+    const closedDeviceIds = new Set(targetPlots.map(p => p.valve?.deviceId).filter(Boolean));
+    for (const onlineDevId of deviceWsManager.getConnectedDeviceIds()) {
+      if (!closedDeviceIds.has(onlineDevId)) {
+        const cmdId = `CMD_KILL_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        deviceWsManager.sendCommand(onlineDevId, {
+          type: 'VALVE_COMMAND',
+          command_id: cmdId,
+          device_id: onlineDevId,
+          action: 'OFF',
+          state: 'CLOSED',
+          issued_at: now,
+          expires_at: new Date(Date.now() + 60000).toISOString(),
+          nonce: Date.now()
+        }).catch(() => {});
+      }
     }
 
     // Disable active irrigation schedules in scope

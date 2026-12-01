@@ -26,10 +26,14 @@ import platformRoutes from './routes/platformRoutes.js';
 import valveDeviceRoutes from './routes/valveDeviceRoutes.js';
 import { adminCredentials } from './services/adminCredentials.js';
 import { authLimiter } from './middleware/rateLimiter.js';
+import http from 'http';
 import { firestoreClient } from './services/firestoreClient.js';
 import { enterpriseStore } from './services/enterpriseStore.js';
 import { centralStorage } from './services/centralStorage.js';
 import { schemaManager } from './services/schemaManager.js';
+import { deviceWsManager } from './services/deviceWsManager.js';
+import { adminConsoleService } from './services/adminConsoleService.js';
+import { resolveAuthenticatedUser } from './middleware/authMiddleware.js';
 
 // Load environment variables (.env in backend or root)
 const __filename = fileURLToPath(import.meta.url);
@@ -145,7 +149,7 @@ app.use((req, res, next) => {
   // Content Security Policy
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self' capacitor: https: http:; script-src 'self' 'unsafe-inline' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: http: blob:; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com http://localhost:* ws://localhost:* http://127.0.0.1:* http://192.168.*:* http://10.0.2.2:* capacitor://* https://*.vercel.app https://*.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self';"
+    "default-src 'self' capacitor: https: http:; script-src 'self' 'unsafe-inline' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: http: blob:; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com http://localhost:* ws://localhost:* wss://localhost:* http://127.0.0.1:* ws://127.0.0.1:* http://192.168.*:* http://10.0.2.2:* capacitor://* https://*.vercel.app wss://*.vercel.app https://*.onrender.com wss://*.onrender.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self';"
   );
   // Strict Transport Security (HSTS)
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
@@ -243,6 +247,16 @@ app.use((err, req, res, next) => {
 
 // Start Server if run directly
 let serverInstance = null;
+export function attachWebSockets(httpServer) {
+  if (!httpServer) return;
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
+  deviceWsManager.init(httpServer, {
+    verifyClientToken: resolveAuthenticatedUser
+  });
+  adminConsoleService.initDeviceWsBridge();
+}
+
 const isMainModule = process.argv[1] && (
   process.argv[1] === __filename ||
   process.argv[1].endsWith('server.js')
@@ -260,7 +274,12 @@ if (isMainModule || process.env.START_SERVER === 'true') {
       console.warn(`[AdminCredentials] Startup sync failed: ${err.message}`);
     });
 
-    serverInstance = app.listen(PORT, '0.0.0.0', () => {
+    // 3. Attach persistent WebSocket servers (/ws/device & /ws/client) directly to
+    // the Express HTTP server - eliminates ESP32 HTTP polling without MQTT.
+    const httpServer = http.createServer(app);
+    attachWebSockets(httpServer);
+
+    serverInstance = httpServer.listen(PORT, '0.0.0.0', () => {
       const token = firestoreClient.getAccessToken();
       const isLiveDb = Boolean(firestoreClient.adminDb || (token && token.startsWith('ya29.')) || token === 'firebase-admin-sdk-active');
       console.log("====================================================================");
@@ -278,6 +297,7 @@ if (isMainModule || process.env.START_SERVER === 'true') {
       console.log(` > Emergency Killswitch:   /api/irrigation/emergency-stop`);
       console.log(` > Audit Trail:            /api/admin/audit-logs`);
       console.log(` > Telemetry Sync:         /api/telemetry/sync`);
+      console.log(` > ESP32 Fleet Transport:  WSS /ws/device (${deviceWsManager.getConnectedDeviceIds().length} connected${deviceWsManager.redisEnabled ? ', Redis Pub/Sub active' : ''})`);
       console.log(` > Cloud Firestore DB:     ${firestoreClient.projectId} (${isLiveDb ? `LIVE CLOUD LINK - ${firestoreClient.authProvider}` : 'OFFLINE STORE'})`);
       console.log(` > Verified Tables:        farms, users, telemetry_logs, irrigation_logs, soil_scans, audit_logs`);
       console.log(` > Active Parcels:         ${centralStorage.getValves().length} Zones Managed`);

@@ -1,327 +1,658 @@
 /**
- * ESP32 TTGO LoRa32 - Irrigation Valve Controller (fleet-provisioning build)
+ * AgriSpectra Smart Irrigation - Single-Valve ESP32 Persistent WSS Controller
+ * Target Hardware: LILYGO TTGO LoRa32 V2.1 (ESP32 + 0.96" SSD1306 OLED)
  *
- * Flash this EXACT SAME firmware to every unit - nothing is hardcoded per device:
- *   - WiFi is provisioned at runtime via a captive portal (WiFiManager), not compiled in.
- *   - Device identity is derived from the chip's own MAC address at boot.
- *   - The device self-registers with the backend and receives a unique auth
- *     token, persisted in flash (NVS) - no manual ID/token entry, ever.
- *   - It stays UNASSIGNED (valve forced CLOSED) until an admin claims it onto
- *     a real farm/plot (Firebase console, or the assignDevice function) -
- *     no reflashing needed to reassign a device later either.
- *
- * LoRa radio is intentionally unused - this device talks to Firebase over the
- * board's built-in WiFi, since Firebase requires a real internet connection.
- *
- * Bring-up order (change TEST_PHASE below, no other code changes needed):
- *   0 = onboard LED (GPIO2), zero wiring, proves WiFi + cloud functions work
- *   1 = external LED on a breadboard (GPIO13), proves the real GPIO choice
- *   2 = relay module driving the real 12V solenoid valve (GPIO13)
- *
- * See README.md in this folder for the full wiring guide and fleet workflow.
- *
- * Required libraries (Arduino Library Manager):
- *   - WiFiManager (by tzapu)
- *   - ArduinoJson (by Benoit Blanchon)
- *   - U8g2 (by oliver) — drives the onboard 0.96" OLED status display
+ * Architecture:
+ *   - ONE ESP32 = ONE Water Valve (no multi-valve / broadcast actuation).
+ *   - Eliminates continuous HTTP command polling completely.
+ *   - Maintains ONE persistent TLS-verified WebSocket connection (wss://<host>/ws/device).
+ *   - Authenticates via unique device_id + provisioned device_token (never MAC-only auth).
+ *   - Handles ping/pong health, application heartbeats without DB polling, and
+ *     exponential backoff + random jitter on reconnect.
+ *   - Validates incoming VALVE_COMMAND frames strictly (device_id, command_id,
+ *     action ON/OFF, expires_at UTC deadline, circular duplicate-command cache),
+ *     operates the dedicated relay GPIO, and sends immediate COMMAND_ACK.
+ *   - Safe reconnect policy: valve defaults OFF on reboot and never blindly
+ *     re-opens an expired/obsolete ON command on reconnect.
  */
 
+#include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiManager.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <ArduinoJson.h>
 #include <Preferences.h>
+#include <WiFiManager.h>
+#include <ArduinoJson.h>
+#include <WebSocketsClient.h>
 #include <U8x8lib.h>
+#include <time.h>
+#include <string.h>
+
 #include "secrets.h"
+#include "root_ca_certs.h"
 
-// TTGO LoRa32 onboard SSD1306 OLED: reset=GPIO16, SCL=GPIO22, SDA=GPIO21
-U8X8_SSD1306_128X64_NONAME_HW_I2C u8x8(/* reset=*/ 16, /* clock=*/ 22, /* data=*/ 21);
-
-// Shows up to 4 short status lines on the OLED so connection/registration
-// progress is visible on the device itself, not just over Serial.
-void showStatus(const String &l1, const String &l2 = "", const String &l3 = "", const String &l4 = "") {
-  u8x8.clear();
-  u8x8.drawString(0, 0, l1.substring(0, 16).c_str());
-  if (l2.length()) u8x8.drawString(0, 1, l2.substring(0, 16).c_str());
-  if (l3.length()) u8x8.drawString(0, 2, l3.substring(0, 16).c_str());
-  if (l4.length()) u8x8.drawString(0, 3, l4.substring(0, 16).c_str());
-}
-
-// ---------------------------------------------------------------------------
-// Hardware test phase
-// ---------------------------------------------------------------------------
-#define TEST_PHASE 0
+// ----------------------------------------------------------------------------
+// Hardware Configuration (LILYGO TTGO LoRa32 V2.1)
+// ----------------------------------------------------------------------------
+#define TEST_PHASE 2  // 0 = onboard LED GPIO2, 1 = external LED GPIO13, 2 = relay on GPIO13
 
 #if TEST_PHASE == 0
-  #define OUTPUT_PIN 2          // TTGO LoRa32 onboard LED — no wiring required
-  #define ACTIVE_LOW_OUTPUT 0
+  #define RELAY_PIN        2
+  #define RELAY_ACTIVE_LOW false
 #elif TEST_PHASE == 1
-  #define OUTPUT_PIN 13         // Safe free GPIO on TTGO LoRa32 (avoids LoRa/OLED pins)
-  #define ACTIVE_LOW_OUTPUT 0   // Plain LED: HIGH = on
+  #define RELAY_PIN        13
+  #define RELAY_ACTIVE_LOW false
 #else
-  #define OUTPUT_PIN 13
-  #define ACTIVE_LOW_OUTPUT 1   // Most cheap relay modules trigger on LOW — flip to 0 if yours is active-HIGH
+  #define RELAY_PIN        13
+  #define RELAY_ACTIVE_LOW true
 #endif
 
-const unsigned long POLL_INTERVAL_MS = 3000;
-const unsigned long REGISTER_RETRY_MS = 5000;
-const unsigned long FAILSAFE_TIMEOUT_MS = 5UL * 60UL * 1000UL; // force-close if backend unreachable this long
+#define OLED_SCL_PIN        22
+#define OLED_SDA_PIN        21
+#define BUTTON_FACTORY_PIN  0   // Hold BOOT button for 3s to clear WiFi + device NVS
 
+// ----------------------------------------------------------------------------
+// WebSocket & Safety Defaults
+// ----------------------------------------------------------------------------
+#ifndef WS_PORT
+  #define WS_PORT 443
+#endif
+#ifndef WS_PATH
+  #define WS_PATH "/ws/device"
+#endif
+#ifndef WS_USE_TLS
+  #define WS_USE_TLS 1
+#endif
+#ifndef FIRMWARE_VERSION
+  #define FIRMWARE_VERSION "3.0.0-ws"
+#endif
+#ifndef DEVICE_ID_OVERRIDE
+  #define DEVICE_ID_OVERRIDE ""
+#endif
+#ifndef DEVICE_TOKEN_OVERRIDE
+  #define DEVICE_TOKEN_OVERRIDE ""
+#endif
+#ifndef WS_ROOT_CA_PEM
+  #define WS_ROOT_CA_PEM AGRISPECTRA_DEFAULT_ROOT_CA
+#endif
+
+static const unsigned long MAX_VALVE_OPEN_FAILSAFE_MS = 5UL * 60UL * 1000UL;
+static const unsigned long HEARTBEAT_APP_INTERVAL_MS  = 45000UL;
+static const unsigned long OLED_REFRESH_INTERVAL_MS   = 1000UL;
+static const unsigned long BASE_RECONNECT_MS          = 1000UL;
+static const unsigned long MAX_RECONNECT_MS           = 30000UL;
+static const size_t        SEEN_CMD_CAPACITY          = 24;
+
+// ----------------------------------------------------------------------------
+// Global State
+// ----------------------------------------------------------------------------
+U8X8_SSD1306_128X64_NONAME_HW_I2C u8x8(U8X8_PIN_NONE, OLED_SCL_PIN, OLED_SDA_PIN);
 Preferences prefs;
-String deviceId;
-String authToken;
-String lastAppliedState = "CLOSED";
-unsigned long lastSuccessfulPollMs = 0;
+WebSocketsClient webSocket;
 
-// ---------------------------------------------------------------------------
-// Identity
-// ---------------------------------------------------------------------------
-String computeDeviceId() {
-  uint64_t chipId = ESP.getEfuseMac();
-  char buf[24];
-  snprintf(buf, sizeof(buf), "ESP32-%04X%08X",
-           (uint16_t)(chipId >> 32), (uint32_t)chipId);
+String gDeviceId;
+String gDeviceToken;
+String gWsHost;
+uint16_t gWsPort = WS_PORT;
+String gWsPath = WS_PATH;
+bool gWsUseTls = (WS_USE_TLS != 0);
+
+bool gValveOpen = false;
+unsigned long gValveOpenedAtMs = 0;
+unsigned long gValveAutoCloseMs = MAX_VALVE_OPEN_FAILSAFE_MS;
+
+bool gWsConnected = false;
+bool gWsAuthenticated = false;
+bool gHasConnectedOnce = false;
+bool gNeedReconnectFlag = false;
+unsigned long gCurrentBackoffMs = BASE_RECONNECT_MS;
+unsigned long gLastHeartbeatMs = 0;
+unsigned long gLastOledMs = 0;
+String gStatusLine = "BOOTING";
+String gLastCmdId = "-";
+
+// UTC clock synchronization (SNTP primary + server_epoch_ms anchor fallback)
+int64_t gServerEpochAnchorSec = 0;
+unsigned long gServerAnchorMillis = 0;
+
+// Circular buffer for duplicate command prevention
+String gSeenCommandIds[SEEN_CMD_CAPACITY];
+size_t gSeenCmdHead = 0;
+
+// ----------------------------------------------------------------------------
+// Helpers: Relay, OLED, Clock & Deduplication
+// ----------------------------------------------------------------------------
+void applyRelayHardware(bool openValve) {
+  gValveOpen = openValve;
+  if (RELAY_ACTIVE_LOW) {
+    digitalWrite(RELAY_PIN, openValve ? LOW : HIGH);
+  } else {
+    digitalWrite(RELAY_PIN, openValve ? HIGH : LOW);
+  }
+  if (openValve) {
+    gValveOpenedAtMs = millis();
+  }
+}
+
+const char* currentRelayStateStr() {
+  return gValveOpen ? "ON" : "OFF";
+}
+
+bool hasSeenCommand(const String& cmdId) {
+  for (size_t i = 0; i < SEEN_CMD_CAPACITY; i++) {
+    if (gSeenCommandIds[i].length() > 0 && gSeenCommandIds[i] == cmdId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void recordSeenCommand(const String& cmdId) {
+  gSeenCommandIds[gSeenCmdHead] = cmdId;
+  gSeenCmdHead = (gSeenCmdHead + 1) % SEEN_CMD_CAPACITY;
+}
+
+int64_t getCurrentUtcEpochSec() {
+  time_t nowSec = time(nullptr);
+  if (nowSec > 1700000000LL) {
+    return (int64_t)nowSec;
+  }
+  if (gServerEpochAnchorSec > 1700000000LL) {
+    unsigned long elapsedSec = (millis() - gServerAnchorMillis) / 1000UL;
+    return gServerEpochAnchorSec + (int64_t)elapsedSec;
+  }
+  return 0;
+}
+
+String formatUtcIso8601() {
+  int64_t epochSec = getCurrentUtcEpochSec();
+  if (epochSec <= 0) {
+    return "1970-01-01T00:00:00Z";
+  }
+  time_t raw = (time_t)epochSec;
+  struct tm utcTm;
+  gmtime_r(&raw, &utcTm);
+  char buf[32];
+  snprintf(
+    buf, sizeof(buf),
+    "%04d-%02d-%02dT%02d:%02d:%02dZ",
+    utcTm.tm_year + 1900,
+    utcTm.tm_mon + 1,
+    utcTm.tm_mday,
+    utcTm.tm_hour,
+    utcTm.tm_min,
+    utcTm.tm_sec
+  );
   return String(buf);
 }
 
-// ---------------------------------------------------------------------------
-// Valve output
-// ---------------------------------------------------------------------------
-void setValve(const String &state) {
-  bool openRequested = (state == "OPEN");
-  bool pinHigh = ACTIVE_LOW_OUTPUT ? !openRequested : openRequested;
-  digitalWrite(OUTPUT_PIN, pinHigh ? HIGH : LOW);
-  lastAppliedState = openRequested ? "OPEN" : "CLOSED";
-  Serial.printf("[Valve] Applied state: %s (GPIO%d = %s)\n",
-                lastAppliedState.c_str(), OUTPUT_PIN, pinHigh ? "HIGH" : "LOW");
-}
-
-// ---------------------------------------------------------------------------
-// WiFi provisioning (captive portal — identical flow for every new device)
-// ---------------------------------------------------------------------------
-void connectWiFi() {
-  WiFiManager wm;
-  // wm.resetSettings(); // uncomment once, re-flash, then remove — forces re-provisioning for testing
-
-  String apName = "ESP32-Valve-Setup-" + deviceId.substring(deviceId.length() - 4);
-  Serial.printf("[WiFi] If unprovisioned, join AP '%s' from your phone to configure WiFi.\n", apName.c_str());
-  showStatus("WiFi: connecting", "If unprovisioned", "join WiFi AP:", "...-" + deviceId.substring(deviceId.length() - 4));
-
-  wm.setConnectTimeout(15);        // give up on a saved/stale network after 15s instead of ~60s
-  wm.setConfigPortalTimeout(300);  // give up holding the setup AP open after 5 min of inactivity, then retry
-  bool connected = wm.autoConnect(apName.c_str());
-  if (!connected) {
-    Serial.println("[WiFi] Provisioning failed/timed out, restarting...");
-    showStatus("WiFi FAILED", "Restarting...");
-    delay(2000);
-    ESP.restart();
-  }
-  Serial.printf("[WiFi] Connected. IP=%s RSSI=%ddBm\n",
-                WiFi.localIP().toString().c_str(), WiFi.RSSI());
-  showStatus("WiFi connected!", WiFi.localIP().toString(), "RSSI: " + String(WiFi.RSSI()) + "dBm");
-}
-
-// ---------------------------------------------------------------------------
-// Backend calls
-// ---------------------------------------------------------------------------
-bool registerDevice() {
-  WiFiClientSecure client;
-  client.setInsecure(); // Bring-up simplification — pin Google's root CA before field deployment
-
-  HTTPClient https;
-  if (!https.begin(client, REGISTER_URL)) {
-    Serial.println("[Register] https.begin() failed");
+bool parseIso8601UtcEpoch(const char* iso, int64_t& outEpochSec) {
+  if (!iso || strlen(iso) < 19) return false;
+  int yr = 0, mo = 0, dy = 0, hr = 0, mn = 0, sc = 0;
+  if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &yr, &mo, &dy, &hr, &mn, &sc) != 6) {
     return false;
   }
-  https.addHeader("X-Enrollment-Key", ENROLLMENT_KEY);
-  https.addHeader("Content-Type", "application/json");
-
-  JsonDocument doc;
-  doc["deviceId"] = deviceId;
-  doc["firmwareVersion"] = FIRMWARE_VERSION;
-  String body;
-  serializeJson(doc, body);
-
-  int code = https.POST(body);
-  bool ok = false;
-
-  if (code == 200 || code == 201) {
-    // Read the full body first rather than deserializing https.getStream()
-    // directly - Render's chunked-encoding responses can otherwise trip up
-    // ArduinoJson's stream parser ("InvalidInput") even though the body is
-    // valid JSON.
-    String respBody = https.getString();
-    JsonDocument resp;
-    DeserializationError err = deserializeJson(resp, respBody);
-    if (!err) {
-      authToken = resp["authToken"].as<String>();
-      const char *status = resp["status"] | "UNKNOWN";
-      Serial.printf("[Register] status=%s token=%s\n", status, authToken.length() ? "received" : "MISSING");
-      ok = authToken.length() > 0;
-    } else {
-      Serial.printf("[Register] JSON parse error: %s (body: %s)\n", err.c_str(), respBody.c_str());
-    }
-  } else {
-    Serial.printf("[Register] HTTP %d\n", code);
-  }
-
-  https.end();
-  return ok;
+  struct tm t;
+  memset(&t, 0, sizeof(t));
+  t.tm_year = yr - 1900;
+  t.tm_mon  = mo - 1;
+  t.tm_mday = dy;
+  t.tm_hour = hr;
+  t.tm_min  = mn;
+  t.tm_sec  = sc;
+  t.tm_isdst = 0;
+  time_t parsed = mktime(&t); // TZ=UTC0 set in setup()
+  if (parsed <= 0) return false;
+  outEpochSec = (int64_t)parsed;
+  return true;
 }
 
-bool pollCommand(String &outState, bool &assigned) {
-  WiFiClientSecure client;
-  client.setInsecure();
+void drawOledStatus() {
+  u8x8.setFont(u8x8_font_chroma48medium8_r);
+  u8x8.clearLine(0);
+  u8x8.drawString(0, 0, "AgriSpectra WS");
 
-  HTTPClient https;
-  String url = String(GET_COMMAND_URL) + "?deviceId=" + deviceId;
+  u8x8.clearLine(2);
+  u8x8.drawString(0, 2, gDeviceId.substring(0, 16).c_str());
 
-  if (!https.begin(client, url)) {
-    Serial.println("[Poll] https.begin() failed");
-    return false;
-  }
-  https.addHeader("X-Device-Api-Key", authToken);
+  u8x8.clearLine(4);
+  char line4[18];
+  snprintf(line4, sizeof(line4), "VALVE: %s", gValveOpen ? "ON (OPEN)" : "OFF");
+  u8x8.drawString(0, 4, line4);
 
-  int code = https.GET();
-  bool ok = false;
-
-  if (code == 200) {
-    String respBody = https.getString();
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, respBody);
-    if (!err && doc["success"] == true) {
-      assigned = doc["assigned"] | false;
-      outState = doc["valveState"].as<String>();
-      ok = true;
-    } else {
-      Serial.printf("[Poll] JSON parse error: %s (body: %s)\n", err.c_str(), respBody.c_str());
-    }
-  } else if (code == 401) {
-    // Stored token was rejected (device record deleted/reset server-side) — re-register
-    Serial.println("[Poll] Token rejected by server, clearing and re-registering.");
-    authToken = "";
-    prefs.remove("authToken");
-  } else {
-    Serial.printf("[Poll] HTTP %d\n", code);
-  }
-
-  https.end();
-  return ok;
+  u8x8.clearLine(6);
+  u8x8.drawString(0, 6, gStatusLine.substring(0, 16).c_str());
 }
 
-void postAck(const String &hardwareState) {
-  WiFiClientSecure client;
-  client.setInsecure();
+// ----------------------------------------------------------------------------
+// Host Parsing Fallback (supports either explicit WS_HOST or REGISTER_URL)
+// ----------------------------------------------------------------------------
+void resolveWebSocketEndpoint() {
+#ifdef WS_HOST
+  gWsHost = String(WS_HOST);
+  gWsPort = WS_PORT;
+  gWsPath = WS_PATH;
+  gWsUseTls = (WS_USE_TLS != 0);
+#else
+  String url = String(REGISTER_URL);
+  gWsUseTls = url.startsWith("https://");
+  int schemeEnd = url.indexOf("://");
+  String afterScheme = (schemeEnd >= 0) ? url.substring(schemeEnd + 3) : url;
+  int slashIdx = afterScheme.indexOf('/');
+  String hostPort = (slashIdx >= 0) ? afterScheme.substring(0, slashIdx) : afterScheme;
+  int colonIdx = hostPort.indexOf(':');
+  if (colonIdx >= 0) {
+    gWsHost = hostPort.substring(0, colonIdx);
+    gWsPort = (uint16_t)hostPort.substring(colonIdx + 1).toInt();
+  } else {
+    gWsHost = hostPort;
+    gWsPort = gWsUseTls ? 443 : 80;
+  }
+  gWsPath = WS_PATH;
+#endif
+}
 
-  HTTPClient https;
-  if (!https.begin(client, POST_ACK_URL)) {
-    Serial.println("[Ack] https.begin() failed");
+// ----------------------------------------------------------------------------
+// First-Boot Enrollment (ONLY if no device_token saved in NVS)
+// ----------------------------------------------------------------------------
+void ensureDeviceCredentials() {
+  prefs.begin("agrispectra", false);
+
+  if (strlen(DEVICE_ID_OVERRIDE) > 0 && strlen(DEVICE_TOKEN_OVERRIDE) > 0) {
+    gDeviceId = String(DEVICE_ID_OVERRIDE);
+    gDeviceToken = String(DEVICE_TOKEN_OVERRIDE);
+    prefs.putString("device_id", gDeviceId);
+    prefs.putString("device_token", gDeviceToken);
+    prefs.end();
     return;
   }
-  https.addHeader("X-Device-Api-Key", authToken);
-  https.addHeader("Content-Type", "application/json");
 
-  JsonDocument doc;
-  doc["deviceId"] = deviceId;
-  doc["hardwareState"] = hardwareState;
-  doc["rssiDbm"] = WiFi.RSSI();
+  gDeviceId = prefs.getString("device_id", "");
+  gDeviceToken = prefs.getString("device_token", "");
 
-  String body;
-  serializeJson(doc, body);
+  if (gDeviceId.length() == 0) {
+    uint64_t chipMac = ESP.getEfuseMac();
+    char idBuf[28];
+    snprintf(idBuf, sizeof(idBuf), "ESP32_%04X%08X", (uint16_t)(chipMac >> 32), (uint32_t)chipMac);
+    gDeviceId = String(idBuf);
+    prefs.putString("device_id", gDeviceId);
+  }
 
-  int code = https.POST(body);
-  Serial.printf("[Ack] POST -> HTTP %d\n", code);
-  https.end();
+  while (gDeviceToken.length() == 0) {
+    gStatusLine = "ENROLLING...";
+    drawOledStatus();
+
+    HTTPClient http;
+    WiFiClientSecure tlsClient;
+    String regUrl = String(REGISTER_URL);
+    bool beginOk = false;
+    if (regUrl.startsWith("https://")) {
+      tlsClient.setCACert(WS_ROOT_CA_PEM);
+      beginOk = http.begin(tlsClient, regUrl);
+    } else {
+      beginOk = http.begin(regUrl);
+    }
+
+    if (beginOk) {
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("X-Enrollment-Key", ENROLLMENT_KEY);
+
+      JsonDocument regReq;
+      regReq["deviceId"] = gDeviceId;
+      regReq["firmwareVersion"] = FIRMWARE_VERSION;
+      regReq["macAddress"] = WiFi.macAddress();
+      String body;
+      serializeJson(regReq, body);
+
+      int httpCode = http.POST(body);
+      if (httpCode == 200 || httpCode == 201) {
+        String respStr = http.getString();
+        JsonDocument regResp;
+        if (!deserializeJson(regResp, respStr)) {
+          const char* tok = regResp["deviceToken"] | (const char*)regResp["authToken"];
+          if (tok && strlen(tok) >= 16) {
+            gDeviceToken = String(tok);
+            prefs.putString("device_token", gDeviceToken);
+            Serial.printf("[ENROLL] Provisioned unique token for %s\n", gDeviceId.c_str());
+          }
+        }
+      } else {
+        Serial.printf("[ENROLL] HTTP %d retrying...\n", httpCode);
+      }
+      http.end();
+    }
+
+    if (gDeviceToken.length() == 0) {
+      gStatusLine = "ENROLL RETRY";
+      drawOledStatus();
+      delay(4000);
+    }
+  }
+
+  prefs.end();
 }
 
-// ---------------------------------------------------------------------------
-// Setup / loop
-// ---------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// WebSocket Frames: Register, Ack, State Report
+// ----------------------------------------------------------------------------
+void sendDeviceRegister() {
+  JsonDocument msg;
+  msg["type"] = "DEVICE_REGISTER";
+  msg["device_id"] = gDeviceId;
+  msg["device_token"] = gDeviceToken;
+  msg["firmware_version"] = FIRMWARE_VERSION;
+  msg["reported_state"] = currentRelayStateStr();
+  msg["reconnect"] = gHasConnectedOnce;
+
+  String out;
+  serializeJson(msg, out);
+  webSocket.sendTXT(out);
+}
+
+void sendCommandAck(
+  const String& cmdId,
+  const char* execStatus,
+  const char* errorMsg = nullptr,
+  bool duplicateIgnored = false
+) {
+  JsonDocument ack;
+  ack["type"] = "COMMAND_ACK";
+  ack["command_id"] = cmdId;
+  ack["device_id"] = gDeviceId;
+  ack["execution_status"] = execStatus;
+  ack["reported_state"] = currentRelayStateStr();
+  ack["relay_output_state"] = currentRelayStateStr();
+  ack["timestamp"] = formatUtcIso8601();
+  ack["flow_detected"] = false;
+  if (duplicateIgnored) ack["duplicate_ignored"] = true;
+  if (errorMsg && strlen(errorMsg) > 0) ack["error"] = errorMsg;
+
+  String out;
+  serializeJson(ack, out);
+  webSocket.sendTXT(out);
+}
+
+void sendStateReport(const char* reason) {
+  JsonDocument rep;
+  rep["type"] = "STATE_REPORT";
+  rep["device_id"] = gDeviceId;
+  rep["reported_state"] = currentRelayStateStr();
+  rep["reason"] = reason;
+  rep["timestamp"] = formatUtcIso8601();
+
+  String out;
+  serializeJson(rep, out);
+  webSocket.sendTXT(out);
+}
+
+void handleIncomingValveCommand(const JsonDocument& doc) {
+  const char* cmdIdPtr = doc["command_id"] | "";
+  const char* targetDevPtr = doc["device_id"] | "";
+  const char* actionPtr = doc["action"] | "";
+  const char* expiresAtPtr = doc["expires_at"] | "";
+
+  String cmdId = String(cmdIdPtr);
+  String targetDev = String(targetDevPtr);
+  String action = String(actionPtr);
+  action.toUpperCase();
+
+  // 1. Validate device_id
+  if (targetDev.length() == 0 || targetDev != gDeviceId) {
+    Serial.printf("[WS] Rejected command: device_id mismatch (%s)\n", targetDev.c_str());
+    if (cmdId.length() > 0) {
+      sendCommandAck(cmdId, "FAILED", "DEVICE_ID_MISMATCH");
+    }
+    return;
+  }
+
+  // 2. Validate command_id
+  if (cmdId.length() == 0 || cmdId.length() > 64) {
+    Serial.println("[WS] Rejected command: invalid command_id");
+    return;
+  }
+
+  // 3. Validate action (ON / OFF)
+  bool wantOpen = false;
+  if (action == "ON" || action == "OPEN") {
+    wantOpen = true;
+  } else if (action == "OFF" || action == "CLOSE" || action == "CLOSED") {
+    wantOpen = false;
+  } else {
+    Serial.printf("[WS] Rejected command %s: invalid action %s\n", cmdId.c_str(), action.c_str());
+    sendCommandAck(cmdId, "FAILED", "INVALID_ACTION");
+    return;
+  }
+
+  // 4. Check expiration (expires_at UTC)
+  if (strlen(expiresAtPtr) > 0) {
+    int64_t expiresEpochSec = 0;
+    int64_t nowEpochSec = getCurrentUtcEpochSec();
+    if (parseIso8601UtcEpoch(expiresAtPtr, expiresEpochSec) && nowEpochSec > 0) {
+      if (nowEpochSec > expiresEpochSec) {
+        Serial.printf("[WS] Rejected expired command %s\n", cmdId.c_str());
+        sendCommandAck(cmdId, "FAILED", "COMMAND_EXPIRED");
+        return;
+      }
+    }
+  }
+
+  // 5. Prevent duplicate command execution
+  if (hasSeenCommand(cmdId)) {
+    Serial.printf("[WS] Duplicate command ignored cleanly: %s\n", cmdId.c_str());
+    sendCommandAck(cmdId, "DUPLICATE_IGNORED", nullptr, true);
+    return;
+  }
+
+  // 6. Operate THIS unit's single relay & store deduplication entry
+  applyRelayHardware(wantOpen);
+  if (wantOpen) {
+    unsigned long reqDurMin = doc["duration_minutes"] | 5UL;
+    if (reqDurMin < 1UL) reqDurMin = 1UL;
+    if (reqDurMin > 120UL) reqDurMin = 120UL;
+    gValveAutoCloseMs = reqDurMin * 60000UL;
+  }
+  recordSeenCommand(cmdId);
+  gLastCmdId = cmdId;
+  gStatusLine = wantOpen ? "RELAY -> ON" : "RELAY -> OFF";
+
+  // 7. Send immediate acknowledgement
+  sendCommandAck(cmdId, "SUCCESS");
+  drawOledStatus();
+}
+
+void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
+  switch (type) {
+    case WStype_DISCONNECTED: {
+      gWsConnected = false;
+      gWsAuthenticated = false;
+      // Exponential backoff + random jitter (1s -> 30s)
+      uint32_t jitter = (uint32_t)random(150, 950);
+      unsigned long nextDelay = gCurrentBackoffMs + jitter;
+      webSocket.setReconnectInterval(nextDelay);
+      gCurrentBackoffMs = min(MAX_RECONNECT_MS, gCurrentBackoffMs * 2UL);
+      gStatusLine = "WS: RECONNECT";
+      Serial.printf("[WS] Disconnected. Next backoff retry in %lu ms\n", nextDelay);
+      break;
+    }
+
+    case WStype_CONNECTED: {
+      gWsConnected = true;
+      gWsAuthenticated = false;
+      gStatusLine = "WS: AUTH...";
+      Serial.printf("[WS] Connected to %s%s:%u%s\n", gWsUseTls ? "wss://" : "ws://", gWsHost.c_str(), gWsPort, gWsPath.c_str());
+      sendDeviceRegister();
+      break;
+    }
+
+    case WStype_TEXT: {
+      JsonDocument doc;
+      DeserializationError err = deserializeJson(doc, payload, length);
+      if (err) {
+        Serial.printf("[WS] JSON parse error: %s\n", err.c_str());
+        return;
+      }
+
+      const char* msgTypePtr = doc["type"] | "";
+      String msgType = String(msgTypePtr);
+      msgType.toUpperCase();
+
+      if (msgType == "REGISTER_ACK") {
+        bool ok = doc["ok"] | false;
+        if (ok) {
+          gWsAuthenticated = true;
+          gHasConnectedOnce = true;
+          gCurrentBackoffMs = BASE_RECONNECT_MS;
+          webSocket.setReconnectInterval(BASE_RECONNECT_MS);
+
+          if (doc["server_epoch_ms"].is<uint64_t>()) {
+            uint64_t srvMs = doc["server_epoch_ms"].as<uint64_t>();
+            gServerEpochAnchorSec = (int64_t)(srvMs / 1000ULL);
+            gServerAnchorMillis = millis();
+          }
+
+          // Reconnect reconciliation: never auto-open; obey OFF safety if desired_state == CLOSED while relay ON
+          const char* desiredStr = doc["desired_state"] | "";
+          if (String(desiredStr) == "CLOSED" && gValveOpen) {
+            applyRelayHardware(false);
+            sendStateReport("RECONCILE_SAFETY_OFF");
+          }
+
+          gStatusLine = "WS: ONLINE";
+          Serial.println("[WS] DEVICE_REGISTER acknowledged. Listening continuously.");
+        } else {
+          const char* errStr = doc["error"] | "AUTH_FAILED";
+          gStatusLine = "WS: AUTH FAIL";
+          Serial.printf("[WS] Registration rejected: %s\n", errStr);
+        }
+        drawOledStatus();
+        return;
+      }
+
+      if (msgType == "VALVE_COMMAND") {
+        handleIncomingValveCommand(doc);
+        return;
+      }
+
+      if (msgType == "HEARTBEAT_ACK") {
+        if (doc["server_epoch_ms"].is<uint64_t>()) {
+          uint64_t srvMs = doc["server_epoch_ms"].as<uint64_t>();
+          gServerEpochAnchorSec = (int64_t)(srvMs / 1000ULL);
+          gServerAnchorMillis = millis();
+        }
+        return;
+      }
+
+      if (msgType == "SESSION_REVOKED" || msgType == "SESSION_REPLACED") {
+        gStatusLine = "WS: REVOKED";
+        applyRelayHardware(false); // Fail-safe close on revocation
+        drawOledStatus();
+        return;
+      }
+      break;
+    }
+
+    case WStype_PING:
+    case WStype_PONG:
+      break;
+
+    default:
+      break;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Setup & Loop
+// ----------------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
-  delay(300);
+  delay(100);
 
+  // Force libc mktime() to evaluate timestamps strictly in UTC
+  setenv("TZ", "UTC0", 1);
+  tzset();
+
+  pinMode(RELAY_PIN, OUTPUT);
+  applyRelayHardware(false); // Fail-safe OFF at cold boot
+
+  pinMode(BUTTON_FACTORY_PIN, INPUT_PULLUP);
   u8x8.begin();
-  u8x8.setFont(u8x8_font_chroma48medium8_r);
-  showStatus("Booting...");
+  u8x8.setPowerSave(0);
+  gStatusLine = "WIFI CONNECT";
+  drawOledStatus();
 
-  pinMode(OUTPUT_PIN, OUTPUT);
-  setValve("CLOSED"); // Always boot into a known-safe closed state
-
-  deviceId = computeDeviceId();
-  Serial.printf("[Device] ID: %s\n", deviceId.c_str());
-  showStatus("Device ID:", "..." + deviceId.substring(deviceId.length() - 8));
-
-  prefs.begin("valvectl", false);
-  authToken = prefs.getString("authToken", "");
-
-  connectWiFi();
-
-  if (authToken.length() == 0) {
-    Serial.println("[Register] No stored token — registering with backend...");
-  } else {
-    Serial.println("[Register] Using stored token from flash.");
-    showStatus(WiFi.localIP().toString(), "Token: stored", "Starting up...");
+  // Factory reset check: hold BOOT button for 3 seconds on power-up
+  if (digitalRead(BUTTON_FACTORY_PIN) == LOW) {
+    delay(3000);
+    if (digitalRead(BUTTON_FACTORY_PIN) == LOW) {
+      gStatusLine = "FACTORY RESET";
+      drawOledStatus();
+      WiFiManager wmReset;
+      wmReset.resetSettings();
+      prefs.begin("agrispectra", false);
+      prefs.clear();
+      prefs.end();
+      ESP.restart();
+    }
   }
+
+  WiFiManager wm;
+  wm.setConfigPortalTimeout(180);
+  uint64_t chipMac = ESP.getEfuseMac();
+  char apName[32];
+  snprintf(apName, sizeof(apName), "ESP32-Valve-%04X", (uint16_t)(chipMac & 0xFFFF));
+  if (!wm.autoConnect(apName)) {
+    ESP.restart();
+  }
+
+  // Sync RTC via SNTP for expires_at validation
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  randomSeed((uint32_t)(ESP.getEfuseMac() ^ millis()));
+
+  resolveWebSocketEndpoint();
+  ensureDeviceCredentials();
+
+  gStatusLine = "WS CONNECTING";
+  drawOledStatus();
+
+  if (gWsUseTls) {
+    webSocket.beginSslWithCA(gWsHost.c_str(), gWsPort, gWsPath.c_str(), WS_ROOT_CA_PEM, "");
+  } else {
+    webSocket.begin(gWsHost.c_str(), gWsPort, gWsPath.c_str(), "");
+  }
+  webSocket.onEvent(onWebSocketEvent);
+  webSocket.setReconnectInterval(BASE_RECONNECT_MS);
+  // RFC6455 ping/pong every 20s, 5s timeout, 2 missed pongs -> disconnect & backoff reconnect
+  webSocket.enableHeartbeat(20000, 5000, 2);
 }
 
 void loop() {
-  static unsigned long lastPoll = 0;
+  webSocket.loop();
+
   unsigned long nowMs = millis();
 
-  if (WiFi.status() != WL_CONNECTED) {
-    connectWiFi();
+  // Zero-DB lightweight application heartbeat keepalive
+  if (gWsConnected && gWsAuthenticated && (nowMs - gLastHeartbeatMs >= HEARTBEAT_APP_INTERVAL_MS)) {
+    gLastHeartbeatMs = nowMs;
+    JsonDocument hb;
+    hb["type"] = "HEARTBEAT";
+    hb["device_id"] = gDeviceId;
+    String out;
+    serializeJson(hb, out);
+    webSocket.sendTXT(out);
   }
 
-  // Not yet registered (or token was rejected) — keep retrying, valve stays CLOSED
-  if (authToken.length() == 0) {
-    if (nowMs - lastPoll >= REGISTER_RETRY_MS) {
-      lastPoll = nowMs;
-      showStatus(WiFi.localIP().toString(), "Registering...");
-      if (registerDevice()) {
-        prefs.putString("authToken", authToken);
-        Serial.println("[Register] Token saved to flash.");
-        showStatus("Registered OK!", "Waiting for", "admin to assign", "this device");
-      } else {
-        showStatus("Register FAILED", "Retrying in 5s", WiFi.localIP().toString());
-      }
+  // Local safety cutoff if open exceeds allowed failsafe window
+  if (gValveOpen && (nowMs - gValveOpenedAtMs >= gValveAutoCloseMs)) {
+    applyRelayHardware(false);
+    gStatusLine = "FAILSAFE OFF";
+    if (gWsConnected && gWsAuthenticated) {
+      sendStateReport("LOCAL_FAILSAFE_TIMEOUT");
     }
-    return;
+    drawOledStatus();
   }
 
-  if (nowMs - lastPoll >= POLL_INTERVAL_MS) {
-    lastPoll = nowMs;
-
-    String desiredState;
-    bool assigned = false;
-    if (pollCommand(desiredState, assigned)) {
-      lastSuccessfulPollMs = nowMs;
-
-      if (assigned) {
-        if (desiredState != lastAppliedState) {
-          setValve(desiredState);
-        }
-        showStatus("Valve: " + lastAppliedState, "Backend: online", WiFi.localIP().toString());
-      } else {
-        if (lastAppliedState != "CLOSED") {
-          // Not yet claimed by an admin — stay safely closed
-          setValve("CLOSED");
-        }
-        showStatus("Unassigned", "Valve: CLOSED", "Waiting for admin");
-      }
-
-      postAck(lastAppliedState);
-    } else {
-      showStatus("Backend offline", "Valve: " + lastAppliedState, "Retrying...");
-    }
-  }
-
-  // Local failsafe: force-close if the backend has been unreachable too long
-  if (lastAppliedState == "OPEN" && lastSuccessfulPollMs != 0 &&
-      (nowMs - lastSuccessfulPollMs) > FAILSAFE_TIMEOUT_MS) {
-    Serial.println("[Failsafe] Lost contact with backend. Force-closing valve.");
-    setValve("CLOSED");
-    showStatus("FAILSAFE CLOSE", "Backend lost", "for 5+ minutes");
+  if (nowMs - gLastOledMs >= OLED_REFRESH_INTERVAL_MS) {
+    gLastOledMs = nowMs;
+    drawOledStatus();
   }
 }

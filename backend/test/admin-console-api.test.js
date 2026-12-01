@@ -12,8 +12,10 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { app } from '../server.js';
+import WebSocket from 'ws';
+import { app, attachWebSockets } from '../server.js';
 import { firestoreClient } from '../services/firestoreClient.js';
+import { deviceWsManager } from '../services/deviceWsManager.js';
 
 function createInMemoryFirestoreAdminDb() {
   const store = new Map();
@@ -238,6 +240,71 @@ function request(method, path, body = null, headers = ADMIN_HEADERS) {
   });
 }
 
+/**
+ * Minimal fake ESP32 WebSocket client for tests that need a real device on
+ * the other end of a valve command (register/assign HTTP flow is unaffected,
+ * but command delivery + ack now only happens over /ws/device, not the old
+ * HTTP poll/ack endpoints which this suite predates and which now 410).
+ */
+function connectWsEsp32({ port, deviceId, token, reportedState = 'OFF', autoAck = true, pressureBar = null }) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/device`);
+    const receivedCommands = [];
+    let currentReported = reportedState;
+
+    ws.on('open', () => {
+      ws.send(JSON.stringify({
+        type: 'DEVICE_REGISTER',
+        device_id: deviceId,
+        device_token: token,
+        firmware_version: 'test-1.0',
+        reported_state: currentReported
+      }));
+    });
+
+    ws.on('message', (buf) => {
+      const msg = JSON.parse(buf.toString('utf8'));
+      if (msg.type === 'REGISTER_ACK') {
+        if (msg.ok) {
+          resolve({
+            ws,
+            receivedCommands,
+            sendTelemetry: (telemetry) => ws.send(JSON.stringify({ type: 'TELEMETRY', device_id: deviceId, ...telemetry })),
+            sendAck: (overrides) => ws.send(JSON.stringify({
+              type: 'COMMAND_ACK',
+              device_id: deviceId,
+              execution_status: 'SUCCESS',
+              reported_state: currentReported,
+              ...overrides
+            }))
+          });
+        } else {
+          reject(new Error(`REGISTER_ACK failed: ${msg.error}`));
+        }
+        return;
+      }
+      if (msg.type === 'VALVE_COMMAND') {
+        receivedCommands.push(msg);
+        if (!autoAck) return;
+        currentReported = msg.action === 'ON' ? 'ON' : 'OFF';
+        ws.send(JSON.stringify({
+          type: 'COMMAND_ACK',
+          command_id: msg.command_id,
+          device_id: deviceId,
+          execution_status: 'SUCCESS',
+          reported_state: currentReported,
+          relay_output_state: currentReported,
+          flow_detected: false,
+          ...(pressureBar !== null ? { telemetry: { pressureBar } } : {})
+        }));
+      }
+    });
+
+    ws.on('close', (code, reasonBuf) => reject(new Error(`WS closed (${code}): ${reasonBuf?.toString('utf8') || ''}`)));
+    ws.on('error', reject);
+  });
+}
+
 function makeSignedRoleToken(payload) {
   return Buffer.from(JSON.stringify({
     ...payload,
@@ -299,8 +366,10 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     }
 
     initialSettingsDoc = await firestoreClient.getDoc('platformConfig/settings').catch(() => null);
+    server = http.createServer(app);
+    attachWebSockets(server);
     await new Promise(resolve => {
-      server = app.listen(PORT, '127.0.0.1', resolve);
+      server.listen(PORT, '127.0.0.1', resolve);
     });
   });
 
@@ -369,6 +438,7 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
       firestoreClient.authProvider = originalAuthProvider;
     }
 
+    deviceWsManager.close();
     if (server) {
       await new Promise(resolve => server.close(resolve));
     }
@@ -440,7 +510,7 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     const res = await request('GET', '/api/health', null, {});
     assert.equal(res.status, 200);
     assert.equal(res.body.status, 'HEALTHY');
-    assert.equal(res.body.database.projectId, 'water-irrigation-system-8aeeb');
+    assert.equal(res.body.database.projectId, firestoreClient.projectId);
     assert.ok(res.body.firestoreLatencyMs === null || typeof res.body.firestoreLatencyMs === 'number');
     assert.ok(res.body.weather && typeof res.body.weather.status === 'string');
   });
@@ -703,7 +773,11 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     const delFarmBlocked = await request('DELETE', `/api/admin/farms/${testFarmId}`);
     assert.equal(delFarmBlocked.status, 409);
 
-    // 5. Open plot valve from admin portal
+    // 5. Connect the device's persistent WebSocket BEFORE opening the valve -
+    // command delivery + ack now only happens over /ws/device (the old HTTP
+    // poll/ack endpoints below are intentionally 410 Gone now).
+    let esp = await connectWsEsp32({ port: PORT, deviceId: testDeviceId, token: deviceAuthToken });
+
     const openValve = await request('POST', `/api/admin/farms/${testFarmId}/plots/${testPlotId}/valve`, {
       action: 'OPEN',
       durationMinutes: 10,
@@ -711,25 +785,23 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     });
     assert.equal(openValve.status, 200);
     assert.equal(openValve.body.plot.valve.state, 'OPEN');
+    assert.equal(openValve.body.executionStatus, 'CONFIRMED');
+    assert.equal(esp.receivedCommands.length, 1);
+    assert.equal(esp.receivedCommands[0].action, 'ON');
 
-    // 6. Device polls command and reports normal ack + telemetry
+    // 6. Legacy HTTP poll/ack endpoints are permanently removed
     const cmdRes = await request('GET', `/api/devices/command?deviceId=${testDeviceId}`, null, {
       'X-Device-Api-Key': deviceAuthToken
     });
-    assert.equal(cmdRes.status, 200);
-    assert.equal(cmdRes.body.assigned, true);
-    assert.equal(cmdRes.body.valveState, 'OPEN');
+    assert.equal(cmdRes.status, 410);
+    const ackRes = await request('POST', '/api/devices/ack', { deviceId: testDeviceId }, {
+      'X-Device-Api-Key': deviceAuthToken
+    });
+    assert.equal(ackRes.status, 410);
 
-    const ackRes = await request('POST', '/api/devices/ack', {
-      deviceId: testDeviceId,
-      hardwareState: 'OPEN',
-      batteryMv: 3890,
-      rssiDbm: -64,
-      pressureBar: 2.2,
-      uptimeSeconds: 180,
-      ackLatencyMs: 42
-    }, { 'X-Device-Api-Key': deviceAuthToken });
-    assert.equal(ackRes.status, 200);
+    // Telemetry now arrives as a WS TELEMETRY frame, not a REST ack payload
+    esp.sendTelemetry({ batteryV: 3.89, rssi: -64, pressureBar: 2.2 });
+    await new Promise(r => setTimeout(r, 60));
 
     const telRes = await request('GET', `/api/admin/devices/${testDeviceId}/telemetry?limit=10`);
     assert.equal(telRes.status, 200);
@@ -737,39 +809,35 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     assert.equal(telRes.body.telemetry[0].batteryMv, 3890);
     assert.equal(telRes.body.telemetry[0].pressureBar, 2.2);
 
-    // 7. Key rotation returns newAuthToken once and invalidates old token
+    // 7. Key rotation invalidates the old device_token for NEW WS connections
+    // (the already-open socket above isn't force-killed by rotation alone -
+    // that's expected; a compromised token stops working the moment it's
+    // used to try to establish a fresh session).
     const rotRes = await request('POST', `/api/admin/devices/${testDeviceId}/rotate-key`, {
       reason: 'Routine key rotation test'
     });
     assert.equal(rotRes.status, 200);
-    assert.ok(rotRes.body.newAuthToken && rotRes.body.newAuthToken.length === 48);
+    // 32 random bytes -> 64 hex characters (matches the initial token issued by /api/devices/register)
+    assert.ok(rotRes.body.newAuthToken && rotRes.body.newAuthToken.length === 64);
     assert.notEqual(rotRes.body.newAuthToken, deviceAuthToken);
 
-    const oldTokCmd = await request('GET', `/api/devices/command?deviceId=${testDeviceId}`, null, {
-      'X-Device-Api-Key': deviceAuthToken
-    });
-    assert.equal(oldTokCmd.status, 401);
+    await assert.rejects(
+      () => connectWsEsp32({ port: PORT, deviceId: testDeviceId, token: deviceAuthToken, reportedState: 'ON' }),
+      /REGISTER_ACK failed/,
+      'Old device_token must be rejected after key rotation'
+    );
 
     deviceAuthToken = rotRes.body.newAuthToken;
-    const newTokCmd = await request('GET', `/api/devices/command?deviceId=${testDeviceId}`, null, {
-      'X-Device-Api-Key': deviceAuthToken
-    });
-    assert.equal(newTokCmd.status, 200);
+    esp = await connectWsEsp32({ port: PORT, deviceId: testDeviceId, token: deviceAuthToken, reportedState: 'ON' });
 
-    // 8. Overpressure ack triggers automatic CRITICAL safety incident + interlock
-    const overpressAck = await request('POST', '/api/devices/ack', {
-      deviceId: testDeviceId,
-      hardwareState: 'OPEN',
-      pressureBar: 5.1,
-      batteryMv: 3880,
-      rssiDbm: -65
-    }, { 'X-Device-Api-Key': deviceAuthToken });
-    assert.equal(overpressAck.status, 200);
+    // 8. Overpressure telemetry triggers automatic CRITICAL safety incident + interlock
+    esp.sendTelemetry({ pressureBar: 5.1, batteryV: 3.88, rssi: -65 });
+    await new Promise(r => setTimeout(r, 60));
 
     const incList = await request('GET', `/api/admin/safety-incidents?farmId=${testFarmId}&status=OPEN`);
     assert.equal(incList.status, 200);
-    assert.ok(incList.body.incidents.some(i => i.type === 'OVERPRESSURE' && i.severity === 'CRITICAL'));
-    const overpressInc = incList.body.incidents.find(i => i.type === 'OVERPRESSURE');
+    assert.ok(incList.body.incidents.some(i => i.type === 'OVERPRESSURE_LOCKOUT' && i.severity === 'CRITICAL'));
+    const overpressInc = incList.body.incidents.find(i => i.type === 'OVERPRESSURE_LOCKOUT');
 
     // Close valve always allowed even during incident; formula reason tests CSV escaping next
     const closeValve = await request('POST', `/api/admin/farms/${testFarmId}/plots/${testPlotId}/valve`, {
@@ -831,16 +899,24 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     });
 
     // 10. Block / unblock / unassign / decommission device
+    // Blocking a device must force-close its live WebSocket session immediately,
+    // not just reject future reconnect attempts.
+    const revokedWait = new Promise(resolve => {
+      esp.ws.once('close', (code, reasonBuf) => resolve({ code, reason: reasonBuf?.toString('utf8') || '' }));
+    });
     const blk = await request('POST', `/api/admin/devices/${testDeviceId}/block`, { reason: 'Maintenance' });
     assert.equal(blk.status, 200);
     assert.equal(blk.body.device.blocked, true);
 
-    const cmdBlocked = await request('GET', `/api/devices/command?deviceId=${testDeviceId}`, null, {
-      'X-Device-Api-Key': deviceAuthToken
-    });
-    assert.equal(cmdBlocked.status, 200);
-    assert.equal(cmdBlocked.body.assigned, false);
-    assert.equal(cmdBlocked.body.valveState, 'CLOSED');
+    const revoked = await revokedWait;
+    assert.equal(revoked.code, 4003, 'Blocking must force-close the device\'s active WebSocket session');
+    assert.equal(deviceWsManager.isDeviceOnline(testDeviceId), false);
+
+    await assert.rejects(
+      () => connectWsEsp32({ port: PORT, deviceId: testDeviceId, token: deviceAuthToken }),
+      /REGISTER_ACK failed/,
+      'Blocked device must be rejected on reconnect attempts too'
+    );
 
     const unblk = await request('POST', `/api/admin/devices/${testDeviceId}/unblock`, { reason: 'Cleared' });
     assert.equal(unblk.status, 200);

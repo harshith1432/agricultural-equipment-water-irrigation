@@ -279,8 +279,22 @@ export function createIrrigationManagementView({
               <p class="text-[11px] text-slate-400 mt-1">${t('no_valves_yet_desc', 'Add your first solenoid valve to start controlling irrigation.')}</p>
             </div>
           ` : valves.map(valve => {
-            const isOpen = valve.state === VALVE_STATES.OPEN;
-            const currentPill = valveStatusPills.get(valve.id) || (isOpen ? 'ON' : 'OFF');
+            const matchingPlot = (plots || []).find(p => p.id === valve.plotId || p.valve?.id === valve.gateIdentifier);
+            const plotExecStatus = String(matchingPlot?.valve?.executionStatus || '').toUpperCase();
+            const isOpen = (matchingPlot?.valve?.state || valve.state) === VALVE_STATES.OPEN;
+            let liveDerivedPill = isOpen ? 'ON' : 'OFF';
+            if (matchingPlot?.valve?.deviceId && matchingPlot?.valve?.deviceOnline === false) {
+              liveDerivedPill = 'OFFLINE';
+            } else if (plotExecStatus === 'PENDING') {
+              liveDerivedPill = 'COMMAND_SENT';
+            } else if (plotExecStatus === 'OFFLINE') {
+              liveDerivedPill = 'OFFLINE';
+            } else if (plotExecStatus === 'TIMEOUT') {
+              liveDerivedPill = 'TIMEOUT';
+            } else if (plotExecStatus === 'FAILED') {
+              liveDerivedPill = 'FAULT';
+            }
+            const currentPill = valveStatusPills.get(valve.id) || liveDerivedPill;
             const targetAction = isOpen ? 'CLOSE' : 'OPEN';
             const closeCheck = isOpen ? irrigationControllerAdapter.canCloseValve(valve.id) : { allowed: true };
             const mustStayOpen = isOpen && !closeCheck.allowed;
@@ -442,6 +456,14 @@ export function createIrrigationManagementView({
           <span class="w-1.5 h-1.5 rounded-full bg-[#0E5431] animate-ping"></span>
           <span>${t('valve_status_on')}</span>
         </span>`;
+      case 'OFFLINE':
+        return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 border border-slate-300 flex items-center gap-1">
+          <span>Offline</span>
+        </span>`;
+      case 'TIMEOUT':
+        return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
+          <span>ACK Timeout</span>
+        </span>`;
       case 'FAULT':
         return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1">
           <span>${t('valve_status_fault')}</span>
@@ -556,17 +578,35 @@ export function createIrrigationManagementView({
           voltage: action === 'OPEN' ? '+12V' : '-12V'
         };
 
-        // Sequence: Command Sent -> Acknowledged -> Valve ON/OFF
+        // Transition to PENDING immediately; wait for real hardware/backend ACK rather than faking confirmation
         valveStatusPills.set(valveId, 'COMMAND_SENT');
         render();
 
-        setTimeout(() => {
-          valveStatusPills.set(valveId, 'ACKNOWLEDGED');
-          render();
-        }, 300);
+        try {
+          const allValves = irrigationControllerAdapter.getAllValves();
+          const targetValveObj = allValves.find(v => v.id === valveId);
+          const matchingPlot = (plots || []).find(
+            p => p.id === targetValveObj?.plotId || p.valve?.id === gateId
+          );
 
-        setTimeout(async () => {
-          try {
+          let actResult = null;
+          if (onActuateValve) {
+            actResult = await onActuateValve({
+              valveId,
+              plotId: matchingPlot?.id || targetValveObj?.plotId || valveId,
+              gateId,
+              action,
+              duration: selectedDurationMin,
+              durationMinutes: selectedDurationMin
+            });
+          }
+
+          if (actResult && actResult.success === false) {
+            valveStatusPills.set(
+              valveId,
+              actResult.deviceOffline ? 'OFFLINE' : (actResult.timedOut ? 'TIMEOUT' : 'FAULT')
+            );
+          } else {
             if (action === 'OPEN') {
               await irrigationControllerAdapter.openValve(valveId, { durationMinutes: selectedDurationMin });
               valveStatusPills.set(valveId, 'ON');
@@ -574,16 +614,12 @@ export function createIrrigationManagementView({
               await irrigationControllerAdapter.closeValve(valveId);
               valveStatusPills.set(valveId, 'OFF');
             }
-
-            if (onActuateValve) {
-              onActuateValve({ valveId, gateId, action, duration: selectedDurationMin });
-            }
-          } catch (e) {
-            console.error(e);
-            valveStatusPills.set(valveId, 'FAULT');
           }
-          render();
-        }, 700);
+        } catch (e) {
+          console.error(e);
+          valveStatusPills.set(valveId, 'FAULT');
+        }
+        render();
 
         setTimeout(() => {
           activePulseAnimation = null;

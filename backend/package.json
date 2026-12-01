@@ -13,7 +13,8 @@
     "test:microservice": "node test/smart-agri-microservice.test.js",
     "test:pentest": "node test/adversarial-pentest.test.js",
     "test:admin": "node test/admin-console-api.test.js",
-    "test:all": "node test/backend-api.test.js && node test/smart-agri-microservice.test.js && node test/spectro-sync-api.test.js && node test/adversarial-pentest.test.js"
+    "test:ws": "node --test test/websocket-valve-e2e.test.js",
+    "test:all": "node test/backend-api.test.js && node test/smart-agri-microservice.test.js && node test/spectro-sync-api.test.js && node test/adversarial-pentest.test.js && node --test test/websocket-valve-e2e.test.js"
   },
   "dependencies": {
     "@google-cloud/firestore": "^9.4.1",
@@ -22,6 +23,8 @@
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.5",
     "firebase-admin": "^14.5.1",
-    "helmet": "^8.3.0"
+    "helmet": "^8.3.0",
+    "ioredis": "^6.1.0",
+    "ws": "^8.23.1"
   }
 }

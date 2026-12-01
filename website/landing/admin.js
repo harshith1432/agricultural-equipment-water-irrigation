@@ -309,7 +309,29 @@ const sseStream = createAdminStreamController({
       announceAlert(msg);
     } else if (eventType === 'valve_ack') {
       const target = [payload?.farmId, payload?.plotId].filter(Boolean).join('/');
-      showToast(`Valve${target ? ` ${target}` : ''} hardware ACK: ${payload?.hardwareState || payload?.state || 'OK'}`, 'ok');
+      const execStatus = String(payload?.executionStatus || 'CONFIRMED').toUpperCase();
+      const tone = (execStatus === 'FAILED' || execStatus === 'OFFLINE' || execStatus === 'TIMEOUT')
+        ? 'critical'
+        : (execStatus === 'PENDING' ? 'warn' : 'ok');
+      const label = execStatus === 'PENDING'
+        ? `Command dispatched (${payload?.desiredState || '...'})`
+        : execStatus === 'TIMEOUT'
+          ? 'Hardware ACK timed out'
+          : execStatus === 'OFFLINE'
+            ? 'Device offline — command rejected'
+            : execStatus === 'FAILED'
+              ? `Command failed: ${payload?.error || 'Error'}`
+              : `Confirmed ${payload?.hardwareState || payload?.state || 'OK'}`;
+      showToast(`Valve${target ? ` ${target}` : ''}: ${label}`, tone);
+      invalidateCache();
+      if (['irrigation', 'fleet', 'overview'].includes(state.activeSection)) {
+        renderCurrentSection();
+      }
+    } else if (eventType === 'device_event') {
+      invalidateCache();
+      if (['fleet', 'irrigation', 'overview'].includes(state.activeSection)) {
+        renderCurrentSection();
+      }
     } else if (eventType === 'metrics_invalidate' && ['farms', 'plots'].includes(payload?.scope)) {
       populateScopeSelect().catch(() => {});
     }

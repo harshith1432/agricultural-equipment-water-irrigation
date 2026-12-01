@@ -4,6 +4,7 @@
  * 6-Zone Hydraulic Solenoids, Firestore NoSQL, and Login-Based Access Control.
  */
 import { firestoreService } from './firebase/firestoreService.js';
+import { backendSyncService } from './firebase/backendSyncService.js';
 import { leafClipDevice } from './hardware/webBluetoothLeafClip.js';
 import { mqttSimulator } from './hardware/mqttTelemetrySimulator.js';
 import { createSidebar } from './components/Sidebar.js';
@@ -724,16 +725,25 @@ class AgriSpectraApp {
    */
   async handleActuateValve({ plotId, gateId, action, durationMinutes }) {
     try {
-      await firestoreService.actuateValve({
+      const result = await firestoreService.actuateValve({
         plotId,
         gateId,
         action,
         durationMinutes,
-        triggeredBy: "MANUAL"
+        triggeredBy: "MANUAL",
+        operatorId: this.currentUser?.uid || null
       });
+      if (result && result.success === false) {
+        const msg = result.error || "Failed to actuate valve";
+        if (typeof this.showToast === 'function') this.showToast(msg, 'error');
+        else if (typeof alert === 'function') alert(msg);
+      }
+      return result;
     } catch (err) {
       console.error("Actuation error:", err);
-      alert("Failed to actuate valve: " + err.message);
+      if (typeof this.showToast === 'function') this.showToast(err.message, 'error');
+      else if (typeof alert === 'function') alert("Failed to actuate valve: " + err.message);
+      return { success: false, error: err.message };
     }
   }
 
@@ -928,9 +938,51 @@ class AgriSpectraApp {
       this.irrigationLogs = logs;
       if (this.currentUser) this.render();
     });
+
+    if (this.farmId || firestoreService.currentFarmId) {
+      const activeFarmId = this.farmId || firestoreService.currentFarmId;
+      this.unsubscribeFarmEvents = backendSyncService.subscribeFarmEvents(activeFarmId, (eventName, payload) => {
+        if (!payload) return;
+        if (eventName === 'valve_ack' && payload.plotId) {
+          const plotIdx = this.plots.findIndex(p => p.id === payload.plotId);
+          if (plotIdx !== -1) {
+            const target = this.plots[plotIdx];
+            const updatedValve = {
+              ...(target.valve || {}),
+              ...(payload.state ? { state: payload.state } : {}),
+              ...(payload.reportedState ? { reportedState: payload.reportedState } : {}),
+              ...(payload.desiredState ? { desiredState: payload.desiredState } : {}),
+              ...(payload.executionStatus ? { executionStatus: payload.executionStatus } : {}),
+              ...(payload.relayOutputConfirmed !== undefined ? { relayOutputConfirmed: payload.relayOutputConfirmed } : {}),
+              ...(payload.flowVerified !== undefined ? { flowVerified: payload.flowVerified } : {})
+            };
+            this.plots[plotIdx] = { ...target, valve: updatedValve };
+            if (this.currentUser) this.render();
+          }
+        } else if (eventName === 'device_event' && payload.plotId) {
+          const plotIdx = this.plots.findIndex(p => p.id === payload.plotId);
+          if (plotIdx !== -1) {
+            const target = this.plots[plotIdx];
+            this.plots[plotIdx] = {
+              ...target,
+              valve: {
+                ...(target.valve || {}),
+                deviceOnline: Boolean(payload.online),
+                connectionStatus: payload.status || (payload.online ? 'ONLINE' : 'OFFLINE')
+              }
+            };
+            if (this.currentUser) this.render();
+          }
+        }
+      });
+    }
   }
 
   _cleanupDataSubscriptions() {
+    if (typeof this.unsubscribeFarmEvents === 'function') {
+      this.unsubscribeFarmEvents();
+      this.unsubscribeFarmEvents = null;
+    }
     if (typeof this.unsubscribePlots === 'function') {
       this.unsubscribePlots();
       this.unsubscribePlots = null;

@@ -19,6 +19,153 @@ export function safeCompare(a, b) {
 }
 
 /**
+ * Shared token credential verifier used by both HTTP routes and WebSocket (/ws/client)
+ * upgrades so Firebase ID tokens, admin sessions, and enterprise secrets follow one path.
+ */
+export async function resolveAuthenticatedUser({ token = null, secret = null } = {}) {
+  const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || "agrispectra_enterprise_sec_2026_99x";
+  const apiSecret = process.env.API_SECRET || process.env.SPECTRO_API_SECRET || enterpriseSecret;
+
+  if (secret) {
+    if (safeCompare(secret, enterpriseSecret) || safeCompare(secret, apiSecret)) {
+      return {
+        user: {
+          uid: 'usr_exec_001',
+          role: 'superadmin',
+          title: 'Executive CEO & Chief Architect',
+          assignedFarms: ['*']
+        }
+      };
+    }
+    return { error: "Invalid API Secret / X-Enterprise-Secret provided." };
+  }
+
+  if (!token || typeof token !== 'string') {
+    return { user: null };
+  }
+
+  const trimmed = token.trim();
+  const allowDevStubTokens = process.env.NODE_ENV !== 'production';
+
+  const sessionRecord = await adminSessionStore.verify(trimmed);
+  if (sessionRecord) {
+    return {
+      user: {
+        uid: 'usr_exec_001',
+        email: sessionRecord.username && sessionRecord.username.includes('@')
+          ? sessionRecord.username.toLowerCase()
+          : undefined,
+        name: sessionRecord.username || undefined,
+        role: 'superadmin',
+        title: 'Executive CEO & Chief Architect',
+        assignedFarms: ['*']
+      }
+    };
+  }
+
+  if (safeCompare(trimmed, enterpriseSecret) || safeCompare(trimmed, apiSecret) ||
+      (allowDevStubTokens && (trimmed === 'admin-token' || trimmed === 'superadmin-token'))) {
+    return {
+      user: {
+        uid: 'usr_exec_001',
+        role: 'superadmin',
+        title: 'Executive CEO & Chief Architect',
+        assignedFarms: ['*']
+      }
+    };
+  }
+
+  if (allowDevStubTokens && (trimmed === 'operator-token' || trimmed.startsWith('operator-'))) {
+    return {
+      user: {
+        uid: 'usr_oper_004',
+        role: 'field_operator',
+        title: 'Lead Solenoid Field Operator',
+        assignedFarms: ['farm-valley-1']
+      }
+    };
+  }
+
+  if (allowDevStubTokens && (trimmed === 'farmer-token' || trimmed.startsWith('farmer-'))) {
+    return {
+      user: {
+        uid: 'usr_farm_002',
+        role: 'farm_owner',
+        title: 'Principal Proprietor',
+        assignedFarms: ['farm-valley-1']
+      }
+    };
+  }
+
+  if (allowDevStubTokens && (trimmed === 'agronomist-token' || trimmed.startsWith('agronomist-'))) {
+    return {
+      user: {
+        uid: 'usr_agro_003',
+        role: 'agronomist',
+        title: 'Senior Agronomy Scientist',
+        assignedFarms: ['farm-valley-1']
+      }
+    };
+  }
+
+  if (allowDevStubTokens && (trimmed.includes('id-token') || trimmed.includes('mobile-token') || trimmed === 'valid-user-id-token')) {
+    return {
+      user: {
+        uid: 'usr_mobile_001',
+        role: 'farm_owner',
+        title: 'Authenticated Mobile Device User',
+        assignedFarms: ['*']
+      }
+    };
+  }
+
+  if (trimmed.split('.').length === 3) {
+    try {
+      const { adminApp } = await import('firebase-admin/app').catch(() => ({}));
+      const { getAuth } = await import('firebase-admin/auth').catch(() => ({}));
+      if (adminApp && getAuth && adminApp.getApps().length > 0) {
+        const decoded = await getAuth().verifyIdToken(trimmed);
+        if (decoded && decoded.uid) {
+          const isBootstrapSuperAdmin = decoded.email && BOOTSTRAP_SUPERADMIN_EMAILS.includes(decoded.email);
+          return {
+            user: {
+              uid: decoded.uid,
+              email: decoded.email || '',
+              role: isBootstrapSuperAdmin ? 'superadmin' : (decoded.role || 'farm_owner'),
+              assignedFarms: isBootstrapSuperAdmin ? ['*'] : (decoded.assignedFarms || ['*'])
+            }
+          };
+        }
+      }
+    } catch {
+      // Invalid or expired Firebase ID token
+    }
+  }
+
+  if (allowDevStubTokens) {
+    try {
+      const decoded = JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
+      if (decoded && decoded.role && VALID_ROLES.includes(decoded.role.toLowerCase())) {
+        if (decoded.role.toLowerCase() === 'superadmin' && !safeCompare(decoded.secret || '', enterpriseSecret)) {
+          return { error: "Unsigned token cannot claim superadmin role." };
+        }
+        return {
+          user: {
+            uid: decoded.uid || 'usr_token_user',
+            role: decoded.role.toLowerCase(),
+            assignedFarms: decoded.assignedFarms || (decoded.farmId ? [decoded.farmId] : ['farm-valley-1'])
+          }
+        };
+      }
+    } catch {
+      // Not base64 JSON
+    }
+  }
+
+  return { error: "Invalid or expired authorization token." };
+}
+
+/**
  * Bootstrap superadmin emails (mirrors firestore.rules isBootstrapSuperAdminEmail()).
  * Custom claims (setCustomUserClaims) are never set anywhere in this codebase, so a
  * real Firebase ID token otherwise always defaults to 'farm_owner' here - without this

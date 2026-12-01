@@ -1,359 +1,312 @@
 /**
- * ESP32 Valve Controller Device Bridge (Express backend version)
+ * ESP32 Irrigation Valve Device Provisioning, Telemetry & Polling-Deprecation Routes
  *
- * Firebase Cloud Functions would need the paid Blaze plan enabled to deploy,
- * so this bridge lives on the already-deployed Render Express backend
- * instead - same Firestore data, same fleet-provisioning model, no billing
- * change required. See firmware/ESP32_TTGO_LoRa32_IrrigationValve/README.md
- * for the full device onboarding flow this implements:
- *   1. Every ESP32 runs identical firmware and self-registers via
- *      POST /api/devices/register, getting back a unique authToken.
- *      It stays UNASSIGNED (valve forced CLOSED) until a human claims it
- *      (see POST /api/admin/devices/:deviceId/assign in adminRoutes.js).
- *   2. Once assigned, it polls GET /api/devices/command and reports back
- *      via POST /api/devices/ack using only its deviceId + its own
- *      authToken - it never needs to know its own farmId/plotId.
+ * Architecture:
+ *   1. First boot only: ESP32 calls POST /api/devices/register with ENROLLMENT_KEY
+ *      to provision its device record and receive a high-entropy device_token
+ *      (stored strictly as SHA-256 hash `deviceTokenHash` / `device_token_hash`
+ *      in Cloud Firestore; plaintext is never persisted).
+ *   2. Runtime operation: ESP32 maintains a persistent WSS connection at
+ *      wss://<host>/ws/device, authenticates with DEVICE_REGISTER { device_id,
+ *      device_token }, receives targeted VALVE_COMMAND frames, and replies with
+ *      COMMAND_ACK frames.
+ *   3. HTTP command polling (GET /api/devices/command, POST /api/devices/ack) is
+ *      explicitly eliminated (410 Gone).
  */
-import { Router } from 'express';
+
 import crypto from 'crypto';
+import { Router } from 'express';
 import { firestoreClient } from '../services/firestoreClient.js';
 import { adminConsoleService } from '../services/adminConsoleService.js';
 import { deviceLimiter } from '../middleware/rateLimiter.js';
-import * as deviceCommandCache from '../services/deviceCommandCache.js';
+import {
+  deviceWsManager,
+  hashDeviceToken,
+  verifyDeviceToken
+} from '../services/deviceWsManager.js';
 
 const router = Router();
 
-const DEVICE_OFFLINE_THRESHOLD_MS = 3 * 60 * 1000; // kept in sync with checkDeviceHeartbeats intent
+const VALID_TELEMETRY_FIELDS = new Set([
+  'rssi',
+  'batteryV',
+  'flowLph',
+  'pressureBar',
+  'soilMoisture',
+  'ambientTempC',
+  'firmwareVersion',
+  'uptimeSeconds'
+]);
 
-function checkEnrollmentKey(req, res) {
-  const providedKey = req.headers['x-enrollment-key'];
-  const expectedKey = process.env.ENROLLMENT_KEY || 'agrispectra-esp32-fleet-enroll-2026';
-  if (!providedKey || providedKey !== expectedKey) {
-    res.status(401).json({ success: false, error: 'Unauthorized: invalid or missing enrollment key.' });
-    return false;
+const MAX_TELEMETRY_HISTORY_PER_DEVICE = 500;
+const telemetryPruneCounter = new Map();
+
+function sanitizeTelemetry(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clean = {};
+  for (const key of VALID_TELEMETRY_FIELDS) {
+    if (raw[key] === undefined || raw[key] === null) continue;
+    if (key === 'firmwareVersion') {
+      clean[key] = String(raw[key]).slice(0, 40);
+    } else {
+      const n = Number(raw[key]);
+      if (Number.isFinite(n)) clean[key] = n;
+    }
   }
-  return true;
+  return Object.keys(clean).length > 0 ? clean : null;
+}
+
+function constantTimeStrEq(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 /**
- * Resolves and authenticates the device making a /command or /ack request
- * using its own deviceId + per-device authToken (NOT a shared secret).
+ * Shared hashed-token authenticator for optional REST telemetry submission.
  */
-async function resolveDevice(req, res) {
-  const deviceId = req.method === 'GET' ? req.query.deviceId : (req.body || {}).deviceId;
-  const providedToken = req.headers['x-device-api-key'] ||
-                         req.headers['x-api-key'] ||
-                         (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+async function authenticateDeviceHttp(req) {
+  const deviceId = String(
+    req.body?.deviceId || req.body?.device_id || req.query?.deviceId || req.headers['x-device-id'] || ''
+  ).trim();
+  const rawToken =
+    req.headers['x-device-api-key'] ||
+    (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : null);
 
-  if (!deviceId || !providedToken) {
-    res.status(400).json({ success: false, error: 'deviceId (query/body) and X-Device-Api-Key header are required.' });
-    return null;
+  if (!deviceId || !rawToken) {
+    return { ok: false, status: 401, error: 'Missing deviceId or device API token' };
   }
 
-  const cleanId = String(deviceId).slice(0, 80);
-  let device = deviceCommandCache.getCachedDevice(cleanId);
+  const device = await firestoreClient.getDoc(`devices/${deviceId}`);
   if (!device) {
-    device = await firestoreClient.getDoc(`devices/${cleanId}`);
-    if (device) deviceCommandCache.setCachedDevice(cleanId, device);
-  }
-  if (!device || device.authToken !== providedToken) {
-    res.status(401).json({ success: false, error: 'Unauthorized: unknown device or invalid token.' });
-    return null;
+    return { ok: false, status: 401, error: 'Unknown device' };
   }
 
-  return { deviceId: device.id, deviceData: device };
+  if (!verifyDeviceToken(rawToken, device)) {
+    return { ok: false, status: 401, error: 'Invalid device token' };
+  }
+
+  if (device.status === 'BLOCKED' || device.status === 'DECOMMISSIONED') {
+    return { ok: false, status: 403, error: `Device is ${device.status}` };
+  }
+
+  return { ok: true, deviceId, device };
 }
 
 /**
  * POST /api/devices/register
- * Body: { deviceId, firmwareVersion?, macAddress? }
- * Header: X-Enrollment-Key (shared, low-privilege - only creates a dormant record)
- * Idempotent: calling again for an already-known device just returns its existing token.
+ * Provisions an ESP32 controller and returns its initial per-device secret ONCE.
+ * Firestore stores only `deviceTokenHash` (SHA-256), never the plaintext token.
  */
 router.post('/devices/register', deviceLimiter, async (req, res) => {
-  if (!checkEnrollmentKey(req, res)) return;
-
-  const { deviceId, firmwareVersion, macAddress } = req.body || {};
-  if (!deviceId) {
-    return res.status(400).json({ success: false, error: 'deviceId is required.' });
-  }
-
   try {
-    const cleanId = String(deviceId).slice(0, 80);
+    const providedKey = req.headers['x-enrollment-key'];
+    const expectedKey = process.env.ENROLLMENT_KEY;
+    if (!expectedKey) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Device enrollment disabled: ENROLLMENT_KEY is not configured on backend'
+      });
+    }
+    if (!constantTimeStrEq(providedKey, expectedKey)) {
+      return res.status(401).json({ ok: false, error: 'Invalid X-Enrollment-Key' });
+    }
+
+    const { deviceId, firmwareVersion, macAddress, hardwareType, valveId } = req.body || {};
+    if (!deviceId || typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{3,64}$/.test(deviceId.trim())) {
+      return res.status(400).json({ ok: false, error: 'Invalid deviceId (3-64 alphanumeric/_/- chars required)' });
+    }
+    const cleanId = deviceId.trim();
     const existing = await firestoreClient.getDoc(`devices/${cleanId}`);
-    const nowIso = new Date().toISOString();
+    const now = new Date().toISOString();
 
     if (existing) {
-      await firestoreClient.updateDocument(`devices/${cleanId}`, {
-        lastSeenAt: nowIso,
-        firmwareVersion: firmwareVersion || existing.firmwareVersion || null,
-        ...(macAddress ? { macAddress } : {})
-      });
-      deviceCommandCache.invalidateDevice(cleanId);
+      if (existing.status === 'DECOMMISSIONED') {
+        return res.status(403).json({ ok: false, error: 'Device has been decommissioned' });
+      }
+      // If an unauthenticated re-enroll is attempted without existing secret, only refresh metadata
+      // (never re-issue the plaintext secret silently if device already has a hash).
+      await firestoreClient.setDocument(`devices/${cleanId}`, {
+        firmwareVersion: firmwareVersion ? String(firmwareVersion).slice(0, 40) : existing.firmwareVersion,
+        macAddress: macAddress ? String(macAddress).slice(0, 32) : (existing.macAddress || null),
+        hardwareType: hardwareType ? String(hardwareType).slice(0, 60) : (existing.hardwareType || 'ESP32_TTGO_LoRa32_V2.1'),
+        lastSeenAt: now
+      }, { merge: true });
+
       return res.status(200).json({
-        success: true,
+        ok: true,
+        alreadyRegistered: true,
+        deviceId: cleanId,
         status: existing.status || 'UNASSIGNED',
-        authToken: existing.authToken,
+        wsPath: '/ws/device',
         farmId: existing.farmId || null,
-        plotId: existing.plotId || null
+        plotId: existing.plotId || null,
+        valveId: existing.valveId || null
       });
     }
 
-    const authToken = crypto.randomBytes(24).toString('hex');
-    await firestoreClient.setDocument(`devices/${cleanId}`, {
-      status: 'UNASSIGNED',
-      authToken,
-      blocked: false,
-      farmId: null,
-      plotId: null,
-      macAddress: macAddress || null,
-      firmwareVersion: firmwareVersion || null,
-      registeredAt: nowIso,
-      assignedAt: null,
-      lastSeenAt: nowIso
-    }, { merge: true });
-
-    adminConsoleService.emitEvent('device_event', {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashDeviceToken(rawToken);
+    const docData = {
+      id: cleanId,
       deviceId: cleanId,
-      action: 'REGISTERED',
+      device_id: cleanId,
+      deviceTokenHash: tokenHash,
+      device_token_hash: tokenHash,
+      firmwareVersion: firmwareVersion ? String(firmwareVersion).slice(0, 40) : '3.0.0-ws',
+      macAddress: macAddress ? String(macAddress).slice(0, 32) : null,
+      hardwareType: hardwareType ? String(hardwareType).slice(0, 60) : 'ESP32_TTGO_LoRa32_V2.1',
+      status: 'UNASSIGNED',
+      connectionStatus: 'OFFLINE',
+      connection_status: 'OFFLINE',
+      online: false,
       farmId: null,
       plotId: null,
+      valveId: valveId ? String(valveId).slice(0, 20) : null,
+      lastHardwareState: 'CLOSED',
+      reportedState: 'OFF',
+      registeredAt: now,
+      lastSeenAt: now
+    };
+    await firestoreClient.setDocument(`devices/${cleanId}`, docData, { merge: false });
+    adminConsoleService.emitEvent('device_event', {
+      action: 'registered',
+      deviceId: cleanId,
+      status: 'UNASSIGNED',
+      ts: now
+    });
+
+    return res.status(201).json({
+      ok: true,
+      deviceId: cleanId,
+      authToken: rawToken,
+      deviceToken: rawToken,
+      wsPath: '/ws/device',
       status: 'UNASSIGNED'
     });
-    adminConsoleService.emitInvalidation('devices', null, 'device_registered');
-
-    res.status(201).json({ success: true, status: 'UNASSIGNED', authToken, farmId: null, plotId: null });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
 /**
- * GET /api/devices/command?deviceId=...
- * Header: X-Device-Api-Key: <device's own authToken>
- * Polled by the ESP32 to learn the current desired valve state.
- * Unassigned/blocked devices are told to stay CLOSED - never trusted with
- * their own farmId/plotId, the server resolves it from the assignment.
+ * GET /api/devices/command
+ * REMOVED: Continuous HTTP command polling is permanently disabled.
+ * ESP32 controllers must connect over WSS (/ws/device) and listen for VALVE_COMMAND.
  */
-router.get('/devices/command', deviceLimiter, async (req, res) => {
-  const resolved = await resolveDevice(req, res);
-  if (!resolved) return;
-  const { deviceId, deviceData } = resolved;
-
-  try {
-    // Heartbeat telemetry is low-stakes and changes every poll - buffer it
-    // in memory and flush to Firestore at most once per ~20s per device
-    // instead of writing on literally every 3s poll.
-    const heartbeatPatch = { lastSeenAt: new Date().toISOString() };
-    if (req.query.rssiDbm !== undefined && Number.isFinite(Number(req.query.rssiDbm))) {
-      heartbeatPatch.rssiDbm = Number(req.query.rssiDbm);
-    }
-    if (req.query.batteryMv !== undefined && Number.isFinite(Number(req.query.batteryMv))) {
-      heartbeatPatch.batteryMv = Number(req.query.batteryMv);
-    }
-    if (req.query.uptimeSeconds !== undefined && Number.isFinite(Number(req.query.uptimeSeconds))) {
-      heartbeatPatch.uptimeSeconds = Number(req.query.uptimeSeconds);
-    }
-    const dueFlush = deviceCommandCache.bufferHeartbeat(deviceId, heartbeatPatch);
-    if (dueFlush) {
-      firestoreClient.updateDocument(`devices/${deviceId}`, dueFlush).catch(() => {});
-    }
-
-    if (deviceData.blocked === true || deviceData.status !== 'ASSIGNED' || !deviceData.farmId || !deviceData.plotId) {
-      return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
-    }
-
-    // Serve the desired valve state from cache unless a real command
-    // (open/close/killswitch) has invalidated it since the last poll.
-    let commandPayload = deviceCommandCache.getCachedCommand(deviceData.farmId, deviceData.plotId);
-    if (!commandPayload) {
-      const plot = await firestoreClient.getDoc(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`);
-      if (!plot) {
-        return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
-      }
-      const valve = plot.valve || { state: 'CLOSED' };
-      commandPayload = {
-        assigned: true,
-        farmId: deviceData.farmId,
-        plotId: deviceData.plotId,
-        valveState: valve.state === 'OPEN' ? 'OPEN' : 'CLOSED',
-        commandNonce: valve.commandNonce ?? 0,
-        timerEnd: valve.timerEnd || null
-      };
-      deviceCommandCache.setCachedCommand(deviceData.farmId, deviceData.plotId, commandPayload);
-    }
-
-    res.status(200).json({
-      success: true,
-      ...commandPayload,
-      serverTime: new Date().toISOString()
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
+router.get('/devices/command', (req, res) => {
+  return res.status(410).json({
+    ok: false,
+    success: false,
+    code: 'HTTP_POLLING_REMOVED',
+    error: 'ESP32 HTTP command polling has been removed. Connect via persistent WebSocket at /ws/device.',
+    wsPath: '/ws/device'
+  });
 });
 
 /**
  * POST /api/devices/ack
- * Body: { deviceId, hardwareState: "OPEN"|"CLOSED", batteryMv?, rssiDbm?, pressureBar?, uptimeSeconds?, ackLatencyMs? }
- * Header: X-Device-Api-Key: <device's own authToken>
- * Reported by the ESP32 right after it actuates the relay. farmId/plotId are
- * resolved server-side from the device's assignment - never trusted from the client.
+ * REMOVED: Valve command ACKs travel over the persistent /ws/device WebSocket (COMMAND_ACK).
  */
-router.post('/devices/ack', deviceLimiter, async (req, res) => {
-  const resolved = await resolveDevice(req, res);
-  if (!resolved) return;
-  const { deviceId, deviceData } = resolved;
+router.post('/devices/ack', (req, res) => {
+  return res.status(410).json({
+    ok: false,
+    success: false,
+    code: 'HTTP_POLLING_ACK_REMOVED',
+    error: 'Send COMMAND_ACK frames over the persistent WebSocket connection (/ws/device).',
+    wsPath: '/ws/device'
+  });
+});
 
-  const { hardwareState, batteryMv, rssiDbm, pressureBar, uptimeSeconds, ackLatencyMs } = req.body || {};
-  if (!hardwareState) {
-    return res.status(400).json({ success: false, error: 'hardwareState is required.' });
-  }
-
-  if (deviceData.blocked === true || deviceData.status !== 'ASSIGNED' || !deviceData.farmId || !deviceData.plotId) {
-    return res.status(200).json({ success: true, message: 'Ack received, device not currently permitted to report state.' });
-  }
-
-  const normalizedState = String(hardwareState).toUpperCase() === 'OPEN' ? 'OPEN' : 'CLOSED';
-  const nowIso = new Date().toISOString();
-
+/**
+ * POST /api/devices/telemetry
+ * Preserved HTTP endpoint for environmental / hydraulic / sensor telemetry ingestion
+ * (separate from valve command control, authenticated with hashed device token).
+ */
+router.post('/devices/telemetry', deviceLimiter, async (req, res) => {
   try {
-    const [plot, settingsRes] = await Promise.all([
-      firestoreClient.getDoc(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`).catch(() => null),
-      adminConsoleService.getSettings().catch(() => ({ settings: {} }))
-    ]);
+    const auth = await authenticateDeviceHttp(req);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ ok: false, error: auth.error });
+    }
 
-    const settings = settingsRes?.settings || {};
-    const overpressureMaxBar = Number(settings.overpressureMaxBar) || 3.2;
-    const lowPressureMinBar = Number(settings.lowPressureMinBar) || 0.4;
-    const offlineThresholdMs = (Number(settings.offlineThresholdSec) || 180) * 1000;
-    const desiredState = plot?.valve?.desiredState || plot?.valve?.state || null;
-    const commandNonce = plot?.valve?.commandNonce ?? null;
+    const { deviceId, device } = auth;
+    const now = new Date().toISOString();
+    const cleanTelemetry = sanitizeTelemetry(req.body?.telemetry || req.body);
 
-    const valveUpdate = {
-      hardwareState: normalizedState,
-      deviceOnline: true,
-      deviceId,
-      lastDeviceAckAt: nowIso
-    };
     const devicePatch = {
-      lastSeenAt: nowIso,
-      lastAckAt: nowIso,
-      hardwareState: normalizedState,
-      desiredState,
-      updatedAt: nowIso
+      lastSeenAt: now,
+      last_seen: now
     };
+    if (cleanTelemetry) {
+      devicePatch.lastTelemetry = { ...cleanTelemetry, ts: now };
+      const logId = `tel_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      await firestoreClient.setDocument(`devices/${deviceId}/telemetry/${logId}`, {
+        id: logId,
+        deviceId,
+        farmId: device.farmId || null,
+        plotId: device.plotId || null,
+        ts: now,
+        ...cleanTelemetry
+      }, { merge: false });
 
-    if (batteryMv !== undefined && Number.isFinite(Number(batteryMv))) {
-      valveUpdate.batteryMv = Number(batteryMv);
-      devicePatch.batteryMv = Number(batteryMv);
-    }
-    if (rssiDbm !== undefined && Number.isFinite(Number(rssiDbm))) {
-      valveUpdate.rssiDbm = Number(rssiDbm);
-      devicePatch.rssiDbm = Number(rssiDbm);
-    }
-    if (pressureBar !== undefined && Number.isFinite(Number(pressureBar))) {
-      valveUpdate.pressureBar = Number(pressureBar);
-      devicePatch.pressureBar = Number(pressureBar);
-    }
-    if (uptimeSeconds !== undefined && Number.isFinite(Number(uptimeSeconds))) {
-      devicePatch.uptimeSeconds = Number(uptimeSeconds);
-    }
-
-    const telId = `tel_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const telemetryRecord = {
-      id: telId,
-      deviceId,
-      farmId: deviceData.farmId,
-      plotId: deviceData.plotId,
-      hardwareState: normalizedState,
-      desiredState,
-      batteryMv: devicePatch.batteryMv ?? null,
-      rssiDbm: devicePatch.rssiDbm ?? null,
-      pressureBar: devicePatch.pressureBar ?? null,
-      uptimeSeconds: devicePatch.uptimeSeconds ?? null,
-      ackLatencyMs: ackLatencyMs !== undefined && Number.isFinite(Number(ackLatencyMs)) ? Number(ackLatencyMs) : null,
-      source: 'ESP32_ACK',
-      timestamp: nowIso
-    };
-
-    // Nested object, not a dotted key: firestoreClient.updateDocument() uses
-    // set(..., {merge:true}), which deep-merges nested maps.
-    await Promise.all([
-      firestoreClient.updateDocument(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`, { valve: valveUpdate }),
-      firestoreClient.setDocument(`devices/${deviceId}`, devicePatch, { merge: true }),
-      firestoreClient.setDocument(`telemetry_logs/${telId}`, telemetryRecord, { merge: false })
-    ]);
-
-    adminConsoleService.emitEvent('valve_ack', {
-      farmId: deviceData.farmId,
-      plotId: deviceData.plotId,
-      deviceId,
-      state: normalizedState,
-      desiredState: desiredState || normalizedState,
-      hardwareState: normalizedState,
-      commandNonce
-    });
-
-    adminConsoleService.emitEvent('device_event', {
-      deviceId,
-      action: 'ACK',
-      farmId: deviceData.farmId,
-      plotId: deviceData.plotId,
-      status: deviceData.status
-    });
-
-    // Anomaly safety checks (overpressure, low pressure while open, offline-while-open / mismatch)
-    const parsedPressure = devicePatch.pressureBar;
-    if (parsedPressure !== undefined) {
-      if (parsedPressure > overpressureMaxBar) {
-        await adminConsoleService.createSafetyIncident({
-          severity: 'CRITICAL',
-          type: 'OVERPRESSURE',
-          farmId: deviceData.farmId,
-          plotId: deviceData.plotId,
-          deviceId,
-          message: `Mainline overpressure (${parsedPressure} Bar > ${overpressureMaxBar} Bar max) reported by ${deviceId}`
-        }, deviceId).catch(() => {});
-      } else if (normalizedState === 'OPEN' && parsedPressure < lowPressureMinBar) {
-        await adminConsoleService.createSafetyIncident({
-          severity: 'HIGH',
-          type: 'LOW_PRESSURE',
-          farmId: deviceData.farmId,
-          plotId: deviceData.plotId,
-          deviceId,
-          message: `Low line pressure (${parsedPressure} Bar < ${lowPressureMinBar} Bar min) while valve OPEN on ${deviceId}`
-        }, deviceId).catch(() => {});
+      const count = (telemetryPruneCounter.get(deviceId) || 0) + 1;
+      telemetryPruneCounter.set(deviceId, count);
+      if (count % 50 === 0) {
+        firestoreClient.getCollection(`devices/${deviceId}/telemetry`, {
+          orderBy: { field: 'ts', direction: 'DESCENDING' },
+          limit: MAX_TELEMETRY_HISTORY_PER_DEVICE + 100
+        }).then((docs) => {
+          if (docs.length > MAX_TELEMETRY_HISTORY_PER_DEVICE) {
+            return Promise.all(
+              docs.slice(MAX_TELEMETRY_HISTORY_PER_DEVICE).map(d =>
+                firestoreClient.deleteDocument(`devices/${deviceId}/telemetry/${d.id}`).catch(() => {})
+              )
+            );
+          }
+        }).catch(() => {});
       }
     }
 
-    const prevSeenMs = deviceData.lastSeenAt ? new Date(deviceData.lastSeenAt).getTime() : 0;
-    const wasOffline = prevSeenMs > 0 && (Date.now() - prevSeenMs) > offlineThresholdMs;
-    if (normalizedState === 'OPEN' && wasOffline) {
-      await adminConsoleService.createSafetyIncident({
-        severity: 'HIGH',
-        type: 'OFFLINE_WHILE_OPEN',
-        farmId: deviceData.farmId,
-        plotId: deviceData.plotId,
-        deviceId,
-        message: `Device ${deviceId} reconnected after offline gap while valve reported OPEN`
-      }, deviceId).catch(() => {});
-    } else if (normalizedState === 'OPEN' && desiredState === 'CLOSED') {
-      await adminConsoleService.createSafetyIncident({
-        severity: 'HIGH',
-        type: 'VALVE_STATE_MISMATCH',
-        farmId: deviceData.farmId,
-        plotId: deviceData.plotId,
-        deviceId,
-        message: `Hardware mismatch on ${deviceId}: hardwareState=OPEN while desiredState=CLOSED`
-      }, deviceId).catch(() => {});
+    await firestoreClient.setDocument(`devices/${deviceId}`, devicePatch, { merge: true });
+
+    const safetyTrigger = await adminConsoleService.evaluateTelemetrySafety({
+      deviceId,
+      device,
+      telemetry: cleanTelemetry,
+      reportedState: device.lastHardwareState || 'CLOSED'
+    });
+
+    if (device.farmId && device.plotId && cleanTelemetry) {
+      await firestoreClient.setDocument(`farms/${device.farmId}/plots/${device.plotId}`, {
+        valve: {
+          rssi: cleanTelemetry.rssi ?? null,
+          batteryV: cleanTelemetry.batteryV ?? null,
+          flowRateLph: cleanTelemetry.flowLph ?? null,
+          pressureBar: cleanTelemetry.pressureBar ?? null
+        },
+        updatedAt: now
+      }, { merge: true });
     }
 
-    res.status(200).json({ success: true, message: `Hardware ack recorded: ${normalizedState}`, telemetryId: telId });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    deviceWsManager.broadcastClientEvent('device_telemetry', {
+      deviceId,
+      farmId: device.farmId || null,
+      plotId: device.plotId || null,
+      telemetry: cleanTelemetry,
+      ts: now
+    });
+
+    return res.status(200).json({
+      ok: true,
+      deviceId,
+      safetyTrigger: safetyTrigger || null
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
 export default router;
-export { DEVICE_OFFLINE_THRESHOLD_MS };

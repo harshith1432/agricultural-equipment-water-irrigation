@@ -24,6 +24,7 @@ export const ALLOWED_ROOT_COLLECTIONS = new Set([
   'crops',
   'plots',
   'devices',
+  'commands',
   'appEvents',
   'audit_logs',
   'downloadEvents',
