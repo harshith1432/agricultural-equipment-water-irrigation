@@ -216,7 +216,12 @@ class SchemaManager {
       const spectralStatus = await this.ensureSpectralScansCollection(db);
       tableStatuses.push({ table: 'spectral_scans', ...spectralStatus });
 
-      // 8. Load database state into in-memory stores for zero-latency queries
+      // 8. Self-heal stale device presence (see method doc) - must run
+      // before anything reads device connection state as "current".
+      const deviceStatus = await this.resetStaleDeviceConnections(db);
+      tableStatuses.push({ table: 'devices', ...deviceStatus });
+
+      // 9. Load database state into in-memory stores for zero-latency queries
       await this.syncDatabaseStateToMemory(db);
 
       this.isInitialized = true;
@@ -367,6 +372,64 @@ class SchemaManager {
     const exists = !snap.empty;
     this.verifiedTables.add('spectral_scans');
     return { exists, status: 'ready' };
+  }
+
+  /**
+   * 8. Self-heal stale device presence on boot.
+   * A fresh process starts with zero live WebSocket connections
+   * (deviceWsManager's registry is empty until devices actually
+   * reconnect) - so any device still marked ONLINE from before this
+   * restart is necessarily stale, not real-time truth. Without this,
+   * a device that was connected before a redeploy/crash shows
+   * "connected" in the admin console/app indefinitely, even while the
+   * physical hardware is powered off, until it happens to reconnect.
+   */
+  async resetStaleDeviceConnections(db) {
+    const col = db.collection('devices');
+    const snap = await col.get();
+    if (snap.empty) {
+      this.verifiedTables.add('devices');
+      return { exists: false, status: 'ready', reset: 0 };
+    }
+
+    const now = new Date().toISOString();
+    const staleOnline = snap.docs.filter(d => {
+      const data = d.data();
+      return data.connectionStatus === 'ONLINE' || data.online === true;
+    });
+
+    for (const doc of staleOnline) {
+      const data = doc.data();
+      await doc.ref.set({
+        connectionStatus: 'OFFLINE',
+        connection_status: 'OFFLINE',
+        online: false,
+        updatedAt: now
+      }, { merge: true });
+
+      // The plot's own valve object carries a denormalized copy of this
+      // device's online/connection state (written by handleDeviceStatus) -
+      // clear that too, or the admin console/app keeps showing "connected"
+      // for this plot even after the devices collection itself is fixed.
+      if (data.farmId && data.plotId) {
+        const plotRef = db.collection('farms').doc(data.farmId).collection('plots').doc(data.plotId);
+        const plotDoc = await plotRef.get().catch(() => null);
+        if (plotDoc?.exists) {
+          const valve = plotDoc.data()?.valve || {};
+          await plotRef.set({
+            valve: { ...valve, deviceOnline: false, connectionStatus: 'OFFLINE' },
+            updatedAt: now
+          }, { merge: true }).catch(() => {});
+        }
+      }
+    }
+
+    if (staleOnline.length > 0) {
+      console.log(`[SchemaManager] Reset ${staleOnline.length} device(s) to OFFLINE on boot (stale presence from before this restart).`);
+    }
+
+    this.verifiedTables.add('devices');
+    return { exists: true, status: 'ready', records: snap.size, reset: staleOnline.length };
   }
 
   /**

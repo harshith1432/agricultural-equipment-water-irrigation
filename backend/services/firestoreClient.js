@@ -10,9 +10,26 @@ import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+
+// Load env before FirestoreClient singleton instantiates (guards ESM import hoisting)
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 let adminApp = null;
 let adminFirestore = null;
+
+function normalizeDatabaseId(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed === '(default)') return '(default)';
+  if (/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$/.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error(`[FirestoreClient] Invalid Firestore databaseId: "${trimmed}"`);
+}
 
 export const ALLOWED_ROOT_COLLECTIONS = new Set([
   'farms',
@@ -148,9 +165,10 @@ async function loadFirebaseAdmin() {
 
 export class FirestoreClient {
   constructor() {
-    this.projectId = process.env.FIREBASE_PROJECT_ID || "water-irrigation-system-8aeeb";
-    this.apiKey = process.env.FIREBASE_API_KEY || "";
-    this.baseUrl = `https://firestore.googleapis.com/v1/projects/${this.projectId}/databases/(default)/documents`;
+    this.projectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "water-irrigation-system-8aeeb").trim();
+    this.databaseId = normalizeDatabaseId(process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID);
+    this.apiKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || "").trim();
+    this.baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(this.projectId)}/databases/${encodeURIComponent(this.databaseId)}/documents`;
     this.cachedToken = null;
     this.tokenExpiry = 0;
     this.isConnected = false;
@@ -167,6 +185,14 @@ export class FirestoreClient {
     return this.isConnected;
   }
 
+  connectWithApp(appModule, firestoreModule, options, providerLabel) {
+    const app = appModule.initializeApp(options);
+    this.adminDb = firestoreModule.getFirestore(app, this.databaseId);
+    this.isConnected = true;
+    this.authProvider = providerLabel;
+    return app;
+  }
+
   /**
    * Automatically initialize Firebase Admin SDK if service account credentials are provided
    */
@@ -177,16 +203,81 @@ export class FirestoreClient {
 
       const apps = appModule.getApps();
       if (apps.length > 0) {
-        this.adminDb = firestoreModule.getFirestore(apps[0]);
+        this.adminDb = firestoreModule.getFirestore(apps[0], this.databaseId);
         this.isConnected = true;
         this.authProvider = "Firebase Admin SDK";
         return;
       }
 
-      // 1. Check for local service-account JSON files on disk
+      // 1. Check for FIREBASE_SERVICE_ACCOUNT environment variable (JSON string or base64)
+      if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+        let credStr = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
+        let serviceAccount = null;
+        if (credStr.startsWith('{')) {
+          serviceAccount = JSON.parse(credStr);
+        } else {
+          const decoded = Buffer.from(credStr, 'base64').toString('utf-8');
+          serviceAccount = JSON.parse(decoded);
+        }
+        // The credential's own project_id is unambiguous and tamper-free -
+        // trust it over a separately-configured FIREBASE_PROJECT_ID env var,
+        // which is easy to forget to update in lockstep when switching
+        // Firebase projects (previously this.projectId's hardcoded fallback
+        // would silently win, leaving the app talking to the OLD project
+        // while authenticated with the NEW project's credentials).
+        if (serviceAccount.project_id && serviceAccount.project_id !== this.projectId) {
+          console.warn(`[FirestoreClient] FIREBASE_SERVICE_ACCOUNT belongs to project '${serviceAccount.project_id}', overriding configured FIREBASE_PROJECT_ID '${this.projectId}'.`);
+        }
+        this.projectId = serviceAccount.project_id || this.projectId;
+        this.baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(this.projectId)}/databases/${encodeURIComponent(this.databaseId)}/documents`;
+        this.connectWithApp(
+          appModule,
+          firestoreModule,
+          {
+            credential: appModule.cert(serviceAccount),
+            projectId: this.projectId
+          },
+          "Firebase Admin SDK (Service Account)"
+        );
+        console.log(`[FirestoreClient] Initialized Firebase Admin SDK for ${this.projectId}/${this.databaseId}`);
+        return;
+      }
+
+      // 2. Check for discrete environment variables
+      if (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
+        this.connectWithApp(
+          appModule,
+          firestoreModule,
+          {
+            credential: appModule.cert({
+              projectId: this.projectId,
+              clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+              privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
+            }),
+            projectId: this.projectId
+          },
+          "Firebase Admin SDK (Credentials)"
+        );
+        return;
+      }
+
+      // 3. Check for GOOGLE_APPLICATION_CREDENTIALS or local service-account JSON files on disk
+      const envCredPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+      const envCredResolved = envCredPath ? [
+        path.resolve(process.cwd(), envCredPath),
+        path.resolve(__dirname, '..', envCredPath)
+      ] : [];
       const possiblePaths = [
+        ...envCredResolved,
+        path.resolve(process.cwd(), `service-account-${this.projectId}.json`),
+        path.resolve(process.cwd(), `backend/service-account-${this.projectId}.json`),
+        path.resolve(process.cwd(), `credentials/service-account-${this.projectId}.json`),
+        path.resolve(__dirname, `../service-account-${this.projectId}.json`),
+        path.resolve(__dirname, `../../service-account-${this.projectId}.json`),
         path.resolve(process.cwd(), 'service-account.json'),
         path.resolve(process.cwd(), 'backend/service-account.json'),
+        path.resolve(__dirname, '../service-account.json'),
+        path.resolve(__dirname, '../../service-account.json'),
         path.resolve(process.cwd(), 'water-irrigation-system-8aeeb-firebase-adminsdk-fbsvc-0b4678c042.json'),
         path.resolve(process.cwd(), 'backend/water-irrigation-system-8aeeb-firebase-adminsdk-fbsvc-0b4678c042.json'),
         path.resolve(process.cwd(), 'credentials/water-irrigation-system-8aeeb-firebase-adminsdk-fbsvc-0b4678c042.json')
@@ -197,14 +288,25 @@ export class FirestoreClient {
           try {
             const raw = fs.readFileSync(p, 'utf8');
             const sa = JSON.parse(raw);
-            const app = appModule.initializeApp({
-              credential: appModule.cert(sa),
-              projectId: sa.project_id || this.projectId
-            });
-            this.adminDb = firestoreModule.getFirestore(app);
-            this.isConnected = true;
-            this.authProvider = `Firebase Admin SDK (${path.basename(p)})`;
-            console.log(`[FirestoreClient] Initialized Firebase Admin SDK from ${p}`);
+            // Trust the credential file's own project_id (see the matching
+            // comment in the FIREBASE_SERVICE_ACCOUNT branch above) rather
+            // than skipping a legitimate credential just because a separate
+            // FIREBASE_PROJECT_ID env var wasn't updated to match it.
+            if (sa.project_id && sa.project_id !== this.projectId) {
+              console.warn(`[FirestoreClient] ${path.basename(p)} belongs to project '${sa.project_id}', overriding configured FIREBASE_PROJECT_ID '${this.projectId}'.`);
+            }
+            this.projectId = sa.project_id || this.projectId;
+            this.baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(this.projectId)}/databases/${encodeURIComponent(this.databaseId)}/documents`;
+            this.connectWithApp(
+              appModule,
+              firestoreModule,
+              {
+                credential: appModule.cert(sa),
+                projectId: this.projectId
+              },
+              `Firebase Admin SDK (${path.basename(p)})`
+            );
+            console.log(`[FirestoreClient] Initialized Firebase Admin SDK (${this.projectId}/${this.databaseId}) from ${p}`);
             return;
           } catch (e) {
             console.warn(`[FirestoreClient] Failed to load local service account from ${p}:`, e.message);
@@ -212,52 +314,18 @@ export class FirestoreClient {
         }
       }
 
-      // Check for FIREBASE_SERVICE_ACCOUNT environment variable (JSON string or base64)
-      if (process.env.FIREBASE_SERVICE_ACCOUNT) {
-        let credStr = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
-        let serviceAccount = null;
-        if (credStr.startsWith('{')) {
-          serviceAccount = JSON.parse(credStr);
-        } else {
-          const decoded = Buffer.from(credStr, 'base64').toString('utf-8');
-          serviceAccount = JSON.parse(decoded);
-        }
-        const app = appModule.initializeApp({
-          credential: appModule.cert(serviceAccount),
-          projectId: serviceAccount.project_id || this.projectId
-        });
-        this.adminDb = firestoreModule.getFirestore(app);
-        this.isConnected = true;
-        this.authProvider = "Firebase Admin SDK (Service Account)";
-        console.log(`[FirestoreClient] Initialized Firebase Admin SDK for ${this.projectId}`);
-        return;
-      }
-
-      // Check for GOOGLE_APPLICATION_CREDENTIALS
-      if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        const app = appModule.initializeApp({
-          credential: appModule.applicationDefault(),
-          projectId: this.projectId
-        });
-        this.adminDb = firestoreModule.getFirestore(app);
-        this.isConnected = true;
-        this.authProvider = "Firebase Admin SDK (Application Default)";
-        console.log(`[FirestoreClient] Initialized Firebase Admin SDK via Application Default`);
-        return;
-      }
-
-      // Check for discrete environment variables
-      if (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
-        const app = appModule.initializeApp({
-          credential: appModule.cert({
-            projectId: this.projectId,
-            clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-            privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
-          })
-        });
-        this.adminDb = firestoreModule.getFirestore(app);
-        this.isConnected = true;
-        this.authProvider = "Firebase Admin SDK (Credentials)";
+      // 4. Fallback to Application Default Credentials
+      if (envCredPath) {
+        this.connectWithApp(
+          appModule,
+          firestoreModule,
+          {
+            credential: appModule.applicationDefault(),
+            projectId: this.projectId
+          },
+          "Firebase Admin SDK (Application Default)"
+        );
+        console.log(`[FirestoreClient] Initialized Firebase Admin SDK (${this.projectId}/${this.databaseId}) via Application Default`);
         return;
       }
     } catch (err) {
@@ -325,7 +393,7 @@ export class FirestoreClient {
 
     const cleanPath = segments.map(s => encodeURIComponent(s)).join('/');
     const FIRESTORE_ORIGIN = 'https://firestore.googleapis.com';
-    const basePath = `/v1/projects/${encodeURIComponent(this.projectId)}/databases/(default)/documents/${cleanPath}`;
+    const basePath = `/v1/projects/${encodeURIComponent(this.projectId)}/databases/${encodeURIComponent(this.databaseId)}/documents/${cleanPath}`;
     const safeUrl = new URL(basePath, FIRESTORE_ORIGIN);
     if (safeUrl.origin !== FIRESTORE_ORIGIN) {
       return null;
@@ -638,6 +706,7 @@ export class FirestoreClient {
       latencyMs,
       mode,
       projectId: this.projectId,
+      databaseId: this.databaseId,
       authProvider: this.authProvider
     };
   }

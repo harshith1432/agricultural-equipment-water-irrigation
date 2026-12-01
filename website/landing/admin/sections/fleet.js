@@ -361,12 +361,54 @@ async function openAssignDeviceModal(device, onDone) {
     return;
   }
 
+  // state.farms is only ever the first 50 (the global cache caps its own
+  // query at 50) - fine for the scope selector, but not enough to reliably
+  // find one specific farm once there are more tenants than that. This
+  // search box queries the backend directly instead of relying on that cache.
+  const farmSearchIn = el('input', {
+    type: 'search',
+    id: 'assignFarmSearch',
+    placeholder: 'Search farm by name or ID…',
+    autocomplete: 'off'
+  });
   const farmIn = el('select', { id: 'assignFarmSelect', required: true },
     state.farms.map(f => el('option', { value: f.id, selected: (device.assignedFarmId || state.scopeFarmId || state.farms[0]?.id) === f.id }, `${f.name} (${f.id})`))
   );
   const plotIn = el('select', { id: 'assignPlotSelect', required: true });
   const gateIn = el('input', { type: 'text', id: 'assignGateIn', value: device.gateId || '', placeholder: 'Optional override e.g. G1' });
   const saveBtn = el('button', { type: 'submit', className: 'btn btn-primary' }, 'Assign device');
+
+  let farmSearchTimer = null;
+  farmSearchIn.addEventListener('input', () => {
+    clearTimeout(farmSearchTimer);
+    const term = farmSearchIn.value.trim();
+    farmSearchTimer = setTimeout(async () => {
+      let matches;
+      if (!term) {
+        matches = state.farms;
+      } else {
+        try {
+          const res = await apiRequest('/api/admin/farms', { query: { search: term, limit: 25 } });
+          matches = res.farms || [];
+        } catch {
+          matches = [];
+        }
+      }
+      clear(farmIn);
+      if (matches.length === 0) {
+        farmIn.appendChild(el('option', { value: '' }, 'No matching farms'));
+        clear(plotIn);
+        return;
+      }
+      const prevValue = farmIn.value;
+      for (const f of matches) {
+        farmIn.appendChild(el('option', { value: f.id, selected: f.id === prevValue }, `${f.name} (${f.id})`));
+      }
+      if (!matches.some(f => f.id === prevValue)) {
+        await populatePlots(farmIn.value);
+      }
+    }, 250);
+  });
 
   async function populatePlots(farmId) {
     clear(plotIn);
@@ -395,6 +437,7 @@ async function openAssignDeviceModal(device, onDone) {
 
   const form = el('form', { className: 'stack-form' },
     el('p', { className: 'mono-meta' }, `Binding hardware ${device.deviceId} without reflashing firmware.`),
+    el('div', { className: 'field' }, el('label', { for: 'assignFarmSearch' }, 'Find farm'), farmSearchIn),
     el('div', { className: 'field' }, el('label', { for: 'assignFarmSelect' }, 'Farm tenant'), farmIn),
     el('div', { className: 'field' }, el('label', { for: 'assignPlotSelect' }, 'Target plot / zone'), plotIn),
     el('div', { className: 'field' }, el('label', { for: 'assignGateIn' }, 'Gate ID (optional)'), gateIn),
