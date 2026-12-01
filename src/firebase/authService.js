@@ -1650,13 +1650,28 @@ class AuthService {
 
     let firestoreSuccess = false;
     if (targetDocRef) {
+      // A 800ms race against setDoc() used to resolve as "success" the
+      // instant the timeout elapsed, whether or not the write had actually
+      // landed - on a slow/cold mobile connection this silently reported
+      // registration as done while the Firestore write was still in flight
+      // (or later failed with nothing listening for that rejection). Now
+      // the timeout is just a generous upper bound on how long we wait
+      // before giving up on this attempt - firestoreSuccess only becomes
+      // true when the write itself actually resolves first.
+      const writePromise = setDoc(targetDocRef, profileData, { merge: true });
       try {
         await Promise.race([
-          setDoc(targetDocRef, profileData, { merge: true }),
-          new Promise(r => setTimeout(r, 800))
+          writePromise.then(() => { firestoreSuccess = true; }),
+          new Promise(r => setTimeout(r, 8000))
         ]);
-        console.log(`[AuthService] Saved/merged Firestore profile for user: ${targetUid}`);
-        firestoreSuccess = true;
+        if (firestoreSuccess) {
+          console.log(`[AuthService] Saved/merged Firestore profile for user: ${targetUid}`);
+        } else {
+          console.warn(`[AuthService] Firestore profile write for ${targetUid} still pending after 8s - continuing in background.`);
+          writePromise
+            .then(() => console.log(`[AuthService] Delayed Firestore profile write for ${targetUid} completed.`))
+            .catch((err) => console.warn('[AuthService] Delayed Firestore profile write failed:', err.message));
+        }
       } catch (err) {
         console.warn("[AuthService] Firestore user profile sync note:", err.message);
       }
@@ -1771,10 +1786,18 @@ class AuthService {
 
     const uniqueUrls = [...new Set(targetUrls)];
 
-    // Parallel fetch with fast 1200ms timeout so UI is never blocked
+    // This whole function is already fire-and-forget (caller does
+    // .catch() and never awaits its result for the UI), so there is no
+    // responsiveness cost to a generous timeout here - and there needs to
+    // be one: the production backend is a Render free-tier instance that
+    // spins down after ~15 minutes of inactivity and can take 30-50s to
+    // wake back up on the next request. The previous 1200ms abort fired
+    // long before a cold instance could ever respond, so a real phone's
+    // registration sync to the live backend was failing silently on
+    // essentially every request after idle periods.
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timeoutId = controller ? setTimeout(() => controller.abort(), 1200) : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), 45000) : null;
       const requests = uniqueUrls.map(baseUrl =>
         fetch(`${baseUrl}/api/auth/sync-user`, {
           method: 'POST',
