@@ -100,6 +100,7 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
     const { configured, valid } = await adminCredentials.syncAndVerify(username, password);
     const cleanUser = String(username || '').trim();
     const ipAddress = req.ip || req.headers['x-forwarded-for'] || null;
+    const userAgent = req.headers['user-agent'] || null;
 
     if (!configured) {
       return res.status(503).json({
@@ -115,7 +116,8 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
         severity: 'WARN',
         action: 'ADMIN_LOGIN_FAILED',
         actor: cleanUser || 'unknown',
-        ipAddress
+        ipAddress,
+        userAgent
       }).catch(() => {});
       return res.status(401).json({
         ok: false,
@@ -128,13 +130,16 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
     // handing back the shared static ENTERPRISE_API_SECRET (OWASP A02/A07) -
     // that secret remains reserved for machine-to-machine callers (ESP32
     // fleet, mobile background sync) that can't do an interactive login.
-    const { token, expiresAt } = await adminSessionStore.create(cleanUser);
+    const { token, sessionId, expiresAt } = await adminSessionStore.create(cleanUser, { ipAddress, userAgent });
     adminConsoleService.writeAuditLog({
       category: 'AUTH',
       severity: 'INFO',
       action: 'ADMIN_LOGIN_SUCCESS',
       actor: cleanUser,
-      ipAddress
+      actorRole: 'superadmin',
+      targetId: sessionId,
+      ipAddress,
+      userAgent
     }).catch(() => {});
 
     return res.status(200).json({
@@ -167,6 +172,13 @@ router.use('/admin', adminBurstLimiter, adminLimiter, authenticate);
 router.post('/admin/logout', (req, res) => {
   if (req.sessionToken) {
     adminSessionStore.revoke(req.sessionToken);
+    adminConsoleService.writeAuditLog({
+      category: 'AUTH',
+      severity: 'INFO',
+      action: 'ADMIN_LOGOUT',
+      actor: getActor(req),
+      ipAddress: req.ip || req.headers['x-forwarded-for'] || null
+    }).catch(() => {});
   }
   res.status(200).json({ ok: true, success: true });
 });
@@ -938,9 +950,13 @@ router.get('/admin/audit-logs', requireAdmin, asyncHandler(async (req, res) => {
     actor: req.query.actor || null,
     farmId: req.query.farmId || null,
     search: req.query.search || null,
+    status: req.query.status || null,
+    riskLevel: req.query.riskLevel || null,
+    since: req.query.since || null,
     limit: isCsv ? (req.query.limit || 1000) : req.query.limit,
     offset: req.query.offset,
-    before: req.query.before || null
+    before: req.query.before || null,
+    includeStats: req.query.includeStats === 'true'
   });
 
   if (isCsv) {
@@ -961,6 +977,42 @@ router.get('/admin/audit-logs', requireAdmin, asyncHandler(async (req, res) => {
   }
 
   return res.status(200).json({ success: true, ...result });
+}));
+
+/**
+ * Destructive/sensitive - restricted to superadmin (same bar as the
+ * killswitch), unlike the read-only audit-log/session-list endpoints above
+ * which any admin can view.
+ */
+router.post('/admin/audit-logs/purge', requireRole(['superadmin']), asyncHandler(async (req, res) => {
+  const ipAddress = req.ip || req.headers['x-forwarded-for'] || null;
+  const result = await adminConsoleService.purgeAuditLogs({
+    olderThanDays: req.body?.olderThanDays,
+    actor: getActor(req),
+    ipAddress
+  });
+  return res.status(200).json({ ok: true, success: true, ...result });
+}));
+
+router.get('/admin/sessions', requireAdmin, asyncHandler(async (req, res) => {
+  const sessions = await adminSessionStore.listActive();
+  return res.status(200).json({ ok: true, success: true, sessions, data: sessions, count: sessions.length });
+}));
+
+router.post('/admin/sessions/:sessionId/terminate', requireRole(['superadmin']), asyncHandler(async (req, res) => {
+  const revoked = await adminSessionStore.revokeBySessionId(req.params.sessionId);
+  if (!revoked) {
+    return res.status(404).json({ ok: false, success: false, error: `Session '${req.params.sessionId}' not found or already expired.` });
+  }
+  adminConsoleService.writeAuditLog({
+    category: 'AUTH',
+    severity: 'WARN',
+    action: 'ADMIN_SESSION_TERMINATED',
+    actor: getActor(req),
+    targetId: req.params.sessionId,
+    ipAddress: req.ip || req.headers['x-forwarded-for'] || null
+  }).catch(() => {});
+  return res.status(200).json({ ok: true, success: true, sessionId: req.params.sessionId });
 }));
 
 // ===========================================================================

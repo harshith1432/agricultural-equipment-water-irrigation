@@ -1316,6 +1316,164 @@ fieldset.field-group legend {
 }
 
 /* ==========================================================================
+   Standalone Stat Cards (Audit Logs KPI row) - distinct from .kpi-strip:
+   separated cards with their own radius + a per-card accent top bar, set
+   via --card-accent, instead of a single joined strip.
+   ========================================================================== */
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-4);
+  margin-block-end: var(--space-6);
+}
+
+@media (max-width: 1200px) {
+  .stat-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .stat-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat-card {
+  --card-accent: var(--accent-ink);
+  position: relative;
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.stat-card::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 0;
+  block-size: 3px;
+  background: var(--card-accent);
+}
+
+.stat-card:hover,
+.stat-card:focus-visible {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--shadow-float);
+}
+
+.stat-card[aria-pressed="true"] {
+  border-color: var(--card-accent);
+}
+
+.stat-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 30px;
+  block-size: 30px;
+  border-radius: var(--radius-control);
+  color: var(--card-accent);
+  background: color-mix(in srgb, var(--card-accent) 14%, transparent);
+}
+
+.stat-card-value {
+  font-size: 1.5rem;
+  font-weight: 500;
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+
+.stat-card-label {
+  font-size: 0.78125rem;
+  color: var(--text-secondary);
+}
+
+/* ==========================================================================
+   State Modification Diff Table (Past vs Current) + Session Chronology
+   ========================================================================== */
+.diff-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+  margin-block-end: var(--space-4);
+}
+
+.diff-table-wrap table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.diff-table-wrap th {
+  text-align: start;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  border-block-end: 1px solid var(--hairline);
+}
+
+.diff-table-wrap td {
+  padding: var(--space-2) var(--space-3);
+  border-block-end: 1px solid var(--hairline);
+  vertical-align: top;
+  font-family: var(--font-mono);
+}
+
+.diff-table-wrap tr:last-child td {
+  border-block-end: none;
+}
+
+.diff-cell-old {
+  background: color-mix(in srgb, var(--critical) 10%, transparent);
+  color: var(--critical);
+}
+
+.diff-cell-new {
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+  color: var(--ok);
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.timeline-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.timeline-dot {
+  flex: none;
+  margin-block-start: 5px;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--accent-ink);
+}
+
+.timeline-time {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  min-inline-size: 72px;
+}
+
+/* ==========================================================================
    Sub-Tabs (ARIA tablist, shape + color indicator)
    ========================================================================== */
 .tablist {

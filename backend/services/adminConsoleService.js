@@ -24,11 +24,14 @@ import { firestoreClient } from './firestoreClient.js';
 import { enterpriseStore, VALID_ROLES, ROLE_PERMISSIONS } from './enterpriseStore.js';
 import { centralStorage } from './centralStorage.js';
 import { weatherService } from './weatherService.js';
+import { adminSessionStore } from './adminSessionStore.js';
+import { resolveLocations, formatLocation } from './geoIpService.js';
 
 export const adminEvents = new EventEmitter();
 adminEvents.setMaxListeners(100);
 
 const DEVICE_ONLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes
+const AUDIT_LOG_RETENTION_DAYS = 2555; // ~7 years - standard compliance retention window
 
 const DEFAULT_SETTINGS = {
   overpressureMaxBar: 3.2,
@@ -308,14 +311,68 @@ function normalizeSpectralSummary(s) {
   };
 }
 
+function auditIntegrityPayload(r) {
+  return JSON.stringify({
+    category: r.category, severity: r.severity, action: r.action, actor: r.actor,
+    actorUid: r.actorUid, farmId: r.farmId, targetId: r.targetId,
+    oldState: r.oldState, newState: r.newState, reason: r.reason,
+    ipAddress: r.ipAddress, timestamp: r.timestamp
+  });
+}
+
+function deriveRiskLevel(severity) {
+  const s = String(severity || '').toUpperCase();
+  if (s === 'CRITICAL') return 'High';
+  if (s === 'WARN') return 'Medium';
+  return 'Low';
+}
+
+function deriveAuditStatus(action, severity) {
+  const a = String(action || '').toUpperCase();
+  if (a.includes('FAILED') || a.includes('DENIED') || a.includes('BLOCKED') || a.includes('REJECTED')) return 'FAILED';
+  if (String(severity || '').toUpperCase() === 'CRITICAL') return 'ALERT';
+  return 'SUCCESS';
+}
+
+/**
+ * Minimal dependency-free User-Agent parse - just enough to show a
+ * "Windows · Chrome" style device/OS label and Desktop/Mobile/Tablet
+ * classification in the Audit Logs UI. Not a general-purpose UA library.
+ */
+function parseUserAgent(ua) {
+  if (!ua) return { device: null, label: null };
+  const isTablet = /iPad|Tablet/i.test(ua);
+  const isMobile = !isTablet && /Mobile|Android|iPhone/i.test(ua);
+  const device = isTablet ? 'Tablet' : (isMobile ? 'Mobile' : 'Desktop');
+
+  let os = 'Unknown OS';
+  if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iOS/i.test(ua)) os = 'iOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Unknown';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  return { device, label: `${os} · ${browser}` };
+}
+
 function normalizeAuditLogRecord(l) {
-  return {
+  const category = l.category || 'SYSTEM';
+  const severity = l.severity || 'INFO';
+  const action = l.action || 'OPERATION';
+  const record = {
     id: l.id,
-    category: l.category || 'SYSTEM',
-    severity: l.severity || 'INFO',
-    action: l.action || 'OPERATION',
+    category,
+    severity,
+    action,
     actor: l.actor || l.operatorId || 'SYSTEM',
     actorUid: l.actorUid || null,
+    actorRole: l.actorRole || null,
     farmId: l.farmId || null,
     targetId: l.targetId || null,
     oldState: l.oldState !== undefined ? l.oldState : null,
@@ -323,8 +380,20 @@ function normalizeAuditLogRecord(l) {
     reason: l.reason || l.details || null,
     details: l.details || null,
     ipAddress: l.ipAddress || null,
-    timestamp: toIso(l.timestamp || l.createdAt)
+    userAgent: l.userAgent || null,
+    timestamp: toIso(l.timestamp || l.createdAt),
+    riskLevel: deriveRiskLevel(severity),
+    status: deriveAuditStatus(action, severity)
   };
+  // Immutability/tamper-evidence: records written before this hash existed
+  // show integrityVerified: null ("unverified", not "tampered") rather than
+  // a false "verified" claim.
+  if (l.integrityHash) {
+    record.integrityVerified = crypto.createHash('sha256').update(auditIntegrityPayload(record)).digest('hex') === l.integrityHash;
+  } else {
+    record.integrityVerified = null;
+  }
+  return record;
 }
 
 function buildWaterAccountingPayload(logs, farms, window = '30d', farmId = null) {
@@ -423,12 +492,14 @@ export class AdminConsoleService {
     action = 'OPERATION',
     actor = 'superadmin_console',
     actorUid = null,
+    actorRole = null,
     farmId = null,
     targetId = null,
     oldState = null,
     newState = null,
     reason = null,
-    ipAddress = null
+    ipAddress = null,
+    userAgent = null
   } = {}) {
     const actorInfo = normalizeActor(actor);
     const id = secureId('audit');
@@ -441,6 +512,7 @@ export class AdminConsoleService {
       action,
       actor: actorInfo.actorLabel,
       actorUid: actorUid || actorInfo.actorUid,
+      actorRole: actorRole || (typeof actor === 'object' ? actor?.role : null) || null,
       farmId: farmId || null,
       targetId: targetId || null,
       oldState: oldState !== undefined ? oldState : null,
@@ -448,8 +520,13 @@ export class AdminConsoleService {
       reason: reason || null,
       details: reason || null,
       ipAddress: ipAddress || null,
+      userAgent: userAgent || null,
       timestamp
     };
+    // Tamper-evidence: a SHA-256 over the immutable fields, verified again on
+    // every read (see normalizeAuditLogRecord) so the UI can honestly show
+    // whether a given row still matches what was originally written.
+    record.integrityHash = crypto.createHash('sha256').update(auditIntegrityPayload(record)).digest('hex');
 
     await firestoreClient.setDocument(`audit_logs/${id}`, record, { merge: false });
 
@@ -470,9 +547,13 @@ export class AdminConsoleService {
     actor = null,
     farmId = null,
     search = null,
+    status = null,
+    riskLevel = null,
+    since = null,
     limit = 20,
     offset = 0,
-    before = null
+    before = null,
+    includeStats = false
   } = {}) {
     const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 1000);
     const parsedOffset = Math.max(Number(offset) || 0, 0);
@@ -537,23 +618,99 @@ export class AdminConsoleService {
         logs = logs.filter(l => toMillis(l.timestamp) < beforeMs);
       }
     }
+    if (since) {
+      const sinceMs = toMillis(since);
+      if (sinceMs > 0) {
+        logs = logs.filter(l => toMillis(l.timestamp) >= sinceMs);
+      }
+    }
+    if (status) {
+      const st = String(status).toUpperCase();
+      logs = logs.filter(l => l.status === st);
+    }
+    if (riskLevel) {
+      const rl = String(riskLevel).toLowerCase();
+      logs = logs.filter(l => String(l.riskLevel || '').toLowerCase() === rl);
+    }
 
     const total = logs.length;
     const page = logs.slice(parsedOffset, parsedOffset + parsedLimit);
     const last = page[page.length - 1];
 
+    // Resolve geo-location + device label only for the page actually being
+    // returned (not the whole filtered set) - geolocation is a per-IP
+    // network call, so bounding it to ~1000 rows max keeps this cheap.
+    const ipLocations = await resolveLocations(page.map(l => l.ipAddress));
+    const enrichedPage = page.map(l => {
+      const ua = parseUserAgent(l.userAgent);
+      return {
+        ...l,
+        location: l.ipAddress ? formatLocation(ipLocations.get(l.ipAddress)) : null,
+        device: ua.device,
+        deviceLabel: ua.label
+      };
+    });
+
+    let stats = null;
+    if (includeStats) {
+      const [totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions] = await Promise.all([
+        firestoreClient.countCollection('audit_logs'),
+        firestoreClient.countCollection('audit_logs', [['severity', '==', 'CRITICAL']]),
+        firestoreClient.countCollection('audit_logs', [['severity', '==', 'WARN']]),
+        firestoreClient.countCollection('audit_logs', [['oldState', '!=', null]]),
+        adminSessionStore.listActive().then(s => s.length)
+      ]);
+      stats = { totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions };
+    }
+
     return {
       ok: true,
-      logs: page,
-      data: page,
-      count: page.length,
+      logs: enrichedPage,
+      data: enrichedPage,
+      count: enrichedPage.length,
       total,
       totalMatching: total,
       limit: parsedLimit,
       offset: parsedOffset,
       hasMore: parsedOffset + page.length < total,
-      nextCursor: last ? last.timestamp : null
+      nextCursor: last ? last.timestamp : null,
+      stats
     };
+  }
+
+  /**
+   * Deletes audit_logs older than the retention window. Bounded to one
+   * pass of up to 2000 matching docs per call (an admin can click Purge
+   * again for a further batch) rather than attempting an unbounded delete
+   * in a single request.
+   */
+  async purgeAuditLogs({ olderThanDays = AUDIT_LOG_RETENTION_DAYS, actor = 'superadmin_console', ipAddress = null } = {}) {
+    const cutoffMs = Date.now() - Math.max(Number(olderThanDays) || AUDIT_LOG_RETENTION_DAYS, 1) * 24 * 60 * 60 * 1000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+
+    const page = await firestoreClient.queryPage('audit_logs', {
+      orderByField: 'timestamp',
+      direction: 'asc',
+      limit: 2000,
+      whereClauses: [['timestamp', '<', cutoffIso]]
+    });
+    const toDelete = page?.docs || [];
+
+    await Promise.all(toDelete.map(d => firestoreClient.deleteDocument(`audit_logs/${d.id}`)));
+
+    const deletedIds = new Set(toDelete.map(d => d.id));
+    enterpriseStore.auditLogs = enterpriseStore.auditLogs.filter(l => !deletedIds.has(l.id));
+
+    await this.writeAuditLog({
+      category: 'SYSTEM',
+      severity: 'WARN',
+      action: 'AUDIT_LOG_PURGE',
+      actor,
+      ipAddress,
+      reason: `Purged ${toDelete.length} audit log(s) older than ${olderThanDays} days (before ${cutoffIso})`
+    });
+
+    return { purged: toDelete.length, cutoffIso, retentionDays: Number(olderThanDays) || AUDIT_LOG_RETENTION_DAYS };
   }
 
   // =========================================================================
@@ -976,7 +1133,11 @@ export class AdminConsoleService {
       : (weatherService.failureCount > 0 ? 'DEGRADED' : 'OPERATIONAL');
 
     return {
-      ok: firestoreProbe.ok,
+      // Named firestoreHealthy (not "ok") so this domain flag never collides
+      // with apiRequest()'s generic `data.ok === false` => "request failed"
+      // envelope check on the frontend - a degraded probe is valid data to
+      // display, not a failed API call.
+      firestoreHealthy: firestoreProbe.ok,
       status: firestoreProbe.ok ? 'HEALTHY' : 'DEGRADED',
       uptimeSeconds: Math.floor(process.uptime()),
       memoryMb: Math.round((process.memoryUsage().heapUsed / 1024 / 1024) * 10) / 10,

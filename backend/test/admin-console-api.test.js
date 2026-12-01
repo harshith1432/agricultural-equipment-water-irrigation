@@ -469,7 +469,7 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
   it('GET /api/admin/system-health & GET/PUT /api/admin/settings work without leaking secrets', async () => {
     const health = await request('GET', '/api/admin/system-health');
     assert.equal(health.status, 200);
-    assert.equal(health.body.ok, true);
+    assert.equal(typeof health.body.firestoreHealthy, 'boolean');
     assert.equal(typeof health.body.sseClients, 'number');
     assert.equal('passwordHash' in health.body.adminCredentials, false);
     assert.equal('passwordSalt' in health.body.adminCredentials, false);

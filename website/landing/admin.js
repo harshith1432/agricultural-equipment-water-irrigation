@@ -49,6 +49,7 @@ const sectionModuleLoaders = {
   irrigation: () => import('./admin/sections/irrigation.js'),
   agronomy: () => import('./admin/sections/agronomy.js'),
   safety: () => import('./admin/sections/safety.js'),
+  auditlogs: () => import('./admin/sections/auditlogs.js'),
   commercial: () => import('./admin/sections/commercial.js'),
   system: () => import('./admin/sections/system.js')
 };
@@ -88,7 +89,11 @@ const SECTION_META = {
   },
   safety: {
     title: 'Hydraulic Safety',
-    subtitle: 'Emergency killswitch blast radius control, safety incident triage, and immutable audit logs.'
+    subtitle: 'Emergency killswitch blast radius control and safety incident triage.'
+  },
+  auditlogs: {
+    title: 'Audit Logs',
+    subtitle: 'Security logs and administrative action history.'
   },
   commercial: {
     title: 'Commercial & Support',
@@ -364,6 +369,7 @@ const sectionRenderers = {
   irrigation: async (c) => (await getSectionModule('irrigation')).renderIrrigationSection(c),
   agronomy: async (c) => (await getSectionModule('agronomy')).renderAgronomySection(c),
   safety: async (c) => (await getSectionModule('safety')).renderSafetySection(c, { onOpenKillswitchModal: openKillswitchModal }),
+  auditlogs: async (c) => (await getSectionModule('auditlogs')).renderAuditLogsSection(c),
   commercial: async (c) => (await getSectionModule('commercial')).renderCommercialSection(c),
   system: async (c) => (await getSectionModule('system')).renderSystemSection(c)
 };

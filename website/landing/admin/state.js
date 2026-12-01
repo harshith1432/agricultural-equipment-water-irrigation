@@ -12,6 +12,7 @@ export const state = {
     irrigation: 'zones',
     agronomy: 'spectral',
     safety: 'killswitch',
+    auditlogs: 'activity',
     commercial: 'plans',
     system: 'ota'
   },

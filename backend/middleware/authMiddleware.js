@@ -93,6 +93,13 @@ export async function authenticate(req, res, next) {
       if (sessionRecord) {
         authenticatedUser = {
           uid: 'usr_exec_001',
+          // Attach the logged-in username/email from the session record so
+          // writeAuditLog() attributes actions taken during this session to
+          // the real admin, not a generic 'usr_exec_001' placeholder.
+          email: sessionRecord.username && sessionRecord.username.includes('@')
+            ? sessionRecord.username.toLowerCase()
+            : undefined,
+          name: sessionRecord.username || undefined,
           role: 'superadmin',
           title: 'Executive CEO & Chief Architect',
           assignedFarms: ['*']
