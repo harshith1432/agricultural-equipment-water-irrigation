@@ -390,17 +390,30 @@ service cloud.firestore {
 
     function isValidPlot(data) {
       return data.keys().hasAll(['crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors']) &&
-             data.keys().hasOnly(['crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors', 'updatedAt', 'name', 'createdAt']) &&
+             data.keys().hasOnly([
+               'crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors',
+               'updatedAt', 'name', 'createdAt', 'plantAgeDays', 'totalCycleDays', 'daysToHarvest',
+               'areaHa', 'projectedYieldTons', 'currentHeightCm', 'growthRateData'
+             ]) &&
              data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 100 &&
              data.stage is string && data.stage.size() >= 1 && data.stage.size() <= 100 &&
-             data.plotNumber is int && data.plotNumber >= 1 && data.plotNumber <= 6 &&
+             // A real farmer adds as many valves/zones as their plumbing has -- this is not
+             // capped to the original 6-zone demo farm's layout.
+             data.plotNumber is int && data.plotNumber >= 1 && data.plotNumber <= 1000 &&
              data.targetVwcMin is number && data.targetVwcMin >= 0.0 && data.targetVwcMin <= 100.0 &&
              data.targetVwcMax is number && data.targetVwcMax >= data.targetVwcMin && data.targetVwcMax <= 100.0 &&
              isValidValve(data.valve) &&
              data.soilSensors is list && data.soilSensors.size() <= 10 &&
              (!('updatedAt' in data) || data.updatedAt is timestamp) &&
              (!('name' in data) || (data.name is string && data.name.size() <= 100)) &&
-             (!('createdAt' in data) || data.createdAt is timestamp);
+             (!('createdAt' in data) || data.createdAt is timestamp) &&
+             (!('plantAgeDays' in data) || (data.plantAgeDays is number && data.plantAgeDays >= 0 && data.plantAgeDays <= 3650)) &&
+             (!('totalCycleDays' in data) || (data.totalCycleDays is number && data.totalCycleDays >= 0 && data.totalCycleDays <= 3650)) &&
+             (!('daysToHarvest' in data) || (data.daysToHarvest is number && data.daysToHarvest >= 0 && data.daysToHarvest <= 3650)) &&
+             (!('areaHa' in data) || (data.areaHa is number && data.areaHa >= 0.0 && data.areaHa <= 100000.0)) &&
+             (!('projectedYieldTons' in data) || (data.projectedYieldTons is number && data.projectedYieldTons >= 0.0 && data.projectedYieldTons <= 1000000.0)) &&
+             (!('currentHeightCm' in data) || (data.currentHeightCm is number && data.currentHeightCm >= 0.0 && data.currentHeightCm <= 10000.0)) &&
+             (!('growthRateData' in data) || (data.growthRateData is list && data.growthRateData.size() <= 50));
     }
 
     // Leaf Scan Validator
@@ -490,7 +503,7 @@ service cloud.firestore {
              (data.role in [
                'superadmin', 'farm_owner', 'agronomist', 'field_operator',
                'SuperAdmin', 'Farm Owner', 'Agronomist', 'Field Operator', 'Field Tech',
-               'Viewer', 'Technician'
+               'Viewer', 'Technician', 'Farmer'
              ]) &&
              (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 100)) &&
