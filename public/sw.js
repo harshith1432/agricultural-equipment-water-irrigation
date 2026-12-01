@@ -1,4 +1,4 @@
-const CACHE_NAME = 'agrispectra-v1';
+const CACHE_NAME = 'agrispectra-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -48,35 +48,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first, cache-as-fallback. The previous stale-while-revalidate
+  // strategy served whatever was already cached FIRST and only refreshed
+  // the cache in the background for the *next* load -- so once a build was
+  // cached once, every later real code fix (including bundled JS logic
+  // fixes, not just assets) kept silently serving the old version forever,
+  // surviving even full app reinstalls, since Cache Storage persists across
+  // those. Always try the network first so a fix actually reaches the
+  // device the moment it's online, and only fall back to cache offline.
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Fetch in background to update cache (stale-while-revalidate)
-        fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, networkResponse.clone());
-            });
-          }
-        }).catch(() => {
-          // Offline fallback
-        });
-        return cachedResponse;
-      }
-
-      return fetch(event.request).then((networkResponse) => {
-        if (!networkResponse || networkResponse.status !== 200 || networkResponse.type !== 'basic') {
-          return networkResponse;
-        }
-
+    fetch(event.request).then((networkResponse) => {
+      if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
         const responseToCache = networkResponse.clone();
         caches.open(CACHE_NAME).then((cache) => {
           cache.put(event.request, responseToCache);
         });
-
-        return networkResponse;
-      }).catch(() => {
-        // Return offline page/index if HTML requested
+      }
+      return networkResponse;
+    }).catch(() => {
+      return caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
         if (event.request.headers.get('accept')?.includes('text/html')) {
           return caches.match('/index.html');
         }
