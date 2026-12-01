@@ -87,14 +87,12 @@ export function verifyDeviceToken(rawToken, deviceRecord) {
     }
   }
 
-  // Legacy devices registered before the PBKDF2 upgrade still have a
-  // sha256$ hash stored - verify against that algorithm directly rather
-  // than via hashDeviceToken() (which now always produces a freshly-salted
-  // pbkdf2$ string and would never match an old record).
-  if (typeof storedHash === 'string' && storedHash.startsWith('sha256$')) {
-    const candidateHash = `sha256$${crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex')}`;
-    return timingSafeHexEqual(candidateHash, storedHash);
-  }
+  // Note: there is deliberately no fallback here for the pre-PBKDF2
+  // sha256$ hash format - verifying against it would mean permanently
+  // keeping a plain-SHA-256 comparison path in the codebase. Any device
+  // still holding one needs its key rotated once via the admin console
+  // (POST /api/admin/devices/:deviceId/rotate-key), which is a one-time,
+  // low-cost migration given the size of the fleet.
 
   // Legacy fallback only if an unmigrated Firestore document predates deviceTokenHash
   if (typeof deviceRecord.authToken === 'string' && deviceRecord.authToken.length >= 16) {
