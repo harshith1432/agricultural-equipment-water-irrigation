@@ -382,7 +382,6 @@ async function openAssignDeviceModal(device, onDone) {
     state.farms.map(f => el('option', { value: f.id, selected: (device.assignedFarmId || state.scopeFarmId || state.farms[0]?.id) === f.id }, farmOptionLabel(f)))
   );
   const plotIn = el('select', { id: 'assignPlotSelect', required: true });
-  const gateIn = el('input', { type: 'text', id: 'assignGateIn', value: device.gateId || '', placeholder: 'Optional override e.g. G1' });
   const saveBtn = el('button', { type: 'submit', className: 'btn btn-primary' }, 'Assign device');
 
   let farmSearchTimer = null;
@@ -425,7 +424,7 @@ async function openAssignDeviceModal(device, onDone) {
       const plots = res.plots || [];
       clear(plotIn);
       if (plots.length === 0) {
-        plotIn.appendChild(el('option', { value: '' }, 'No plots in this farm'));
+        plotIn.appendChild(el('option', { value: '' }, 'This farmer has not created any valves yet'));
       } else {
         for (const p of plots) {
           plotIn.appendChild(el('option', {
@@ -442,12 +441,18 @@ async function openAssignDeviceModal(device, onDone) {
 
   farmIn.addEventListener('change', () => populatePlots(farmIn.value));
 
+  // Exactly two things to decide here: which farm, and which of that
+  // farmer's own valves. The search box is just how you narrow the farm
+  // dropdown down (not a separate decision), and gate ID always comes from
+  // the selected valve itself, so neither gets its own field anymore.
   const form = el('form', { className: 'stack-form' },
     el('p', { className: 'mono-meta' }, `Binding hardware ${device.deviceId} without reflashing firmware.`),
-    el('div', { className: 'field' }, el('label', { for: 'assignFarmSearch' }, 'Find farm'), farmSearchIn),
-    el('div', { className: 'field' }, el('label', { for: 'assignFarmSelect' }, 'Farm tenant'), farmIn),
-    el('div', { className: 'field' }, el('label', { for: 'assignPlotSelect' }, 'Target plot / zone'), plotIn),
-    el('div', { className: 'field' }, el('label', { for: 'assignGateIn' }, 'Gate ID (optional)'), gateIn),
+    el('div', { className: 'field' },
+      el('label', { for: 'assignFarmSearch' }, 'Farm'),
+      farmSearchIn,
+      farmIn
+    ),
+    el('div', { className: 'field' }, el('label', { for: 'assignPlotSelect' }, 'Valve'), plotIn),
     errBox,
     el('div', { className: 'modal-footer' },
       el('button', { type: 'button', className: 'btn btn-outline', onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
@@ -459,7 +464,7 @@ async function openAssignDeviceModal(device, onDone) {
     e.preventDefault();
     errBox.hidden = true;
     if (!farmIn.value || !plotIn.value) {
-      errBox.textContent = 'Select both a farm and a plot.';
+      errBox.textContent = 'Select both a farm and a valve.';
       errBox.hidden = false;
       return;
     }
@@ -469,8 +474,7 @@ async function openAssignDeviceModal(device, onDone) {
         method: 'POST',
         body: {
           farmId: farmIn.value,
-          plotId: plotIn.value,
-          gateId: gateIn.value.trim() || undefined
+          plotId: plotIn.value
         }
       });
       closeDialog('formModalDialog');
