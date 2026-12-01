@@ -4,7 +4,7 @@
 import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
   openFormModal, closeDialog, openDrawer, showToast, errorBox
 } from '../dom.js';
 import { renderSpectrumVisualizer } from '../charts.js';
@@ -492,8 +492,10 @@ async function renderRecommendationsTab(panel) {
           el('td', null,
             isPending
               ? el('div', { className: 'cell-actions' },
-                  el('button', { type: 'button', className: 'btn btn-primary btn-xs', onClick: () => openResolveRecModal(r, 'approve', loadRecs) }, 'Approve & execute'),
-                  el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openResolveRecModal(r, 'dismiss', loadRecs) }, 'Dismiss')
+                  createActionMenu([
+                    { label: 'Approve & execute', onClick: () => openResolveRecModal(r, 'approve', loadRecs) },
+                    { label: 'Dismiss', onClick: () => openResolveRecModal(r, 'dismiss', loadRecs) }
+                  ])
                 )
               : el('span', { className: 'mono-meta' }, r.resolutionNote || fmtRelativeAge(r.resolvedAt))
           )

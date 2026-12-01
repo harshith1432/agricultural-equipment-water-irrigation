@@ -59,6 +59,84 @@ export function clear(node) {
   if (node) node.replaceChildren();
 }
 
+/**
+ * Collapses a row of individual action buttons into a single "⋮" trigger
+ * that opens a floating menu listing them. Items are `{ label, onClick,
+ * danger }`; pass `null`/`false` for a conditionally-omitted item (same
+ * pattern as el()'s children). Returns just the trigger button - drop it
+ * into a 'cell-actions' wrapper like any other button.
+ */
+export function createActionMenu(items) {
+  const validItems = items.filter(Boolean);
+  const trigger = el('button', {
+    type: 'button',
+    className: 'btn btn-outline btn-xs action-menu-trigger',
+    'aria-haspopup': 'true',
+    'aria-expanded': 'false',
+    'aria-label': 'Actions'
+  }, createIcon('more-vertical', 14));
+
+  let menuEl = null;
+  let outsideHandler = null;
+  let dismissHandler = null;
+
+  function closeMenu() {
+    if (!menuEl) return;
+    menuEl.remove();
+    menuEl = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', outsideHandler, true);
+    document.removeEventListener('keydown', dismissHandler, true);
+    window.removeEventListener('scroll', closeMenu, true);
+    window.removeEventListener('resize', closeMenu);
+  }
+
+  function openMenu() {
+    if (menuEl) { closeMenu(); return; }
+
+    menuEl = el('div', { className: 'action-menu-popover', role: 'menu' },
+      validItems.map(item => el('button', {
+        type: 'button',
+        role: 'menuitem',
+        className: `action-menu-item${item.danger ? ' danger' : ''}`,
+        onClick: () => { closeMenu(); item.onClick(); }
+      }, item.label))
+    );
+    document.body.appendChild(menuEl);
+
+    const rect = trigger.getBoundingClientRect();
+    const menuRect = menuEl.getBoundingClientRect();
+    let top = rect.bottom + 4;
+    let left = Math.max(8, rect.right - menuRect.width);
+    if (top + menuRect.height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - menuRect.height - 4);
+    }
+    menuEl.style.top = `${top}px`;
+    menuEl.style.left = `${left}px`;
+
+    trigger.setAttribute('aria-expanded', 'true');
+    outsideHandler = (e) => {
+      if (menuEl && !menuEl.contains(e.target) && e.target !== trigger) closeMenu();
+    };
+    dismissHandler = (e) => {
+      if (e.key === 'Escape') { closeMenu(); trigger.focus(); }
+    };
+    setTimeout(() => {
+      document.addEventListener('mousedown', outsideHandler, true);
+      document.addEventListener('keydown', dismissHandler, true);
+      window.addEventListener('scroll', closeMenu, true);
+      window.addEventListener('resize', closeMenu);
+    }, 0);
+  }
+
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMenu();
+  });
+
+  return trigger;
+}
+
 export function fmtInt(n) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
   return Math.round(Number(n)).toLocaleString();

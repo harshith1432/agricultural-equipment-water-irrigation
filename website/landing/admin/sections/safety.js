@@ -4,7 +4,7 @@
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtRelativeAge,
-  statusBadge, createSortableTable,
+  statusBadge, createSortableTable, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox, attachInfiniteScroll
 } from '../dom.js';
 import { state, getFarmLabel } from '../state.js';
@@ -150,14 +150,16 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
           el('td', null, statusBadge(inc.status || 'open')),
           el('td', { className: 'mono', dataset: { value: String(inc.createdAt ? new Date(inc.createdAt).getTime() : 0) } }, fmtRelativeAge(inc.createdAt)),
           el('td', null,
-            el('div', { className: 'cell-actions' },
-              st === 'open'
-                ? el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openIncidentActionModal(inc, 'acknowledge', loadIncidents) }, 'Acknowledge')
-                : null,
-              st !== 'resolved'
-                ? el('button', { type: 'button', className: 'btn btn-primary btn-xs', onClick: () => openIncidentActionModal(inc, 'resolve', loadIncidents) }, 'Resolve')
-                : el('span', { className: 'mono-meta' }, inc.resolvedBy || 'Resolved')
-            )
+            st !== 'resolved'
+              ? el('div', { className: 'cell-actions' },
+                  createActionMenu([
+                    st === 'open'
+                      ? { label: 'Acknowledge', onClick: () => openIncidentActionModal(inc, 'acknowledge', loadIncidents) }
+                      : null,
+                    { label: 'Resolve', onClick: () => openIncidentActionModal(inc, 'resolve', loadIncidents) }
+                  ])
+                )
+              : el('span', { className: 'mono-meta' }, inc.resolvedBy || 'Resolved')
           )
         );
       }));

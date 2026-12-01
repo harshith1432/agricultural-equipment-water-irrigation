@@ -4,7 +4,7 @@
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox
 } from '../dom.js';
 import { state, refreshFarmsCache, refreshCropsCache } from '../state.js';
@@ -118,24 +118,25 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
         ),
         el('td', null,
           el('div', { className: 'cell-actions' },
-            el('button', {
-              type: 'button',
-              className: 'btn btn-outline btn-xs',
-              onClick: () => openFarmModal(f, async () => {
-                await refreshFarmsCache();
-                onFarmsChanged?.();
-                loadFarms(searchIn.value.trim(), false);
-              })
-            }, 'Edit'),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-danger-outline btn-xs',
-              onClick: () => confirmDeleteFarm(f, async () => {
-                await refreshFarmsCache();
-                onFarmsChanged?.();
-                loadFarms(searchIn.value.trim(), false);
-              })
-            }, 'Delete')
+            createActionMenu([
+              {
+                label: 'Edit',
+                onClick: () => openFarmModal(f, async () => {
+                  await refreshFarmsCache();
+                  onFarmsChanged?.();
+                  loadFarms(searchIn.value.trim(), false);
+                })
+              },
+              {
+                label: 'Delete',
+                danger: true,
+                onClick: () => confirmDeleteFarm(f, async () => {
+                  await refreshFarmsCache();
+                  onFarmsChanged?.();
+                  loadFarms(searchIn.value.trim(), false);
+                })
+              }
+            ])
           )
         )
       )));
@@ -375,16 +376,10 @@ async function renderPlotsDirectory(panel) {
           el('td', { className: 'num', dataset: { value: String(p.totalLitersDelivered || 0) } }, fmtLiters(p.totalLitersDelivered)),
           el('td', null,
             el('div', { className: 'cell-actions' },
-              el('button', {
-                type: 'button',
-                className: 'btn btn-outline btn-xs',
-                onClick: () => openPlotModal(p, loadPlots)
-              }, 'Edit'),
-              el('button', {
-                type: 'button',
-                className: 'btn btn-danger-outline btn-xs',
-                onClick: () => confirmDeletePlot(p, loadPlots)
-              }, 'Delete')
+              createActionMenu([
+                { label: 'Edit', onClick: () => openPlotModal(p, loadPlots) },
+                { label: 'Delete', danger: true, onClick: () => confirmDeletePlot(p, loadPlots) }
+              ])
             )
           )
         );
@@ -618,8 +613,10 @@ async function renderCropsDirectory(panel) {
         el('td', null, el('span', { className: 'cell-truncate', title: c.notes || '' }, c.notes || '—')),
         el('td', null,
           el('div', { className: 'cell-actions' },
-            el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openCropModal(c, loadCrops) }, 'Edit'),
-            el('button', { type: 'button', className: 'btn btn-danger-outline btn-xs', onClick: () => deleteCrop(c, loadCrops) }, 'Delete')
+            createActionMenu([
+              { label: 'Edit', onClick: () => openCropModal(c, loadCrops) },
+              { label: 'Delete', danger: true, onClick: () => deleteCrop(c, loadCrops) }
+            ])
           )
         )
       )));

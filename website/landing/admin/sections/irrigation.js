@@ -4,7 +4,7 @@
 import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtDate, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox, emptyBox
 } from '../dom.js';
 import { renderHorizontalBars, renderOverviewTimeSeries } from '../charts.js';
@@ -280,31 +280,25 @@ async function renderSchedulesTab(panel) {
         el('td', null, statusBadge(s.enabled ? 'Enabled' : 'Disabled', s.enabled ? 'ok' : 'neutral')),
         el('td', null,
           el('div', { className: 'cell-actions' },
-            el('button', {
-              type: 'button',
-              className: 'btn btn-outline btn-xs',
-              onClick: async (e) => {
-                const btn = e.currentTarget;
-                btn.disabled = true;
-                try {
-                  await apiRequest(`/api/admin/schedules/${encodeURIComponent(s.id)}`, {
-                    method: 'PATCH',
-                    body: { enabled: !s.enabled }
-                  });
-                  showToast(`Schedule ${s.name || s.id} ${!s.enabled ? 'enabled' : 'disabled'}`, 'ok');
-                  loadSchedules();
-                } catch (err) {
-                  showToast(`Schedule update failed: ${err.message}`, 'critical');
-                  btn.disabled = false;
+            createActionMenu([
+              {
+                label: s.enabled ? 'Disable' : 'Enable',
+                onClick: async () => {
+                  try {
+                    await apiRequest(`/api/admin/schedules/${encodeURIComponent(s.id)}`, {
+                      method: 'PATCH',
+                      body: { enabled: !s.enabled }
+                    });
+                    showToast(`Schedule ${s.name || s.id} ${!s.enabled ? 'enabled' : 'disabled'}`, 'ok');
+                    loadSchedules();
+                  } catch (err) {
+                    showToast(`Schedule update failed: ${err.message}`, 'critical');
+                  }
                 }
-              }
-            }, s.enabled ? 'Disable' : 'Enable'),
-            el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openScheduleModal(s, loadSchedules) }, 'Edit'),
-            el('button', {
-              type: 'button',
-              className: 'btn btn-danger-outline btn-xs',
-              onClick: () => confirmDeleteSchedule(s, loadSchedules)
-            }, 'Delete')
+              },
+              { label: 'Edit', onClick: () => openScheduleModal(s, loadSchedules) },
+              { label: 'Delete', danger: true, onClick: () => confirmDeleteSchedule(s, loadSchedules) }
+            ])
           )
         )
       )));

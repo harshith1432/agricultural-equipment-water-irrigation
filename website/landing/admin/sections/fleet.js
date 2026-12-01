@@ -4,7 +4,7 @@
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
   openFormModal, closeDialog, openDrawer, showToast, errorBox
 } from '../dom.js';
 import { renderDeviceTelemetryChart } from '../charts.js';
@@ -257,18 +257,16 @@ async function renderTwinsTab(panel) {
           ),
           el('td', null,
             el('div', { className: 'cell-actions' },
-              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openDeviceInspector(d) }, 'Telemetry'),
-              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openAssignDeviceModal(d, () => reload(true)) }, d.assignedFarmId ? 'Reassign' : 'Assign'),
-              d.assignedFarmId
-                ? el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openUnassignModal(d, () => reload(true)) }, 'Unassign')
-                : null,
-              el('button', {
-                type: 'button',
-                className: d.blocked ? 'btn btn-outline btn-xs' : 'btn btn-danger-outline btn-xs',
-                onClick: () => openBlockDeviceModal(d, () => reload(true))
-              }, d.blocked ? 'Unblock' : 'Block'),
-              el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => handleRotateKey(d) }, 'Rotate key'),
-              el('button', { type: 'button', className: 'btn btn-danger-outline btn-xs', onClick: () => openDecommissionModal(d, () => reload(true)) }, 'Decommission')
+              createActionMenu([
+                { label: 'Telemetry', onClick: () => openDeviceInspector(d) },
+                { label: d.assignedFarmId ? 'Reassign' : 'Assign', onClick: () => openAssignDeviceModal(d, () => reload(true)) },
+                d.assignedFarmId
+                  ? { label: 'Unassign', onClick: () => openUnassignModal(d, () => reload(true)) }
+                  : null,
+                { label: d.blocked ? 'Unblock' : 'Block', danger: !d.blocked, onClick: () => openBlockDeviceModal(d, () => reload(true)) },
+                { label: 'Rotate key', onClick: () => handleRotateKey(d) },
+                { label: 'Decommission', danger: true, onClick: () => openDecommissionModal(d, () => reload(true)) }
+              ])
             )
           )
         );
