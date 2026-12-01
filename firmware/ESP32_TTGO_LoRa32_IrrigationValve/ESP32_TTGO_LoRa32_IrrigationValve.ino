@@ -523,6 +523,24 @@ void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
           const char* errStr = doc["error"] | "AUTH_FAILED";
           gStatusLine = "WS: AUTH FAIL";
           Serial.printf("[WS] Registration rejected: %s\n", errStr);
+
+          // The device_token in NVS is permanently invalid server-side (e.g. the
+          // backend switched Firestore projects, or an admin deleted this device's
+          // record). Re-enrolling with the SAME token will just repeat this
+          // rejection forever, so wipe the stored credentials and reboot to force
+          // a fresh HTTP self-registration on next boot.
+          String errUpper = String(errStr);
+          errUpper.toUpperCase();
+          if (errUpper == "INVALID_CREDENTIALS" || errUpper == "UNKNOWN_DEVICE") {
+            Serial.println("[WS] Stored device_token is invalid server-side. Wiping NVS credentials and rebooting to re-enroll.");
+            prefs.begin("agrispectra", false);
+            prefs.remove("device_token");
+            prefs.end();
+            gStatusLine = "RE-ENROLLING";
+            drawOledStatus();
+            delay(500);
+            ESP.restart();
+          }
         }
         drawOledStatus();
         return;
@@ -611,6 +629,9 @@ void setup() {
   resolveWebSocketEndpoint();
   ensureDeviceCredentials();
 
+  Serial.printf("[WS] Endpoint resolved: tls=%d host=%s port=%u path=%s freeHeap=%u\n",
+    gWsUseTls, gWsHost.c_str(), gWsPort, gWsPath.c_str(), ESP.getFreeHeap());
+
   gStatusLine = "WS CONNECTING";
   drawOledStatus();
 
@@ -619,6 +640,10 @@ void setup() {
   } else {
     webSocket.begin(gWsHost.c_str(), gWsPort, gWsPath.c_str(), "");
   }
+  // The library defaults to "Origin: file://" on every handshake, which Render's
+  // Cloudflare edge WAF flags as non-browser/bot traffic and answers with a
+  // blanket 403 Forbidden before the request ever reaches our backend. Drop it.
+  webSocket.setExtraHeaders("");
   webSocket.onEvent(onWebSocketEvent);
   webSocket.setReconnectInterval(BASE_RECONNECT_MS);
   // RFC6455 ping/pong every 20s, 5s timeout, 2 missed pongs -> disconnect & backoff reconnect
