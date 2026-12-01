@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, showToast, errorBox
+  openFormModal, closeDialog, showToast, errorBox, attachInfiniteScroll
 } from '../dom.js';
 import { state, getFarmLabel } from '../state.js';
 
@@ -93,6 +93,7 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
     el('option', { value: 'WARN' }, 'WARN')
   );
   const tableMount = el('div');
+  const footerMount = el('div', { className: 'table-footer' });
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'panel-head' },
@@ -103,10 +104,11 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
       el('div', { className: 'panel-actions' },
         statusFilter,
         sevFilter,
-        el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: loadIncidents }, 'Refresh')
+        el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: () => loadIncidents(true) }, 'Refresh')
       )
     ),
-    tableMount
+    tableMount,
+    footerMount
   ));
 
   const tableObj = createSortableTable({
@@ -125,20 +127,33 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
   });
   tableMount.appendChild(tableObj.region);
 
-  async function loadIncidents() {
+  let loadedIncidents = [];
+  let incidentOffset = 0;
+  const incidentLimit = 20;
+  let disconnectIncidentScroll = () => {};
+
+  async function loadIncidents(reset = true) {
+    if (reset) {
+      incidentOffset = 0;
+      loadedIncidents = [];
+    }
     try {
       const res = await apiRequest('/api/admin/safety-incidents', {
         query: {
           status: statusFilter.value,
           severity: sevFilter.value,
           farmId: state.scopeFarmId,
-          limit: 30
-        }
+          limit: incidentLimit,
+          offset: incidentOffset
+        },
+        forceRefresh: reset
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
-      const list = res.incidents || [];
+      const page = res.incidents || [];
+      loadedIncidents = reset ? page : loadedIncidents.concat(page);
+      const list = loadedIncidents;
       tableObj.setRows(list.map((inc) => {
         const st = String(inc.status || 'open').toLowerCase();
         const sev = String(inc.severity || 'WARN').toUpperCase();
@@ -164,15 +179,32 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
           )
         );
       }));
+
+      disconnectIncidentScroll();
+      clear(footerMount);
+      const total = res.total ?? loadedIncidents.length;
+      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedIncidents.length} of ${fmtInt(total)}`));
+      if (res.hasMore || loadedIncidents.length < total) {
+        const loadMoreBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          onClick: () => {
+            incidentOffset += incidentLimit;
+            loadIncidents(false);
+          }
+        }, `Load ${incidentLimit} more`);
+        footerMount.appendChild(loadMoreBtn);
+        disconnectIncidentScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
+      }
     } catch (err) {
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load safety incidents: ${err.message}`, loadIncidents));
+      tableMount.appendChild(errorBox(`Failed to load safety incidents: ${err.message}`, () => loadIncidents(true)));
     }
   }
 
-  statusFilter.addEventListener('change', loadIncidents);
-  sevFilter.addEventListener('change', loadIncidents);
-  await loadIncidents();
+  statusFilter.addEventListener('change', () => loadIncidents(true));
+  sevFilter.addEventListener('change', () => loadIncidents(true));
+  await loadIncidents(true);
 }
 
 function openIncidentActionModal(inc, mode, onDone) {
@@ -251,6 +283,7 @@ async function renderAuditTrailTab(panel) {
   let loaded = [];
   let offset = 0;
   const limit = 20;
+  let disconnectAuditScroll = () => {};
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'panel-head' },
@@ -381,18 +414,21 @@ async function renderAuditTrailTab(panel) {
 
       tableObj.setRows(rows);
 
+      disconnectAuditScroll();
       clear(footerMount);
       const total = res.total ?? loaded.length;
       footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
       if (loaded.length < total) {
-        footerMount.appendChild(el('button', {
+        const loadMoreBtn = el('button', {
           type: 'button',
           className: 'btn btn-outline btn-sm',
           onClick: () => {
             offset += limit;
             reload(false);
           }
-        }, `Load ${limit} more`));
+        }, `Load ${limit} more`);
+        footerMount.appendChild(loadMoreBtn);
+        disconnectAuditScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
       }
     } catch (err) {
       clear(footerMount);

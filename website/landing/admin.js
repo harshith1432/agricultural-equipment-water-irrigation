@@ -4,12 +4,14 @@
 import {
   resolveBackendUrl,
   loginAdmin,
+  logoutAdmin,
   apiRequest,
   setAuthToken,
   restoreStoredToken,
   clearAuthToken,
   setUnauthorizedHandler,
-  createAdminStreamController
+  createAdminStreamController,
+  invalidateCache
 } from './admin/api.js';
 import {
   clear,
@@ -33,15 +35,31 @@ import {
 } from './admin/state.js';
 import { initCommandSearch, resetCommandSearch } from './admin/commandSearch.js';
 
-import { renderOverviewSection } from './admin/sections/overview.js';
-import { renderIdentitySection } from './admin/sections/identity.js';
-import { renderFarmsSection } from './admin/sections/farms.js';
-import { renderFleetSection } from './admin/sections/fleet.js';
-import { renderIrrigationSection } from './admin/sections/irrigation.js';
-import { renderAgronomySection } from './admin/sections/agronomy.js';
-import { renderSafetySection } from './admin/sections/safety.js';
-import { renderCommercialSection } from './admin/sections/commercial.js';
-import { renderSystemSection } from './admin/sections/system.js';
+// Code-split: each of the 9 section modules (~200-740 lines) + their only-on-
+// first-chart-render dependency (charts.js) are dynamically imported the
+// first time a user actually navigates to that section, instead of every
+// section's JS being downloaded and parsed before the login screen is even
+// interactive. Modules are cached after first load so switching back to an
+// already-visited section doesn't re-fetch anything.
+const sectionModuleLoaders = {
+  overview: () => import('./admin/sections/overview.js'),
+  identity: () => import('./admin/sections/identity.js'),
+  farms: () => import('./admin/sections/farms.js'),
+  fleet: () => import('./admin/sections/fleet.js'),
+  irrigation: () => import('./admin/sections/irrigation.js'),
+  agronomy: () => import('./admin/sections/agronomy.js'),
+  safety: () => import('./admin/sections/safety.js'),
+  commercial: () => import('./admin/sections/commercial.js'),
+  system: () => import('./admin/sections/system.js')
+};
+const sectionModuleCache = {};
+
+async function getSectionModule(id) {
+  if (!sectionModuleCache[id]) {
+    sectionModuleCache[id] = await sectionModuleLoaders[id]();
+  }
+  return sectionModuleCache[id];
+}
 
 const SECTION_META = {
   overview: {
@@ -339,15 +357,15 @@ streamToggleBtn?.addEventListener('click', () => {
 // Navigation & Section Rendering
 // ---------------------------------------------------------------------------
 const sectionRenderers = {
-  overview: (c) => renderOverviewSection(c, { onNavigate: navigateTo }),
-  identity: (c) => renderIdentitySection(c),
-  farms: (c) => renderFarmsSection(c, { onFarmsChanged: populateScopeSelect }),
-  fleet: (c) => renderFleetSection(c),
-  irrigation: (c) => renderIrrigationSection(c),
-  agronomy: (c) => renderAgronomySection(c),
-  safety: (c) => renderSafetySection(c, { onOpenKillswitchModal: openKillswitchModal }),
-  commercial: (c) => renderCommercialSection(c),
-  system: (c) => renderSystemSection(c)
+  overview: async (c) => (await getSectionModule('overview')).renderOverviewSection(c, { onNavigate: navigateTo }),
+  identity: async (c) => (await getSectionModule('identity')).renderIdentitySection(c),
+  farms: async (c) => (await getSectionModule('farms')).renderFarmsSection(c, { onFarmsChanged: populateScopeSelect }),
+  fleet: async (c) => (await getSectionModule('fleet')).renderFleetSection(c),
+  irrigation: async (c) => (await getSectionModule('irrigation')).renderIrrigationSection(c),
+  agronomy: async (c) => (await getSectionModule('agronomy')).renderAgronomySection(c),
+  safety: async (c) => (await getSectionModule('safety')).renderSafetySection(c, { onOpenKillswitchModal: openKillswitchModal }),
+  commercial: async (c) => (await getSectionModule('commercial')).renderCommercialSection(c),
+  system: async (c) => (await getSectionModule('system')).renderSystemSection(c)
 };
 
 async function renderCurrentSection() {
@@ -396,6 +414,7 @@ document.querySelectorAll('#sidebarNav .nav-item').forEach((btn) => {
 
 onGlobalRefresh(() => renderCurrentSection());
 forceRefreshBtn?.addEventListener('click', async () => {
+  invalidateCache(); // A manual refresh must always hit the network, never the cache.
   await populateScopeSelect();
   await renderCurrentSection();
   announcePolite('Console refreshed');
@@ -616,6 +635,7 @@ loginForm?.addEventListener('submit', async (e) => {
 });
 
 signOutBtn?.addEventListener('click', () => {
+  logoutAdmin();
   clearAuthToken();
   state.user = null;
   state.farms = [];

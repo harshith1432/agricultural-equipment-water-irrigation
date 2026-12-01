@@ -10,6 +10,7 @@ import { enterpriseStore, VALID_ROLES } from '../services/enterpriseStore.js';
 import { authenticate, requireAdmin, requireRole, sanitizeUserInput } from '../middleware/authMiddleware.js';
 import { adminBurstLimiter, adminLimiter, standardApiLimiter, loginLimiter } from '../middleware/rateLimiter.js';
 import { adminCredentials } from '../services/adminCredentials.js';
+import { adminSessionStore } from '../services/adminSessionStore.js';
 import { firestoreClient } from '../services/firestoreClient.js';
 
 const router = Router();
@@ -97,6 +98,8 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
   try {
     const { username, password } = req.body || {};
     const { configured, valid } = await adminCredentials.syncAndVerify(username, password);
+    const cleanUser = String(username || '').trim();
+    const ipAddress = req.ip || req.headers['x-forwarded-for'] || null;
 
     if (!configured) {
       return res.status(503).json({
@@ -106,6 +109,14 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
       });
     }
     if (!valid) {
+      // OWASP A09: failed admin login attempts weren't logged anywhere.
+      adminConsoleService.writeAuditLog({
+        category: 'AUTH',
+        severity: 'WARN',
+        action: 'ADMIN_LOGIN_FAILED',
+        actor: cleanUser || 'unknown',
+        ipAddress
+      }).catch(() => {});
       return res.status(401).json({
         ok: false,
         success: false,
@@ -113,14 +124,23 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
       });
     }
 
-    const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || 'agrispectra_enterprise_sec_2026_99x';
-    const cleanUser = String(username || '').trim();
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    // Each login gets its own random, revocable session token instead of
+    // handing back the shared static ENTERPRISE_API_SECRET (OWASP A02/A07) -
+    // that secret remains reserved for machine-to-machine callers (ESP32
+    // fleet, mobile background sync) that can't do an interactive login.
+    const { token, expiresAt } = await adminSessionStore.create(cleanUser);
+    adminConsoleService.writeAuditLog({
+      category: 'AUTH',
+      severity: 'INFO',
+      action: 'ADMIN_LOGIN_SUCCESS',
+      actor: cleanUser,
+      ipAddress
+    }).catch(() => {});
 
     return res.status(200).json({
       ok: true,
       success: true,
-      token: enterpriseSecret,
+      token,
       expiresAt,
       user: {
         uid: 'usr_exec_001',
@@ -136,6 +156,20 @@ router.post('/admin/login', standardApiLimiter, loginLimiter, async (req, res) =
 
 // Apply admin burst limiter + memory limiter + base authentication to all remaining /admin/* routes
 router.use('/admin', adminBurstLimiter, adminLimiter, authenticate);
+
+/**
+ * POST /api/admin/logout
+ * Actually revokes the session server-side (the static
+ * ENTERPRISE_API_SECRET path has no concept of a revocable session, so
+ * this is a no-op for machine-to-machine callers - only meaningful for a
+ * real per-login web session token).
+ */
+router.post('/admin/logout', (req, res) => {
+  if (req.sessionToken) {
+    adminSessionStore.revoke(req.sessionToken);
+  }
+  res.status(200).json({ ok: true, success: true });
+});
 
 /**
  * GET /api/admin/me
@@ -871,7 +905,8 @@ router.get('/admin/safety-incidents', requireAdmin, asyncHandler(async (req, res
     status: req.query.status || null,
     severity: req.query.severity || null,
     farmId: req.query.farmId || null,
-    limit: req.query.limit
+    limit: req.query.limit,
+    offset: req.query.offset
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -973,7 +1008,8 @@ router.get('/admin/tickets', requireAdmin, asyncHandler(async (req, res) => {
     priority: req.query.priority || null,
     farmId: req.query.farmId || null,
     search: req.query.search || null,
-    limit: req.query.limit
+    limit: req.query.limit,
+    offset: req.query.offset
   });
   return res.status(200).json({ success: true, ...result });
 }));

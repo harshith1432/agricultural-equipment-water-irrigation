@@ -102,13 +102,19 @@ app.use(cors({
         ) {
           isAllowed = true;
         }
-        // Allow Vercel & Render cloud deployments
+        // Allow this project's own Vercel & Render deployments only - not
+        // every tenant on either platform (OWASP A05: a bare .vercel.app /
+        // .onrender.com suffix match would trust any other app hosted
+        // there too).
         else if (
-          host === 'vercel.app' ||
-          host.endsWith('.vercel.app') ||
-          host === 'onrender.com' ||
-          host.endsWith('.onrender.com')
+          host === 'agricultural-equipment-water-irriga.vercel.app' ||
+          host === 'agricultural-equipment-water-irrigation.onrender.com'
         ) {
+          isAllowed = true;
+        }
+        // Vercel preview deployments for this project follow
+        // agricultural-equipment-water-irriga-<hash>-<team>.vercel.app
+        else if (/^agricultural-equipment-water-irriga-[a-z0-9-]+\.vercel\.app$/.test(host)) {
           isAllowed = true;
         }
         // Allow the Firebase-Hosted marketing website & admin dashboard

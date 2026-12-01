@@ -96,7 +96,44 @@ export async function loginAdmin(username, password) {
   }
 }
 
-export async function apiRequest(path, { method = 'GET', query = null, body = null, timeoutMs = 45000 } = {}) {
+// Short-TTL GET response cache. Switching between sections (or back to one
+// already visited) previously re-fetched everything from scratch even when
+// nothing had changed in the last few seconds. Only GET requests are ever
+// cached; mutations always hit the network. SSE already pushes live updates
+// for anything time-critical (incidents, device/audit events), so a short
+// staleness window here is safe.
+const GET_CACHE_TTL_MS = 8000;
+const getCache = new Map(); // key -> { expiresAt, promise }
+
+function cacheKey(path, query) {
+  const qs = query ? JSON.stringify(Object.entries(query).sort()) : '';
+  return `${path}?${qs}`;
+}
+
+export function invalidateCache(pathPrefix = null) {
+  if (!pathPrefix) {
+    getCache.clear();
+    return;
+  }
+  for (const key of getCache.keys()) {
+    if (key.startsWith(pathPrefix)) getCache.delete(key);
+  }
+}
+
+export async function logoutAdmin() {
+  if (!currentToken) return;
+  try {
+    await fetch(`${resolveBackendUrl()}/api/admin/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${currentToken}` }
+    });
+  } catch (_) {
+    // Best-effort - clearing the local token still ends the browser session
+    // even if the revoke call fails (offline, server restart, etc).
+  }
+}
+
+async function performRequest(path, { method, query, body, timeoutMs }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers = {};
@@ -129,6 +166,34 @@ export async function apiRequest(path, { method = 'GET', query = null, body = nu
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function apiRequest(path, { method = 'GET', query = null, body = null, timeoutMs = 45000, forceRefresh = false } = {}) {
+  const isGet = method === 'GET';
+
+  if (!isGet) {
+    // Any mutation can change data that a cached GET reflects - rather than
+    // track exactly which paths each mutation affects, just drop the whole
+    // short-TTL cache. It's at most 8s of staleness we're giving up early.
+    const result = await performRequest(path, { method, query, body, timeoutMs });
+    getCache.clear();
+    return result;
+  }
+
+  const key = cacheKey(path, query);
+  if (!forceRefresh) {
+    const cached = getCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.promise;
+    }
+  }
+
+  const promise = performRequest(path, { method, query, body, timeoutMs }).catch((err) => {
+    getCache.delete(key); // Never cache a failed request
+    throw err;
+  });
+  getCache.set(key, { expiresAt: Date.now() + GET_CACHE_TTL_MS, promise });
+  return promise;
 }
 
 export async function downloadCsv(path, query = {}, filenamePrefix = 'agrispectra_export') {

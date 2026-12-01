@@ -155,6 +155,29 @@ export function emptyBox(title, description, actionBtn = null) {
   );
 }
 
+/**
+ * Infinite scroll: observes `triggerEl` (typically a "Load N more" button
+ * already in the DOM) and invokes `onReachEnd` once when it scrolls into
+ * view, instead of requiring the user to click it. The button stays as a
+ * visible, keyboard-accessible fallback - this only adds automatic
+ * triggering on top of it. Returns a disconnect function; callers should
+ * call it before replacing/removing the observed element.
+ */
+export function attachInfiniteScroll(triggerEl, onReachEnd) {
+  if (!triggerEl || typeof IntersectionObserver === 'undefined') return () => {};
+  let firing = false;
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting && !firing) {
+        firing = true;
+        Promise.resolve(onReachEnd()).finally(() => { firing = false; });
+      }
+    }
+  }, { root: null, rootMargin: '200px', threshold: 0 });
+  observer.observe(triggerEl);
+  return () => observer.disconnect();
+}
+
 export function errorBox(message, onRetry = null) {
   const box = el('div', { className: 'inline-alert', role: 'alert' },
     el('div', null, message || 'Unable to load data.')

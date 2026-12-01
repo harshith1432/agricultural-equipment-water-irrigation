@@ -37,7 +37,8 @@ export const ALLOWED_ROOT_COLLECTIONS = new Set([
   'firmware_releases',
   'ota_jobs',
   'peripherals',
-  'environment_readings'
+  'environment_readings',
+  'adminSessions'
 ]);
 
 function toMillis(v) {
@@ -395,6 +396,37 @@ export class FirestoreClient {
     const docs = await this.getCollection(collectionPath);
     if (!docs) return 0;
     return whereClauses.length > 0 ? docs.filter(d => matchesWhereClauses(d, whereClauses)).length : docs.length;
+  }
+
+  /**
+   * Exact server-side SUM of a numeric field using Firestore's native sum()
+   * aggregation query - same O(1)-from-the-client cost profile as
+   * countCollection(). Use this for "lifetime total" KPIs (e.g. liters
+   * delivered) instead of downloading every document just to add up one
+   * field; a bounded/recent query would otherwise silently under-report a
+   * value that's labeled "lifetime".
+   */
+  async sumCollection(collectionPath, field, whereClauses = []) {
+    await this.ensureReady();
+    if (this.adminDb) {
+      try {
+        const AggregateField = adminFirestore?.AggregateField || (await import('firebase-admin/firestore')).AggregateField;
+        let ref = this.adminDb.collection(collectionPath);
+        for (const [f, op, value] of whereClauses) {
+          ref = ref.where(f, op, value);
+        }
+        const snap = await ref.aggregate({ total: AggregateField.sum(field) }).get();
+        return Number(snap.data().total) || 0;
+      } catch (err) {
+        console.warn(`[FirestoreClient] sumCollection error: ${err.message}`);
+      }
+    }
+    // REST/offline fallback has no sum() aggregation support - degrade to a
+    // full fetch rather than fail outright (same tradeoff as countCollection).
+    const docs = await this.getCollection(collectionPath);
+    if (!docs) return 0;
+    const filtered = whereClauses.length > 0 ? docs.filter(d => matchesWhereClauses(d, whereClauses)) : docs;
+    return filtered.reduce((sum, d) => sum + (Number(d[field]) || 0), 0);
   }
 
   /**

@@ -5,9 +5,10 @@
 import { apiRequest } from './api.js';
 import { el, clear, openDialog, closeDialog, statusBadge, emptyBox } from './dom.js';
 import { state } from './state.js';
-import { openUserInspector } from './sections/identity.js';
-import { openDeviceInspector } from './sections/fleet.js';
-import { openScanInspector } from './sections/agronomy.js';
+
+// Dynamically imported (not statically) so commandSearch.js - which loads
+// eagerly for the always-available Cmd+K search - doesn't drag these three
+// section modules in with it, defeating the point of code-splitting them.
 
 export function initCommandSearch({ onNavigate }) {
   const triggerBtn = document.getElementById('cmdSearchBtn');
@@ -67,9 +68,10 @@ export function initCommandSearch({ onNavigate }) {
           kind: 'User',
           label: `${u.name || u.email} (${u.role})`,
           meta: u.email,
-          action: () => {
+          action: async () => {
             closeDialog('cmdSearchDialog');
             onNavigate('identity');
+            const { openUserInspector } = await import('./sections/identity.js');
             openUserInspector(u);
           }
         });
@@ -103,10 +105,11 @@ export function initCommandSearch({ onNavigate }) {
           kind: 'ESP32',
           label: d.deviceId,
           meta: `${d.connectivity || d.status} · ${d.assignedFarmId || 'unassigned'}`,
-          action: () => {
+          action: async () => {
             closeDialog('cmdSearchDialog');
             state.subTabs.fleet = 'twins';
             onNavigate('fleet');
+            const { openDeviceInspector } = await import('./sections/fleet.js');
             openDeviceInspector(d);
           }
         });
@@ -117,10 +120,11 @@ export function initCommandSearch({ onNavigate }) {
           kind: 'Scan',
           label: sid,
           meta: `${s.farmId || ''}/${s.plotId || ''} · ${s.crop || ''}`,
-          action: () => {
+          action: async () => {
             closeDialog('cmdSearchDialog');
             state.subTabs.agronomy = 'spectral';
             onNavigate('agronomy');
+            const { openScanInspector } = await import('./sections/agronomy.js');
             openScanInspector(sid, s.farmId);
           }
         });

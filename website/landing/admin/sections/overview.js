@@ -27,7 +27,7 @@ export async function renderOverviewSection(container, { onNavigate } = {}) {
       kpiCell('Farms & zones', `${fmtInt(kpis.totalFarms)} / ${fmtInt(kpis.totalPlots)}`, 'Managed agricultural parcels'),
       kpiCell('Users & 24h active', fmtInt(kpis.totalUsers), `${fmtInt(kpis.activeUsers24h)} active 24h · ${fmtInt(kpis.totalFarmers)} owners`),
       kpiCell('Connected valves', `${fmtInt(kpis.openValves)} open`, `${fmtInt(kpis.closedValves)} closed · ${fmtInt(kpis.onlineDevices)} online ESP32`),
-      kpiCell(`Water (${state.timeWindow})`, fmtLiters(kpis.litersInWindow), `Lifetime ${fmtLiters(kpis.totalLitersDelivered)}`),
+      kpiCell(`Water (${state.timeWindow})`, fmtLiters(kpis.litersInWindow), `Recent total ${fmtLiters(kpis.totalLitersDelivered)}`),
       kpiCell('Spectral & soil scans', fmtInt(kpis.totalSpectralScans), `${fmtInt(kpis.scansInWindow)} in window · ${fmtInt(kpis.totalSoilScans)} soil`),
       kpiCell(
         'Incidents & tickets',

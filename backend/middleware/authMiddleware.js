@@ -5,6 +5,7 @@
 
 import crypto from 'crypto';
 import { VALID_ROLES } from '../services/enterpriseStore.js';
+import { adminSessionStore } from '../services/adminSessionStore.js';
 
 /**
  * Constant-time string comparison to prevent side-channel timing attacks
@@ -81,8 +82,22 @@ export async function authenticate(req, res, next) {
 
     if (!authenticatedUser && authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.substring(7).trim();
+      req.sessionToken = token;
 
-      if (safeCompare(token, enterpriseSecret) || safeCompare(token, apiSecret) ||
+      // Per-login revocable admin web session (OWASP A02/A07 fix) - checked
+      // first since it's an exact match against an unguessable random
+      // value. Falls through to the static ENTERPRISE_API_SECRET below for
+      // machine-to-machine callers (ESP32 fleet, mobile background sync)
+      // that use that secret directly rather than an interactive login.
+      const sessionRecord = await adminSessionStore.verify(token);
+      if (sessionRecord) {
+        authenticatedUser = {
+          uid: 'usr_exec_001',
+          role: 'superadmin',
+          title: 'Executive CEO & Chief Architect',
+          assignedFarms: ['*']
+        };
+      } else if (safeCompare(token, enterpriseSecret) || safeCompare(token, apiSecret) ||
           (allowDevStubTokens && (token === 'admin-token' || token === 'superadmin-token'))) {
         authenticatedUser = {
           uid: 'usr_exec_001',

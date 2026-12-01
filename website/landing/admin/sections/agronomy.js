@@ -141,7 +141,8 @@ async function renderSpectralTab(panel) {
           search: searchIn.value.trim(),
           limit,
           offset
-        }
+        },
+        forceRefresh: reset
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
@@ -324,7 +325,8 @@ async function renderSoilTab(panel) {
     }
     try {
       const res = await apiRequest('/api/admin/scans/soil', {
-        query: { farmId: state.scopeFarmId, limit, offset }
+        query: { farmId: state.scopeFarmId, limit, offset },
+        forceRefresh: reset
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);

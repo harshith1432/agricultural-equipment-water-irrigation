@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtDate, fmtRelativeAge,
   statusBadge, createSortableTable, openFormModal, closeDialog,
-  openDrawer, showToast, errorBox, emptyBox
+  openDrawer, showToast, errorBox, emptyBox, attachInfiniteScroll
 } from '../dom.js';
 import { state, refreshFarmsCache, triggerSectionRefresh } from '../state.js';
 
@@ -92,6 +92,7 @@ export async function renderIdentitySection(container) {
 
   let loadedRows = [];
   let searchTimer = null;
+  let disconnectInfiniteScroll = () => {};
 
   async function reload(reset = true) {
     if (reset) {
@@ -157,18 +158,23 @@ export async function renderIdentitySection(container) {
 
       tableObj.setRows(rowNodes);
 
+      disconnectInfiniteScroll();
       clear(footerMount);
       const total = res.total ?? loadedRows.length;
       footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedRows.length} of ${fmtInt(total)}`));
       if (loadedRows.length < total) {
-        footerMount.appendChild(el('button', {
+        const loadMoreBtn = el('button', {
           type: 'button',
           className: 'btn btn-outline btn-sm',
           onClick: () => {
             filterState.offset += filterState.limit;
             reload(false);
           }
-        }, `Load ${filterState.limit} more`));
+        }, `Load ${filterState.limit} more`);
+        footerMount.appendChild(loadMoreBtn);
+        // Infinite scroll: auto-load the next page once this button scrolls
+        // into view, so the user doesn't have to click it explicitly.
+        disconnectInfiniteScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
       }
     } catch (err) {
       clear(footerMount);

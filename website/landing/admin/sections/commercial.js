@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, attachInfiniteScroll
 } from '../dom.js';
 import { state, refreshFarmsCache } from '../state.js';
 
@@ -459,15 +459,17 @@ async function renderTicketsTab(panel) {
     ['P1', 'P2', 'P3', 'low', 'medium', 'high', 'critical'].map(p => el('option', { value: p }, p))
   );
   const tableMount = el('div');
+  const footerMount = el('div', { className: 'table-footer' });
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
       el('search', null, searchIn),
       statusIn,
       prioIn,
-      el('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => openCreateTicketModal(loadTickets) }, '+ New ticket')
+      el('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => openCreateTicketModal(() => loadTickets(true)) }, '+ New ticket')
     ),
-    tableMount
+    tableMount,
+    footerMount
   ));
 
   const tableObj = createSortableTable({
@@ -486,7 +488,16 @@ async function renderTicketsTab(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  async function loadTickets() {
+  let loadedTickets = [];
+  let ticketOffset = 0;
+  const ticketLimit = 25;
+  let disconnectTicketScroll = () => {};
+
+  async function loadTickets(reset = true) {
+    if (reset) {
+      ticketOffset = 0;
+      loadedTickets = [];
+    }
     try {
       const res = await apiRequest('/api/admin/tickets', {
         query: {
@@ -494,13 +505,16 @@ async function renderTicketsTab(panel) {
           priority: prioIn.value,
           farmId: state.scopeFarmId,
           search: searchIn.value.trim(),
-          limit: 25
+          limit: ticketLimit,
+          offset: ticketOffset
         }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
-      const list = res.tickets || [];
+      const page = res.tickets || [];
+      loadedTickets = reset ? page : loadedTickets.concat(page);
+      const list = loadedTickets;
       tableObj.setRows(list.map((t) => el('tr', null,
         el('th', { scope: 'row' },
           el('div', { className: 'cell-truncate', title: t.subject || t.id }, t.subject || t.id),
@@ -517,23 +531,40 @@ async function renderTicketsTab(panel) {
         ),
         el('td', { className: 'mono', dataset: { value: String(t.updatedAt ? new Date(t.updatedAt).getTime() : 0) } }, fmtRelativeAge(t.updatedAt || t.createdAt)),
         el('td', null,
-          el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openTicketTriageDrawer(t, loadTickets) }, 'Triage')
+          el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openTicketTriageDrawer(t, () => loadTickets(true)) }, 'Triage')
         )
       )));
+
+      disconnectTicketScroll();
+      clear(footerMount);
+      const total = res.total ?? loadedTickets.length;
+      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedTickets.length} of ${fmtInt(total)}`));
+      if (res.hasMore || loadedTickets.length < total) {
+        const loadMoreBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-outline btn-sm',
+          onClick: () => {
+            ticketOffset += ticketLimit;
+            loadTickets(false);
+          }
+        }, `Load ${ticketLimit} more`);
+        footerMount.appendChild(loadMoreBtn);
+        disconnectTicketScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
+      }
     } catch (err) {
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load tickets: ${err.message}`, loadTickets));
+      tableMount.appendChild(errorBox(`Failed to load tickets: ${err.message}`, () => loadTickets(true)));
     }
   }
 
   let debounce = null;
   searchIn.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(loadTickets, 280);
+    debounce = setTimeout(() => loadTickets(true), 280);
   });
-  statusIn.addEventListener('change', loadTickets);
-  prioIn.addEventListener('change', loadTickets);
-  await loadTickets();
+  statusIn.addEventListener('change', () => loadTickets(true));
+  prioIn.addEventListener('change', () => loadTickets(true));
+  await loadTickets(true);
 }
 
 function openCreateTicketModal(onDone) {

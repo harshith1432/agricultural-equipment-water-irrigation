@@ -571,19 +571,20 @@ export class AdminConsoleService {
       usersRaw,
       devicesRaw,
       rootSpectralCount,
+      soilScansCount,
       spectralRootPage,
       spectralSubDocs,
       leafSubDocs,
-      soilScansRaw,
-      rootIrrLogs,
+      soilScansPage,
+      rootIrrLogsPage,
       subIrrLogs,
-      incidentsRaw,
-      ticketsRaw,
+      incidentsPage,
+      ticketsPage,
       downloadsDoc,
       appEventsTotal,
       appEventsPage,
       peripheralsRaw,
-      envReadingsRaw,
+      envReadingsPage,
       settingsRes
     ] = await Promise.all([
       farmId ? firestoreClient.getDoc(`farms/${farmId}`).then(f => (f ? [f] : [])) : firestoreClient.getCollection('farms'),
@@ -593,6 +594,9 @@ export class AdminConsoleService {
       farmId
         ? firestoreClient.countCollection('spectral_scans', [['farmId', '==', farmId]])
         : firestoreClient.countCollection('spectral_scans'),
+      farmId
+        ? firestoreClient.countCollection('soil_scans', [['farmId', '==', farmId]])
+        : firestoreClient.countCollection('soil_scans'),
       firestoreClient.queryPage('spectral_scans', {
         orderByField: 'syncedAt',
         direction: 'desc',
@@ -605,13 +609,19 @@ export class AdminConsoleService {
       farmId
         ? firestoreClient.getCollection(`farms/${farmId}/leafScans`)
         : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 500 }),
-      firestoreClient.getCollection('soil_scans'),
-      firestoreClient.getCollection('irrigation_logs'),
+      // soil_scans/irrigation_logs/safety_incidents/support_tickets/environment_readings
+      // are unbounded, ever-growing collections - getCollection() downloaded
+      // every document in full history on every single overview load. These
+      // all need at most a recent, ordered slice for the time-series buckets
+      // and breakdown counts actually rendered, so bound them with queryPage()
+      // the same way spectral_scans/appEvents already are above.
+      firestoreClient.queryPage('soil_scans', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
+      firestoreClient.queryPage('irrigation_logs', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
       farmId
         ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
         : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 1000 }),
-      firestoreClient.getCollection('safety_incidents'),
-      firestoreClient.getCollection('support_tickets'),
+      firestoreClient.queryPage('safety_incidents', { orderByField: 'createdAt', direction: 'desc', limit: 1000 }),
+      firestoreClient.queryPage('support_tickets', { orderByField: 'createdAt', direction: 'desc', limit: 1000 }),
       firestoreClient.getDoc('platformStats/downloads'),
       farmId
         ? firestoreClient.countCollection('appEvents', [['farmId', '==', farmId]])
@@ -623,9 +633,15 @@ export class AdminConsoleService {
         ...(farmId ? { whereClauses: [['farmId', '==', farmId]] } : {})
       }),
       firestoreClient.getCollection('peripherals'),
-      firestoreClient.getCollection('environment_readings'),
+      firestoreClient.queryPage('environment_readings', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
       this.getSettings()
     ]);
+
+    const soilScansRaw = soilScansPage?.docs || [];
+    const rootIrrLogs = rootIrrLogsPage?.docs || [];
+    const incidentsRaw = incidentsPage?.docs || [];
+    const ticketsRaw = ticketsPage?.docs || [];
+    const envReadingsRaw = envReadingsPage?.docs || [];
 
     const farms = (farmsRaw || []).filter(f => !farmId || f.id === farmId);
     const plots = (plotsRaw || []).filter(p => !farmId || p.farmId === farmId);
@@ -803,7 +819,7 @@ export class AdminConsoleService {
         litersInWindow: Number(litersInWindow.toFixed(2)),
         totalSpectralScans,
         scansInWindow,
-        totalSoilScans: soilScans.length,
+        totalSoilScans: Math.max(soilScansCount, soilScans.length),
         openIncidents,
         criticalIncidents,
         openTickets,
@@ -3321,8 +3337,12 @@ export class AdminConsoleService {
     };
   }
 
-  async listSafetyIncidents({ status = null, severity = null, farmId = null, limit = 30 } = {}) {
-    const raw = (await firestoreClient.getCollection('safety_incidents')) || [];
+  async listSafetyIncidents({ status = null, severity = null, farmId = null, limit = 30, offset = 0 } = {}) {
+    // Bounded, ordered fetch instead of downloading the whole ever-growing
+    // collection (same fix as getOverview) - "load more" previously could
+    // never reach page 2 since there was no offset support at all.
+    const page = await firestoreClient.queryPage('safety_incidents', { orderByField: 'createdAt', direction: 'desc', limit: 1000 });
+    const raw = page?.docs || [];
     let list = raw.map(i => ({
       id: i.id,
       severity: String(i.severity || 'HIGH').toUpperCase(),
@@ -3355,9 +3375,19 @@ export class AdminConsoleService {
 
     list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     const parsedLimit = Math.min(Math.max(Number(limit) || 30, 1), 200);
-    const page = list.slice(0, parsedLimit);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const pageItems = list.slice(parsedOffset, parsedOffset + parsedLimit);
 
-    return { ok: true, incidents: page, data: page, count: page.length, total: list.length };
+    return {
+      ok: true,
+      incidents: pageItems,
+      data: pageItems,
+      count: pageItems.length,
+      total: list.length,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + pageItems.length < list.length
+    };
   }
 
   async createSafetyIncident(data = {}, actor = 'SYSTEM') {
@@ -3719,8 +3749,12 @@ export class AdminConsoleService {
     return { ok: true, quotas, data: quotas, count: quotas.length };
   }
 
-  async listTickets({ status = null, priority = null, farmId = null, search = null, limit = 25 } = {}) {
-    const raw = (await firestoreClient.getCollection('support_tickets')) || [];
+  async listTickets({ status = null, priority = null, farmId = null, search = null, limit = 25, offset = 0 } = {}) {
+    // Bounded, ordered fetch instead of downloading the whole collection -
+    // "load more" previously could never reach page 2 since there was no
+    // offset support at all.
+    const page = await firestoreClient.queryPage('support_tickets', { orderByField: 'createdAt', direction: 'desc', limit: 1000 });
+    const raw = page?.docs || [];
     let list = raw.map(t => ({
       id: t.id,
       farmId: t.farmId || null,
@@ -3762,9 +3796,19 @@ export class AdminConsoleService {
 
     list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
     const parsedLimit = Math.min(Math.max(Number(limit) || 25, 1), 200);
-    const page = list.slice(0, parsedLimit);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    const pageItems = list.slice(parsedOffset, parsedOffset + parsedLimit);
 
-    return { ok: true, tickets: page, data: page, count: page.length, total: list.length };
+    return {
+      ok: true,
+      tickets: pageItems,
+      data: pageItems,
+      count: pageItems.length,
+      total: list.length,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + pageItems.length < list.length
+    };
   }
 
   async createTicket(data = {}, actor = 'superadmin_console') {
