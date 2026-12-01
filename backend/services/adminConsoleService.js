@@ -26,6 +26,7 @@ import { centralStorage } from './centralStorage.js';
 import { weatherService } from './weatherService.js';
 import { adminSessionStore } from './adminSessionStore.js';
 import { resolveLocations, formatLocation } from './geoIpService.js';
+import * as deviceCommandCache from './deviceCommandCache.js';
 
 export const adminEvents = new EventEmitter();
 adminEvents.setMaxListeners(100);
@@ -2292,6 +2293,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'ASSIGNED', farmId, plotId, status: 'ASSIGNED' });
     this.emitInvalidation('devices', farmId, 'device_assigned');
+    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, device: updated };
   }
 
@@ -2342,6 +2344,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'UNASSIGNED', farmId: prevFarmId, plotId: prevPlotId, status: 'UNASSIGNED' });
     this.emitInvalidation('devices', prevFarmId, 'device_unassigned');
+    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, device: updated };
   }
 
@@ -2377,6 +2380,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'BLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: 'BLOCKED' });
     this.emitInvalidation('devices', device.farmId || null, 'device_blocked');
+    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, device: updated };
   }
 
@@ -2412,6 +2416,7 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'UNBLOCKED', farmId: device.farmId || null, plotId: device.plotId || null, status: updated.status });
     this.emitInvalidation('devices', device.farmId || null, 'device_unblocked');
+    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, device: updated };
   }
 
@@ -2445,6 +2450,7 @@ export class AdminConsoleService {
     });
 
     this.emitEvent('device_event', { deviceId, action: 'KEY_ROTATED', farmId: device.farmId || null, plotId: device.plotId || null, status: device.status });
+    deviceCommandCache.invalidateDevice(deviceId);
     return { ok: true, deviceId, newAuthToken, rotatedAt: now };
   }
 
@@ -2494,6 +2500,8 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId, action: 'DECOMMISSIONED', farmId: prevFarmId, plotId: prevPlotId, status: 'DECOMMISSIONED' });
     this.emitInvalidation('devices', prevFarmId, 'device_decommissioned');
+    deviceCommandCache.invalidateDevice(deviceId);
+    if (prevFarmId && prevPlotId) deviceCommandCache.invalidateCommand(prevFarmId, prevPlotId);
     return { ok: true, deletedDeviceId: deviceId };
   }
 
@@ -2747,6 +2755,7 @@ export class AdminConsoleService {
       lastActuation: nowIso,
       updatedAt: nowIso
     }, { merge: true });
+    deviceCommandCache.invalidateCommand(farmId, plotId);
 
     const actorInfo = normalizeActor(actor);
     const logId = secureId('irr');
@@ -3420,6 +3429,7 @@ export class AdminConsoleService {
         lastActuation: now,
         updatedAt: now
       }, { merge: true });
+      deviceCommandCache.invalidateCommand(plot.farmId, plot.id);
 
       const logId = secureId('kill_irr');
       const logEntry = {

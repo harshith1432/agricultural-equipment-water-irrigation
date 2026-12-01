@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import { firestoreClient } from '../services/firestoreClient.js';
 import { adminConsoleService } from '../services/adminConsoleService.js';
 import { deviceLimiter } from '../middleware/rateLimiter.js';
+import * as deviceCommandCache from '../services/deviceCommandCache.js';
 
 const router = Router();
 
@@ -49,7 +50,12 @@ async function resolveDevice(req, res) {
     return null;
   }
 
-  const device = await firestoreClient.getDoc(`devices/${String(deviceId).slice(0, 80)}`);
+  const cleanId = String(deviceId).slice(0, 80);
+  let device = deviceCommandCache.getCachedDevice(cleanId);
+  if (!device) {
+    device = await firestoreClient.getDoc(`devices/${cleanId}`);
+    if (device) deviceCommandCache.setCachedDevice(cleanId, device);
+  }
   if (!device || device.authToken !== providedToken) {
     res.status(401).json({ success: false, error: 'Unauthorized: unknown device or invalid token.' });
     return null;
@@ -83,6 +89,7 @@ router.post('/devices/register', deviceLimiter, async (req, res) => {
         firmwareVersion: firmwareVersion || existing.firmwareVersion || null,
         ...(macAddress ? { macAddress } : {})
       });
+      deviceCommandCache.invalidateDevice(cleanId);
       return res.status(200).json({
         success: true,
         status: existing.status || 'UNASSIGNED',
@@ -134,36 +141,51 @@ router.get('/devices/command', deviceLimiter, async (req, res) => {
   const { deviceId, deviceData } = resolved;
 
   try {
-    const devPatch = { lastSeenAt: new Date().toISOString() };
+    // Heartbeat telemetry is low-stakes and changes every poll - buffer it
+    // in memory and flush to Firestore at most once per ~20s per device
+    // instead of writing on literally every 3s poll.
+    const heartbeatPatch = { lastSeenAt: new Date().toISOString() };
     if (req.query.rssiDbm !== undefined && Number.isFinite(Number(req.query.rssiDbm))) {
-      devPatch.rssiDbm = Number(req.query.rssiDbm);
+      heartbeatPatch.rssiDbm = Number(req.query.rssiDbm);
     }
     if (req.query.batteryMv !== undefined && Number.isFinite(Number(req.query.batteryMv))) {
-      devPatch.batteryMv = Number(req.query.batteryMv);
+      heartbeatPatch.batteryMv = Number(req.query.batteryMv);
     }
     if (req.query.uptimeSeconds !== undefined && Number.isFinite(Number(req.query.uptimeSeconds))) {
-      devPatch.uptimeSeconds = Number(req.query.uptimeSeconds);
+      heartbeatPatch.uptimeSeconds = Number(req.query.uptimeSeconds);
     }
-    await firestoreClient.updateDocument(`devices/${deviceId}`, devPatch);
+    const dueFlush = deviceCommandCache.bufferHeartbeat(deviceId, heartbeatPatch);
+    if (dueFlush) {
+      firestoreClient.updateDocument(`devices/${deviceId}`, dueFlush).catch(() => {});
+    }
 
     if (deviceData.blocked === true || deviceData.status !== 'ASSIGNED' || !deviceData.farmId || !deviceData.plotId) {
       return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
     }
 
-    const plot = await firestoreClient.getDoc(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`);
-    if (!plot) {
-      return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
+    // Serve the desired valve state from cache unless a real command
+    // (open/close/killswitch) has invalidated it since the last poll.
+    let commandPayload = deviceCommandCache.getCachedCommand(deviceData.farmId, deviceData.plotId);
+    if (!commandPayload) {
+      const plot = await firestoreClient.getDoc(`farms/${deviceData.farmId}/plots/${deviceData.plotId}`);
+      if (!plot) {
+        return res.status(200).json({ success: true, assigned: false, valveState: 'CLOSED', serverTime: new Date().toISOString() });
+      }
+      const valve = plot.valve || { state: 'CLOSED' };
+      commandPayload = {
+        assigned: true,
+        farmId: deviceData.farmId,
+        plotId: deviceData.plotId,
+        valveState: valve.state === 'OPEN' ? 'OPEN' : 'CLOSED',
+        commandNonce: valve.commandNonce ?? 0,
+        timerEnd: valve.timerEnd || null
+      };
+      deviceCommandCache.setCachedCommand(deviceData.farmId, deviceData.plotId, commandPayload);
     }
 
-    const valve = plot.valve || { state: 'CLOSED' };
     res.status(200).json({
       success: true,
-      assigned: true,
-      farmId: deviceData.farmId,
-      plotId: deviceData.plotId,
-      valveState: valve.state === 'OPEN' ? 'OPEN' : 'CLOSED',
-      commandNonce: valve.commandNonce ?? 0,
-      timerEnd: valve.timerEnd || null,
+      ...commandPayload,
       serverTime: new Date().toISOString()
     });
   } catch (error) {
