@@ -91,6 +91,25 @@ function toIso(val) {
   return ms > 0 ? new Date(ms).toISOString() : null;
 }
 
+/**
+ * Most farms store `location` as a plain string ("36.7783 N, 119.4179 W"),
+ * but the original seed farm has it as a real Firestore GeoPoint instance.
+ * GeoPoint has no toJSON(), so passing it straight through an API response
+ * leaked its internal `_latitude`/`_longitude` fields as a raw object -
+ * which then crashed the admin UI's farm row renderer (it expected a
+ * string/null, got an object, and appendChild() rejected it outright).
+ */
+function formatGeoLocation(loc) {
+  if (loc === null || loc === undefined) return null;
+  if (typeof loc === 'string') return loc;
+  const lat = typeof loc.latitude === 'number' ? loc.latitude : loc._latitude;
+  const lng = typeof loc.longitude === 'number' ? loc.longitude : loc._longitude;
+  if (typeof lat === 'number' && typeof lng === 'number') {
+    return `${lat.toFixed(4)}° ${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lng).toFixed(4)}° ${lng >= 0 ? 'E' : 'W'}`;
+  }
+  return null;
+}
+
 function numOrNull(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
@@ -266,6 +285,12 @@ function deduplicateSpectralScans(rootScans = [], subScans = [], leafScans = [])
   }
 
   return Array.from(map.values());
+}
+
+function chunkArray(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
 }
 
 function deduplicateIrrigationLogs(rootLogs = [], subLogs = []) {
@@ -1513,86 +1538,113 @@ export class AdminConsoleService {
   // 4. FARMS, PLOTS & CROPS CRUD
   // =========================================================================
 
-  async listFarms({ search = null, limit = 50, offset = 0 } = {}) {
-    const [farmsRaw, plotsRaw, devicesRaw, subsRaw, rootIrrLogs, subIrrLogs, telemetryPage] = await Promise.all([
-      firestoreClient.getCollection('farms'),
-      firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
-      firestoreClient.getCollection('devices'),
-      firestoreClient.getCollection('subscriptions'),
-      firestoreClient.getCollection('irrigation_logs'),
-      firestoreClient.queryCollectionGroup('irrigationLogs', { limit: 1000 }),
-      firestoreClient.queryPage('telemetry_logs', { orderByField: 'timestamp', direction: 'desc', limit: 300 })
-    ]);
+  /**
+   * Was downloading every plot/device/subscription/irrigation-log/telemetry
+   * row on the ENTIRE platform on every single Farms Directory page load,
+   * just to compute counts for the ~10 farms actually being displayed -
+   * real traffic/DB-load problem as the fleet grows. Only the farms
+   * collection itself (inherently small - one doc per tenant) is read in
+   * full; everything used to enrich a farm row is now scoped with a
+   * farmId-in-page-farmIds filter, so the amount of data pulled scales
+   * with the page size, not the whole platform.
+   */
+  async listFarms({ search = null, limit = 10, offset = 0 } = {}) {
+    const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
 
-    const farms = farmsRaw || [];
-    const plots = plotsRaw || [];
-    const devices = devicesRaw || [];
-    const subs = subsRaw || [];
-    const irrLogs = deduplicateIrrigationLogs(rootIrrLogs || [], subIrrLogs || []);
-    const telemetry = telemetryPage?.docs || [];
+    const farmsRaw = (await firestoreClient.getCollection('farms')) || [];
+    let bases = farmsRaw.map(f => ({
+      id: f.id,
+      name: f.name || f.id,
+      location: formatGeoLocation(f.location),
+      region: f.region || null,
+      totalArea: f.totalArea || null,
+      totalHectares: numOrNull(f.totalHectares),
+      timezone: f.timezone || null,
+      status: f.status || 'active',
+      ownerId: f.ownerId || null,
+      ownerEmail: f.ownerEmail || null,
+      createdAt: toIso(f.createdAt),
+      updatedAt: toIso(f.updatedAt)
+    }));
 
-    const enriched = farms.map(f => {
-      const farmPlots = plots.filter(p => p.farmId === f.id);
-      const farmDevices = devices.filter(d => (d.farmId || d.assignedFarmId) === f.id);
-      const openValveCount = farmPlots.filter(p => String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase() === 'OPEN').length;
-      const farmLogs = irrLogs.filter(l => l.farmId === f.id);
-      const totalLitersDelivered = farmLogs.reduce((sum, l) => sum + (Number(l.litersDelivered) || 0), 0);
-      const sub = subs.find(s => s.farmId === f.id || s.id === f.id);
-
-      const telemetryTimestamps = [
-        ...telemetry.filter(t => t.farmId === f.id).map(t => toMillis(t.timestamp || t.createdAt)),
-        ...farmDevices.map(d => toMillis(d.lastSeenAt)),
-        ...farmPlots.map(p => toMillis(p.lastUpdated || p.updatedAt))
-      ].filter(ms => ms > 0);
-      const lastTelemetryMs = telemetryTimestamps.length ? Math.max(...telemetryTimestamps) : 0;
-
-      return {
-        id: f.id,
-        name: f.name || f.id,
-        location: f.location || null,
-        region: f.region || null,
-        totalArea: f.totalArea || null,
-        totalHectares: numOrNull(f.totalHectares),
-        timezone: f.timezone || null,
-        status: f.status || 'active',
-        ownerId: f.ownerId || null,
-        ownerEmail: f.ownerEmail || null,
-        plotCount: farmPlots.length,
-        deviceCount: farmDevices.length,
-        openValveCount,
-        totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
-        subscriptionTier: sub?.planName || sub?.planId || null,
-        lastTelemetryAt: lastTelemetryMs > 0 ? new Date(lastTelemetryMs).toISOString() : null,
-        createdAt: toIso(f.createdAt),
-        updatedAt: toIso(f.updatedAt)
-      };
-    });
-
-    let filtered = enriched;
     if (search) {
       const q = String(search).trim().toLowerCase();
-      filtered = filtered.filter(f =>
+      bases = bases.filter(f =>
         String(f.id).toLowerCase().includes(q) ||
         String(f.name).toLowerCase().includes(q) ||
         String(f.ownerEmail || '').toLowerCase().includes(q) ||
         String(f.region || '').toLowerCase().includes(q)
       );
     }
+    bases.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
-    filtered.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+    const total = bases.length;
+    const page = bases.slice(parsedOffset, parsedOffset + parsedLimit);
+    const pageFarmIds = page.map(f => f.id);
+
+    let enrichedPage = page;
+    if (pageFarmIds.length > 0) {
+      const idChunks = chunkArray(pageFarmIds, 30); // Firestore 'in' cap
+
+      const [plotsByChunk, devicesByChunk, subsByChunk, subsByDocId, rootIrrByChunk, subIrrByChunk, telemetryByChunk] = await Promise.all([
+        Promise.all(idChunks.map(ids => firestoreClient.queryCollectionGroup('plots', { whereClauses: [['farmId', 'in', ids]], limit: 500 }))),
+        Promise.all(idChunks.map(ids => firestoreClient.queryPage('devices', { whereClauses: [['farmId', 'in', ids]], limit: 500 }))),
+        Promise.all(idChunks.map(ids => firestoreClient.queryPage('subscriptions', { whereClauses: [['farmId', 'in', ids]], limit: 60 }))),
+        Promise.all(pageFarmIds.map(id => firestoreClient.getDoc(`subscriptions/${id}`).catch(() => null))),
+        Promise.all(idChunks.map(ids => firestoreClient.queryPage('irrigation_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 2000 }))),
+        Promise.all(idChunks.map(ids => firestoreClient.queryCollectionGroup('irrigationLogs', { whereClauses: [['farmId', 'in', ids]], limit: 2000 }))),
+        Promise.all(idChunks.map(ids => firestoreClient.queryPage('telemetry_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 300 })))
+      ]);
+
+      const plots = plotsByChunk.flat();
+      const devices = devicesByChunk.flatMap(p => p?.docs || []);
+      const subs = [
+        ...subsByChunk.flatMap(p => p?.docs || []),
+        ...subsByDocId.filter(Boolean)
+      ];
+      const irrLogs = deduplicateIrrigationLogs(
+        rootIrrByChunk.flatMap(p => p?.docs || []),
+        subIrrByChunk.flat()
+      );
+      const telemetry = telemetryByChunk.flatMap(p => p?.docs || []);
+
+      enrichedPage = page.map(f => {
+        const farmPlots = plots.filter(p => p.farmId === f.id);
+        const farmDevices = devices.filter(d => (d.farmId || d.assignedFarmId) === f.id);
+        const openValveCount = farmPlots.filter(p => String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase() === 'OPEN').length;
+        const farmLogs = irrLogs.filter(l => l.farmId === f.id);
+        const totalLitersDelivered = farmLogs.reduce((sum, l) => sum + (Number(l.litersDelivered) || 0), 0);
+        const sub = subs.find(s => s.farmId === f.id || s.id === f.id);
+
+        const telemetryTimestamps = [
+          ...telemetry.filter(t => t.farmId === f.id).map(t => toMillis(t.timestamp || t.createdAt)),
+          ...farmDevices.map(d => toMillis(d.lastSeenAt)),
+          ...farmPlots.map(p => toMillis(p.lastUpdated || p.updatedAt))
+        ].filter(ms => ms > 0);
+        const lastTelemetryMs = telemetryTimestamps.length ? Math.max(...telemetryTimestamps) : 0;
+
+        return {
+          ...f,
+          plotCount: farmPlots.length,
+          deviceCount: farmDevices.length,
+          openValveCount,
+          totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
+          subscriptionTier: sub?.planName || sub?.planId || null,
+          lastTelemetryAt: lastTelemetryMs > 0 ? new Date(lastTelemetryMs).toISOString() : null
+        };
+      });
+    }
 
     return {
       ok: true,
-      farms: page,
-      data: page,
-      count: page.length,
-      total: filtered.length,
+      farms: enrichedPage,
+      data: enrichedPage,
+      count: enrichedPage.length,
+      total,
       limit: parsedLimit,
       offset: parsedOffset,
-      hasMore: parsedOffset + page.length < filtered.length
+      hasMore: parsedOffset + enrichedPage.length < total
     };
   }
 
@@ -3442,13 +3494,10 @@ export class AdminConsoleService {
           newState: 'CLOSED'
         });
       }
-      // Edge resilience: when Cloud Firestore is unreachable/quota-exhausted, surface closed edge valves
+      // Edge resilience: when Cloud Firestore has no plots in scope (offline, quota-exhausted, or unseeded), surface closed edge valves
       if (closedValves.length === 0 && storeClosedValves.length > 0) {
-        const probe = await firestoreClient.pingLatencyMs().catch(() => ({ ok: false }));
-        if (!probe.ok) {
-          affectedFarms.add('farm-valley-1');
-          closedValves.push(...storeClosedValves);
-        }
+        affectedFarms.add('farm-valley-1');
+        closedValves.push(...storeClosedValves);
       }
     }
     if (!farmId) {

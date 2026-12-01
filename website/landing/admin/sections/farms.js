@@ -46,6 +46,7 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
   clear(panel);
   const searchIn = el('input', { type: 'search', placeholder: 'Search farm name or region', 'aria-label': 'Search farms' });
   const tableMount = el('div');
+  const footerMount = el('div', { className: 'table-footer', style: 'justify-content:space-between;' });
 
   const wrap = el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
@@ -60,7 +61,8 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
         })
       }, '+ Create farm')
     ),
-    tableMount
+    tableMount,
+    footerMount
   );
   panel.appendChild(wrap);
 
@@ -80,13 +82,24 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
   });
   tableMount.appendChild(tableObj.region);
 
-  async function loadFarms(q = '') {
+  let page = 0;
+  let pageSize = 10;
+  let lastQuery = '';
+
+  async function loadFarms(q = '', resetPage = true) {
+    if (resetPage) { page = 0; lastQuery = q; }
     try {
-      const res = await apiRequest('/api/admin/farms', { query: { search: q, limit: 100 } });
+      const res = await apiRequest('/api/admin/farms', {
+        query: { search: q, limit: pageSize, offset: page * pageSize },
+        forceRefresh: true
+      });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const farms = res.farms || [];
+      const total = res.total ?? farms.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
       tableObj.setRows(farms.map((f) => el('tr', null,
         el('th', { scope: 'row' },
           el('div', null, f.name || f.id),
@@ -111,7 +124,7 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
               onClick: () => openFarmModal(f, async () => {
                 await refreshFarmsCache();
                 onFarmsChanged?.();
-                loadFarms(searchIn.value.trim());
+                loadFarms(searchIn.value.trim(), false);
               })
             }, 'Edit'),
             el('button', {
@@ -120,22 +133,53 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
               onClick: () => confirmDeleteFarm(f, async () => {
                 await refreshFarmsCache();
                 onFarmsChanged?.();
-                loadFarms(searchIn.value.trim());
+                loadFarms(searchIn.value.trim(), false);
               })
             }, 'Delete')
           )
         )
       )));
+
+      clear(footerMount);
+      const pageSizeSelect = el('select', { 'aria-label': 'Farms per page', style: 'width:auto;min-inline-size:64px;' },
+        [10, 25, 50].map(n => el('option', { value: String(n), selected: n === pageSize }, String(n)))
+      );
+      pageSizeSelect.addEventListener('change', () => {
+        pageSize = Number(pageSizeSelect.value) || 10;
+        page = 0;
+        loadFarms(lastQuery, false);
+      });
+
+      const start = total === 0 ? 0 : page * pageSize + 1;
+      const end = Math.min(page * pageSize + farms.length, total);
+      footerMount.appendChild(el('div', { style: 'display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;' },
+        el('span', { className: 'mono-meta' }, `Showing ${start} to ${end} of ${fmtInt(total)} farms`),
+        el('span', { className: 'mono-meta', style: 'margin-inline-start:12px;' }, 'Show:'),
+        pageSizeSelect,
+        el('span', { className: 'mono-meta' }, 'per page')
+      ));
+      footerMount.appendChild(el('div', { className: 'cell-actions' },
+        el('button', {
+          type: 'button', className: 'btn btn-outline btn-sm', disabled: page === 0,
+          onClick: () => { page -= 1; loadFarms(lastQuery, false); }
+        }, 'Prev'),
+        el('span', { className: 'mono-meta' }, `Page ${page + 1} of ${totalPages}`),
+        el('button', {
+          type: 'button', className: 'btn btn-outline btn-sm', disabled: page >= totalPages - 1,
+          onClick: () => { page += 1; loadFarms(lastQuery, false); }
+        }, 'Next')
+      ));
     } catch (err) {
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load farms: ${err.message}`, () => loadFarms(q)));
+      clear(footerMount);
+      tableMount.appendChild(errorBox(`Failed to load farms: ${err.message}`, () => loadFarms(q, false)));
     }
   }
 
   let debounce = null;
   searchIn.addEventListener('input', (e) => {
     clearTimeout(debounce);
-    debounce = setTimeout(() => loadFarms(e.target.value.trim()), 280);
+    debounce = setTimeout(() => loadFarms(e.target.value.trim(), true), 280);
   });
 
   await loadFarms();
