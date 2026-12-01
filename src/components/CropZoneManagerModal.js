@@ -17,7 +17,7 @@
  */
 
 import { firestoreService, FARM_ID } from '../firebase/firestoreService.js';
-import { INITIAL_FARM_DATA, PRESEEDED_CROPS } from '../firebase/mockFirestore.js';
+import { PRESEEDED_CROPS } from '../firebase/mockFirestore.js';
 import { icon } from '../utils/icons.js';
 import { t, onLocaleChange, getCropName, getStageName } from '../utils/i18n.js';
 import { escapeHtml, sanitizeText, sanitizeObject } from '../utils/sanitizer.js';
@@ -72,9 +72,10 @@ export function createCropZoneManagerModal({
   let editingCropId = null;
   let deleteConfirmTarget = null; // { type: 'zone' | 'crop', id, name, plotNumber }
 
-  let plots = sanitizeObject(Array.isArray(INITIAL_FARM_DATA?.plots) 
-    ? [...INITIAL_FARM_DATA.plots] 
-    : Object.values(INITIAL_FARM_DATA?.plots || {}));
+  // A real farmer starts with zero zones until they add one (or until
+  // firestoreService.subscribePlots reports their real data) - never
+  // fabricated demo plots.
+  let plots = [];
 
   let cropCatalog = sanitizeObject(Array.isArray(PRESEEDED_CROPS)
     ? [...PRESEEDED_CROPS]
@@ -99,11 +100,10 @@ export function createCropZoneManagerModal({
   function setupRealtimeListeners() {
     // 1. Subscribe to plots from firestoreService
     unsubscribePlots = firestoreService.subscribePlots((updatedPlots) => {
-      if (Array.isArray(updatedPlots) && updatedPlots.length > 0) {
-        plots = sanitizeObject(updatedPlots);
-      } else if (!plots || plots.length === 0) {
-        plots = sanitizeObject(Object.values(INITIAL_FARM_DATA?.plots || {}));
-      }
+      // An empty array is a legitimate, confirmed state (this farmer
+      // genuinely has zero zones yet) - it must render as empty, not get
+      // quietly replaced with fabricated demo data.
+      plots = sanitizeObject(Array.isArray(updatedPlots) ? updatedPlots : []);
       if (!currentSelectedPlotId && plots.length > 0) {
         currentSelectedPlotId = plots[0].id;
       }

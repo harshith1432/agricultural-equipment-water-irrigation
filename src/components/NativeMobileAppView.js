@@ -22,7 +22,6 @@ import { createAIIntelligenceView } from './dashboards/AIIntelligenceView.js';
 import { createUsageAnalyticsView } from './UsageAnalyticsView.js';
 import { createSettingsView } from './SettingsView.js';
 import { createSettingsDeviceManagerView } from './dashboards/SettingsDeviceManagerView.js';
-import { INITIAL_FARM_DATA } from '../firebase/mockFirestore.js';
 import { onLocaleChange } from '../utils/i18n.js';
 import { icon } from '../utils/icons.js';
 
@@ -70,7 +69,10 @@ export function createNativeMobileAppView({
   })();
   let activeTab = TAB_ALIASES[initialTab] || TAB_ALIASES[savedTab] || savedTab || initialTab || 'spectroscopy';
   let currentPlotId = selectedPlotId || "plot-1";
-  let activePlots = (plots && plots.length > 0) ? plots : Object.values(INITIAL_FARM_DATA.plots || {});
+  // A real farmer with zero plots/valves yet sees a genuine empty state -
+  // never fabricated demo zones (this used to fall back to Carlos's
+  // invented vineyard data whenever `plots` was empty).
+  let activePlots = plots || [];
 
   // Compute pending synergy recommendations count for bottom badge
   const pendingSynergyCount = (actionRecommendations || []).filter(r => r?.status === 'PENDING').length;

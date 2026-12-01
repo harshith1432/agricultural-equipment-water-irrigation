@@ -29,7 +29,6 @@ import { createCropOverviewScreen } from './components/CropOverviewScreen.js';
 import { createFieldZoneScreen } from './components/FieldZoneScreen.js';
 import { createClosedLoopSynergySection } from './components/ClosedLoopSynergyCard.js';
 import { authService } from './firebase/authService.js';
-import { INITIAL_FARM_DATA } from './firebase/mockFirestore.js';
 import { generateSpectralSignature, processSpectralVector } from './hardware/chemometricsEngine.js';
 import { deviceManager } from './hardware/deviceManager.js';
 import { labartSoilSensorUSB } from './hardware/labartSoilSensorUSB.js';
@@ -66,10 +65,13 @@ class AgriSpectraApp {
     this.selectedPlotId = localStorage.getItem('agrispectra_selected_plot') || "plot-1";
     this.activeMobileTab = localStorage.getItem('agrispectra_mobile_tab') || 'dashboard';
 
-    // Reactive State - populated when user is authenticated
-    this.plots = this.currentUser ? Object.values(INITIAL_FARM_DATA.plots || {}) : [];
-    this.actionRecommendations = this.currentUser ? Object.values(INITIAL_FARM_DATA.actionRecommendations || {}) : [];
-    this.irrigationLogs = this.currentUser ? Object.values(INITIAL_FARM_DATA.irrigationLogs || []) : [];
+    // Reactive State - this.currentUser isn't assigned until later in this
+    // constructor, so these always start empty regardless; real values are
+    // populated once _startDataSubscriptions()'s live Firestore listeners
+    // report this farmer's actual (possibly genuinely empty) data.
+    this.plots = [];
+    this.actionRecommendations = [];
+    this.irrigationLogs = [];
     this.latestScanAnalysis = null;
 
     let cachedMetrics = null;

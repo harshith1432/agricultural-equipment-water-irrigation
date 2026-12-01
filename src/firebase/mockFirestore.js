@@ -16,7 +16,7 @@ export const USER_PREFS_STORAGE_KEY = "agrispectra_user_prefs";
 // since loadData() normally trusts whatever's already cached over
 // re-deriving fresh seed data. Any cached chamber stamped with an older
 // version is discarded and regenerated on next load instead.
-const SEED_SCHEMA_VERSION = 2;
+const SEED_SCHEMA_VERSION = 3;
 
 /**
  * Generates an authoritative 76-band reflectance array (350nm to 1100nm in 10nm increments)

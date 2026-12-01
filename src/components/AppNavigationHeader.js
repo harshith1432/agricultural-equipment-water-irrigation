@@ -44,11 +44,13 @@ export function createAppNavigationHeader({
     header.setAttribute('style', 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transform: none !important; filter: none !important;');
   }
 
+  // No fabricated placeholder zone - a farmer with zero real plots sees an
+  // honest "no zones yet" label instead of an invented crop/zone name.
   let currentPlot = plots.find(p => p.id === selectedPlotId) || plots[0] || {
-    id: 'plot-1',
-    plotNumber: 1,
-    name: 'Zone 1 - Potato Field Zone',
-    crop: 'Potato Crop'
+    id: null,
+    plotNumber: null,
+    name: '',
+    crop: null
   };
 
   let isMoreMenuOpen = false;
@@ -276,7 +278,7 @@ export function createAppNavigationHeader({
                 >
                   <div class="flex items-center gap-2 min-w-0">
                     ${icon('sprout', 'w-4 h-4 text-[#0E5431] flex-shrink-0')}
-                    <span class="truncate">${t('zone_label')} ${currentPlot.plotNumber}: ${getCropName(currentPlot.crop)}</span>
+                    <span class="truncate">${currentPlot.id ? `${t('zone_label')} ${currentPlot.plotNumber}: ${getCropName(currentPlot.crop)}` : t('no_zones_yet', 'No zones yet')}</span>
                   </div>
                   ${icon('chevronDown', 'w-3.5 h-3.5 text-slate-400 flex-shrink-0')}
                 </button>
