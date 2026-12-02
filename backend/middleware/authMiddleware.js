@@ -121,9 +121,12 @@ export async function resolveAuthenticatedUser({ token = null, secret = null } =
 
   if (trimmed.split('.').length === 3) {
     try {
-      const { adminApp } = await import('firebase-admin/app').catch(() => ({}));
+      // See the matching note in authenticate() below - "adminApp" is not a
+      // real export of firebase-admin/app, so this always evaluated the
+      // condition to false and never actually verified a real ID token.
+      const { getApps } = await import('firebase-admin/app').catch(() => ({}));
       const { getAuth } = await import('firebase-admin/auth').catch(() => ({}));
-      if (adminApp && getAuth && adminApp.getApps().length > 0) {
+      if (getApps && getAuth && getApps().length > 0) {
         const decoded = await getAuth().verifyIdToken(trimmed);
         if (decoded && decoded.uid) {
           const isBootstrapSuperAdmin = decoded.email && BOOTSTRAP_SUPERADMIN_EMAILS.includes(decoded.email);
@@ -291,9 +294,16 @@ export async function authenticate(req, res, next) {
         // Attempt Firebase ID Token verification via Admin SDK if token is JWT format
         if (token.split('.').length === 3) {
           try {
-            const { adminApp } = await import('firebase-admin/app').catch(() => ({}));
+            // firebase-admin/app has no named "adminApp" export - this used to
+            // destructure undefined, so the condition below was always false
+            // and verifyIdToken() was never actually reached. Every real
+            // Firebase-authenticated caller (any genuine mobile/web user, not
+            // a dev stub token) fell through to "Invalid or expired
+            // authorization token" regardless of how valid their ID token
+            // actually was.
+            const { getApps } = await import('firebase-admin/app').catch(() => ({}));
             const { getAuth } = await import('firebase-admin/auth').catch(() => ({}));
-            if (adminApp && getAuth && adminApp.getApps().length > 0) {
+            if (getApps && getAuth && getApps().length > 0) {
               const decoded = await getAuth().verifyIdToken(token);
               if (decoded && decoded.uid) {
                 const isBootstrapSuperAdmin = decoded.email && BOOTSTRAP_SUPERADMIN_EMAILS.includes(decoded.email);
