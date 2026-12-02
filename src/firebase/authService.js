@@ -115,12 +115,23 @@ class AuthService {
       setTimeout(async () => {
         try {
           console.log("[AuthService] Auto-syncing cached user session to Cloud Firestore & Enterprise Backend...", this.currentUser.uid);
-          const profileData = await this.syncUserProfile(this.currentUser);
+          // Deliberately withhold this device's own cached farmId/farmName
+          // from the call - syncUserProfile() trusts a caller-supplied
+          // farmId over whatever is already stored for this uid, so passing
+          // the cached value straight back just reaffirms it forever even
+          // if it was wrong (e.g. left over from a bug fixed since, or from
+          // before this uid's farm was created). Omitting it forces the
+          // fallback to Firestore's own stored farmId, which is what
+          // actually agrees with the admin console and the ESP32 binding.
+          const { farmId: _cachedFarmId, farmName: _cachedFarmName, ...userWithoutCachedFarm } = this.currentUser;
+          const profileData = await this.syncUserProfile(userWithoutCachedFarm);
           if (profileData) {
+            this.currentUser = { ...this.currentUser, ...profileData };
             this.currentUserProfile = profileData;
             this.currentUser.isOffline = false;
             this.isOfflineSession = false;
             this._saveCachedSession(this.currentUser);
+            firestoreService.setActiveUser(this.currentUser);
             await this.syncProfileToBackend(profileData);
             this._notifyListeners();
           }
@@ -135,11 +146,28 @@ class AuthService {
       try {
         firebaseOnAuthStateChanged(this.auth, async (user) => {
           if (user) {
-            this.currentUser = user;
+            // Merge, don't replace: an explicit sign-in flow (email/password,
+            // Google) may have already set a correct farmId on this.currentUser
+            // moments earlier, and this listener can fire right after with the
+            // raw Firebase Auth user object, which carries no app-specific
+            // farmId field at all - replacing outright would wipe it out from
+            // under whatever is reading it next.
+            this.currentUser = { ...this.currentUser, ...user };
             this.isOfflineSession = false;
             try {
-              const profile = await this.syncUserProfile(user);
+              const profile = await this.syncUserProfile(this.currentUser);
               this.currentUserProfile = profile;
+              if (profile) {
+                // syncUserProfile() is the one place that actually resolves
+                // the authoritative farmId (from Firestore if this device's
+                // own guess was missing/wrong) - feed it back into the active
+                // session and farm context, not just this.currentUserProfile,
+                // or every Firestore write for the rest of this session keeps
+                // targeting whatever farmId was active before this resolved.
+                this.currentUser = { ...this.currentUser, ...profile };
+                this._saveCachedSession(this.currentUser);
+                firestoreService.setActiveUser(this.currentUser);
+              }
             } catch (err) {
               console.warn("[AuthService] Profile sync error:", err);
             }
@@ -1606,7 +1634,12 @@ class AuthService {
 
     const effectiveFarmId = isHarshith
       ? 'farm-valley-1'
-      : (additionalData.farmId || user.farmId || existingData?.farmId || (targetUid ? `farm_${targetUid}` : DEFAULT_FARM_ID));
+      // Firestore's own stored farmId wins once a profile already exists -
+      // farmId is a one-time provisioning decision, not something that
+      // should drift based on whatever a particular device happens to have
+      // cached locally. Caller-supplied/computed values only apply the
+      // first time this uid is ever provisioned (existingData is null).
+      : (existingData?.farmId || additionalData.farmId || user.farmId || (targetUid ? `farm_${targetUid}` : DEFAULT_FARM_ID));
 
     const effectiveFarmIds = existingData?.farmIds ||
       (Array.isArray(additionalData.farmIds) ? additionalData.farmIds : [effectiveFarmId]);

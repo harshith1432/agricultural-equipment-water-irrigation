@@ -104,6 +104,7 @@ unsigned long gValveAutoCloseMs = MAX_VALVE_OPEN_FAILSAFE_MS;
 bool gWsConnected = false;
 bool gWsAuthenticated = false;
 bool gHasConnectedOnce = false;
+bool gDeviceAssigned = false;
 bool gNeedReconnectFlag = false;
 unsigned long gCurrentBackoffMs = BASE_RECONNECT_MS;
 unsigned long gLastHeartbeatMs = 0;
@@ -211,6 +212,11 @@ void drawOledStatus() {
   u8x8.setFont(u8x8_font_chroma48medium8_r);
   u8x8.clearLine(0);
   u8x8.drawString(0, 0, "AgriSpectra WS");
+
+  u8x8.clearLine(1);
+  if (gWsAuthenticated && !gDeviceAssigned) {
+    u8x8.drawString(0, 1, "* UNASSIGNED *");
+  }
 
   u8x8.clearLine(2);
   u8x8.drawString(0, 2, gDeviceId.substring(0, 16).c_str());
@@ -517,6 +523,12 @@ void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
             sendStateReport("RECONCILE_SAFETY_OFF");
           }
 
+          gDeviceAssigned = doc["assigned"] | false;
+          if (!gDeviceAssigned && gValveOpen) {
+            applyRelayHardware(false);
+            sendStateReport("UNASSIGNED_SAFETY_OFF");
+          }
+
           gStatusLine = "WS: ONLINE";
           Serial.println("[WS] DEVICE_REGISTER acknowledged. Listening continuously.");
         } else {
@@ -548,6 +560,29 @@ void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
 
       if (msgType == "VALVE_COMMAND") {
         handleIncomingValveCommand(doc);
+        return;
+      }
+
+      if (msgType == "DEVICE_ASSIGNMENT_UPDATE") {
+        // Pushed by the backend the moment an admin assigns/unassigns this
+        // device in the console, so the OLED reflects reality immediately
+        // instead of silently keeping whatever it last displayed (this was
+        // previously ignored entirely - the message was already being sent,
+        // nothing on the device ever read it).
+        bool wasAssigned = gDeviceAssigned;
+        gDeviceAssigned = doc["assigned"] | false;
+        if (!gDeviceAssigned) {
+          if (gValveOpen) {
+            applyRelayHardware(false);
+          }
+          sendStateReport("UNASSIGNED_SAFETY_OFF");
+          gStatusLine = "UNASSIGNED";
+          Serial.println("[WS] Admin unassigned this device. Valve forced CLOSED.");
+        } else if (!wasAssigned) {
+          gStatusLine = "WS: ONLINE";
+          Serial.println("[WS] Admin assigned this device to a farm/valve.");
+        }
+        drawOledStatus();
         return;
       }
 
