@@ -671,7 +671,7 @@ export function registerUICompleteOptionsAuditTests() {
   });
 
   describe('UI Option Audit - Modal 3: Dashboard Bento Settings Modal', () => {
-    it('toggles all 8 widget checkboxes, resets defaults, and saves layout', () => {
+    it('toggles all 7 widget checkboxes, resets defaults, and saves layout', () => {
       let savedSettings = null;
       let modalClosed = false;
 
@@ -683,9 +683,9 @@ export function registerUICompleteOptionsAuditTests() {
       expect(Boolean(modal)).toBe(true);
       assertNoCorruptText(modal, 'DashboardSettingsModal');
 
-      // 1. Verify exactly 8 widget checkboxes
+      // 1. Verify exactly 7 widget checkboxes
       const toggles = modal.querySelectorAll('.widget-toggle-input');
-      expect(toggles.length).toBe(8);
+      expect(toggles.length).toBe(7);
 
       // Toggle first checkbox (weather_hero) off
       toggles[0].checked = false;

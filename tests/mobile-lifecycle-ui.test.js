@@ -213,7 +213,6 @@ export function registerMobileLifecycleTests() {
       localStorage.clear();
       const settings = getDashboardWidgetSettings();
       expect(settings.weather_hero).toBe(true);
-      expect(settings.plot_canvas).toBe(true);
       expect(settings.vitality_gauge).toBe(true);
       expect(settings.pressure_meter).toBe(true);
       expect(settings.water_ledger).toBe(true);
@@ -226,18 +225,15 @@ export function registerMobileLifecycleTests() {
       localStorage.clear();
       const custom = {
         ...DEFAULT_WIDGET_CONFIG,
-        plot_canvas: false,
         pressure_meter: false
       };
       saveDashboardWidgetSettings(custom);
 
       const loaded = getDashboardWidgetSettings();
-      expect(loaded.plot_canvas).toBe(false);
       expect(loaded.pressure_meter).toBe(false);
       expect(loaded.weather_hero).toBe(true);
 
       const reset = resetDashboardWidgetSettings();
-      expect(reset.plot_canvas).toBe(true);
       expect(reset.pressure_meter).toBe(true);
     });
 
