@@ -752,12 +752,22 @@ export function createIrrigationManagementView({
       // actually visible to admins (e.g. to assign an ESP32 to it) instead of
       // existing only in this device's local hardware simulation state.
       try {
-        await firestoreService.createPlot({
+        const createdPlot = await firestoreService.createPlot({
           name,
           plotNumber: plots.length + 1,
           crop: null,
           valve: { id: gate, state: 'CLOSED', flowRate: flow, timerEnd: null }
         });
+        // registerValve() above had no real plotId to give this valve yet
+        // (the cloud plot didn't exist until just now) - patch it in so
+        // actuating this valve resolves to the real Firestore plot instead
+        // of falling back to sending this local-only cosmetic id
+        // (e.g. "valve-4779") to the backend as if it were a plot id, which
+        // the backend obviously can't find ("Plot 'valve-4779' not found").
+        const localValve = irrigationControllerAdapter.getValve(newId);
+        if (localValve && createdPlot?.id) {
+          localValve.plotId = createdPlot.id;
+        }
       } catch (err) {
         console.warn('[IrrigationManagementView] Could not persist new valve to cloud farm:', err?.message || err);
       }
