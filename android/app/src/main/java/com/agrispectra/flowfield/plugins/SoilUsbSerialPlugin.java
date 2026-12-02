@@ -9,6 +9,7 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.util.Log;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -38,6 +39,7 @@ import java.util.Map;
 @CapacitorPlugin(name = "SoilUsbSerial")
 public class SoilUsbSerialPlugin extends Plugin {
 
+    private static final String TAG = "SoilUsbSerial";
     private static final String ACTION_USB_PERMISSION = "com.agrispectra.flowfield.USB_PERMISSION";
 
     private static SoilUsbSerialPlugin instance;
@@ -53,6 +55,7 @@ public class SoilUsbSerialPlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
+        Log.d(TAG, "load(): SoilUsbSerialPlugin registered");
 
         ProbeTable table = UsbSerialProber.getDefaultProbeTable();
         // Make sure every WCH CH34x PID found in Soil_Detector_1.0.1.apk resolves to
@@ -101,10 +104,23 @@ public class SoilUsbSerialPlugin extends Plugin {
     public void listDevices(PluginCall call) {
         UsbManager manager = (UsbManager) getContext().getSystemService(Context.USB_SERVICE);
         List<UsbSerialDriver> drivers = prober.findAllDrivers(manager);
+        Log.d(TAG, "listDevices: raw UsbManager.getDeviceList()=" + manager.getDeviceList().size()
+                + " driverProbeMatches=" + drivers.size());
+        for (UsbDevice raw : manager.getDeviceList().values()) {
+            Log.d(TAG, "  raw USB device: id=" + raw.getDeviceId()
+                    + " vid=0x" + Integer.toHexString(raw.getVendorId())
+                    + " pid=0x" + Integer.toHexString(raw.getProductId())
+                    + " name=" + raw.getDeviceName()
+                    + " class=" + raw.getDeviceClass() + " subclass=" + raw.getDeviceSubclass());
+        }
 
         JSArray arr = new JSArray();
         for (UsbSerialDriver d : drivers) {
             UsbDevice dev = d.getDevice();
+            Log.d(TAG, "  driver match: " + d.getClass().getSimpleName()
+                    + " vid=0x" + Integer.toHexString(dev.getVendorId())
+                    + " pid=0x" + Integer.toHexString(dev.getProductId())
+                    + " hasPermission=" + manager.hasPermission(dev));
             JSObject o = new JSObject();
             o.put("deviceId", dev.getDeviceId());
             o.put("vendorId", dev.getVendorId());
@@ -123,6 +139,7 @@ public class SoilUsbSerialPlugin extends Plugin {
     @PluginMethod
     public void connect(PluginCall call) {
         Integer deviceId = call.getInt("deviceId");
+        Log.d(TAG, "connect() called with deviceId=" + deviceId + " baudRate=" + call.getInt("baudRate"));
         if (deviceId == null) {
             call.reject("deviceId is required");
             return;
@@ -137,11 +154,17 @@ public class SoilUsbSerialPlugin extends Plugin {
             }
         }
         if (target == null) {
+            Log.e(TAG, "connect(): USB_DEVICE_NOT_FOUND for deviceId=" + deviceId
+                    + " (currently attached: " + manager.getDeviceList().size() + " devices)");
             call.reject("USB_DEVICE_NOT_FOUND");
             return;
         }
 
-        if (!manager.hasPermission(target)) {
+        boolean hasPermission = manager.hasPermission(target);
+        Log.d(TAG, "connect(): target found vid=0x" + Integer.toHexString(target.getVendorId())
+                + " pid=0x" + Integer.toHexString(target.getProductId()) + " hasPermission=" + hasPermission);
+
+        if (!hasPermission) {
             registerReceiversSafely();
             pendingConnectCall = call;
             pendingDevice = target;
@@ -153,6 +176,7 @@ public class SoilUsbSerialPlugin extends Plugin {
                 flags |= PendingIntent.FLAG_MUTABLE;
             }
             PendingIntent permissionIntent = PendingIntent.getBroadcast(getContext(), 0, intent, flags);
+            Log.d(TAG, "connect(): requesting USB permission via PendingIntent, action=" + ACTION_USB_PERMISSION);
             manager.requestPermission(target, permissionIntent);
             // Resolved asynchronously from usbPermissionReceiver -> doConnect/reject.
             return;
@@ -172,14 +196,18 @@ public class SoilUsbSerialPlugin extends Plugin {
                 }
             }
             if (driver == null) {
+                Log.e(TAG, "doConnect(): NO_DRIVER_FOR_DEVICE deviceId=" + device.getDeviceId());
                 call.reject("NO_DRIVER_FOR_DEVICE");
                 return;
             }
+            Log.d(TAG, "doConnect(): using driver " + driver.getClass().getSimpleName()
+                    + " ports=" + driver.getPorts().size());
 
             closeActivePortQuietly();
 
             UsbDeviceConnection connection = manager.openDevice(driver.getDevice());
             if (connection == null) {
+                Log.e(TAG, "doConnect(): USB_OPEN_FAILED (openDevice returned null)");
                 call.reject("USB_OPEN_FAILED");
                 return;
             }
@@ -204,6 +232,8 @@ public class SoilUsbSerialPlugin extends Plugin {
             // Critical for powering/biasing certain USB-RS485 dongles.
             port.setDTR(true);
             port.setRTS(true);
+            Log.d(TAG, "doConnect(): port opened OK baud=" + baud + " dataBits=" + dataBits
+                    + " stopBits=" + stopBitsArg + " parity=" + parityArg);
 
             activePort = port;
             activeConnection = connection;
@@ -214,8 +244,10 @@ public class SoilUsbSerialPlugin extends Plugin {
             ret.put("baudRate", baud);
             call.resolve(ret);
         } catch (IOException e) {
+            Log.e(TAG, "doConnect(): USB_CONNECT_FAILED", e);
             call.reject("USB_CONNECT_FAILED: " + e.getMessage(), e);
         } catch (Exception e) {
+            Log.e(TAG, "doConnect(): USB_CONNECT_FAILED", e);
             call.reject("USB_CONNECT_FAILED: " + e.getMessage(), e);
         }
     }
@@ -223,6 +255,7 @@ public class SoilUsbSerialPlugin extends Plugin {
     @PluginMethod
     public void transceive(PluginCall call) {
         if (activePort == null) {
+            Log.e(TAG, "transceive(): NOT_CONNECTED (activePort is null)");
             call.reject("NOT_CONNECTED");
             return;
         }
@@ -236,10 +269,14 @@ public class SoilUsbSerialPlugin extends Plugin {
 
         try {
             byte[] txBytes = hexToBytes(hex);
+            Log.d(TAG, "transceive(): TX=" + hex + " timeoutMs=" + timeoutMs);
 
             // Drain any stale RX bytes left over from a previous exchange.
             byte[] drain = new byte[256];
-            while (activePort.read(drain, 30) > 0) { /* discard */ }
+            int drained;
+            while ((drained = activePort.read(drain, 30)) > 0) {
+                Log.d(TAG, "transceive(): drained " + drained + " stale bytes: " + bytesToHex(java.util.Arrays.copyOf(drain, drained)));
+            }
 
             activePort.write(txBytes, timeoutMs);
 
@@ -262,11 +299,13 @@ public class SoilUsbSerialPlugin extends Plugin {
             }
 
             byte[] rxBytes = rx.toByteArray();
+            Log.d(TAG, "transceive(): RX=" + bytesToHex(rxBytes) + " (" + rxBytes.length + " bytes)");
             JSObject ret = new JSObject();
             ret.put("hex", bytesToHex(rxBytes));
             ret.put("byteCount", rxBytes.length);
             call.resolve(ret);
         } catch (IOException e) {
+            Log.e(TAG, "transceive(): USB_TRANSCEIVE_FAILED", e);
             call.reject("USB_TRANSCEIVE_FAILED: " + e.getMessage(), e);
         }
     }
@@ -297,16 +336,29 @@ public class SoilUsbSerialPlugin extends Plugin {
             synchronized (SoilUsbSerialPlugin.this) {
                 UsbDevice device = getDeviceExtra(intent);
                 boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                Log.d(TAG, "usbPermissionReceiver: granted=" + granted
+                        + " device=" + (device != null ? ("id=" + device.getDeviceId()) : "null")
+                        + " pendingDevice=" + (pendingDevice != null ? ("id=" + pendingDevice.getDeviceId()) : "null")
+                        + " pendingConnectCall=" + (pendingConnectCall != null));
                 if (pendingConnectCall == null) return;
-                if (device != null && pendingDevice != null && device.getDeviceId() == pendingDevice.getDeviceId()) {
+                // Our PendingIntent is scoped to this package via intent.setPackage(), so we
+                // only ever get this broadcast for a device WE requested permission for -
+                // if EXTRA_DEVICE comes back null (seen on some OEM skins), still resolve
+                // the pending call against pendingDevice instead of leaving the JS promise
+                // hanging forever with no visible error.
+                UsbDevice resolvedDevice = device != null ? device : pendingDevice;
+                if (resolvedDevice != null && pendingDevice != null && resolvedDevice.getDeviceId() == pendingDevice.getDeviceId()) {
                     PluginCall call = pendingConnectCall;
                     pendingConnectCall = null;
                     pendingDevice = null;
                     if (granted) {
-                        doConnect(call, device);
+                        doConnect(call, resolvedDevice);
                     } else {
+                        Log.e(TAG, "usbPermissionReceiver: USB_PERMISSION_DENIED by user/OS");
                         call.reject("USB_PERMISSION_DENIED");
                     }
+                } else {
+                    Log.e(TAG, "usbPermissionReceiver: device id mismatch or no pending device - leaving call pending");
                 }
             }
         }
@@ -327,6 +379,7 @@ public class SoilUsbSerialPlugin extends Plugin {
      * requiring an app restart.
      */
     public static void notifyDeviceAttachedFromIntent(Context context, Intent intent) {
+        Log.d(TAG, "notifyDeviceAttachedFromIntent(): instance=" + (instance != null));
         if (instance == null) return;
         UsbDevice device = getDeviceExtra(intent);
         JSObject data = new JSObject();

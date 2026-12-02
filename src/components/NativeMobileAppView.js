@@ -118,6 +118,30 @@ export function createNativeMobileAppView({
   const tabScrollPositions = {};
   let currentActiveTabKey = null;
 
+  function computePlotsSignature(plotList = []) {
+    return (Array.isArray(plotList) ? plotList : []).map(p => [
+      p?.id || '',
+      p?.name || '',
+      p?.plotNumber ?? '',
+      p?.crop ?? '',
+      p?.stage ?? '',
+      p?.valve?.id || '',
+      p?.valve?.state || '',
+      p?.valve?.flowRate ?? '',
+      p?.valve?.executionStatus || '',
+      p?.valve?.deviceOnline ?? '',
+      p?.updatedAt || '',
+      Array.isArray(p?.soilSensors) ? p.soilSensors.map(s => `${s.probeId}:${s.vwc}`).join(',') : ''
+    ].join('|')).join(';;');
+  }
+
+  function computeRecsSignature(recs = []) {
+    return (Array.isArray(recs) ? recs : []).map(r => `${r?.id || ''}:${r?.status || ''}`).join(';;');
+  }
+
+  let lastPlotsSignature = computePlotsSignature(activePlots);
+  let lastRecsSignature = computeRecsSignature(actionRecommendations);
+
   // Continuously record user scroll position per tab
   scrollBody.addEventListener('scroll', () => {
     if (currentActiveTabKey) {
@@ -336,25 +360,74 @@ export function createNativeMobileAppView({
 
   // Exposed update method for data subscriptions without destroying UI or resetting scroll
   container.updateData = function(newData = {}) {
+    let plotsChanged = false;
+    let recsChanged = false;
+    let scanChanged = false;
+
     if (newData.plots && Array.isArray(newData.plots)) {
+      const nextSig = computePlotsSignature(newData.plots);
+      if (nextSig !== lastPlotsSignature) {
+        plotsChanged = true;
+        lastPlotsSignature = nextSig;
+      }
       activePlots = newData.plots;
     }
     if (newData.actionRecommendations && Array.isArray(newData.actionRecommendations)) {
+      const nextRecSig = computeRecsSignature(newData.actionRecommendations);
+      if (nextRecSig !== lastRecsSignature) {
+        recsChanged = true;
+        lastRecsSignature = nextRecSig;
+      }
       actionRecommendations = newData.actionRecommendations;
       const count = actionRecommendations.filter(r => r?.status === 'PENDING').length;
       bottomNav.setBadge('synergy', count);
       bottomNav.setBadge('ai', count);
     }
+    if (newData.latestScanAnalysis !== undefined && newData.latestScanAnalysis !== latestScanAnalysis) {
+      latestScanAnalysis = newData.latestScanAnalysis;
+      scanChanged = true;
+    }
     if (newData.telemetryMetrics) {
       telemetryMetrics = newData.telemetryMetrics;
     }
+
+    let selectedPlotChanged = false;
     if (newData.selectedPlotId && newData.selectedPlotId !== currentPlotId) {
       currentPlotId = newData.selectedPlotId;
-      delete screenCache['dashboard'];
-      delete screenCache['overview'];
-      delete screenCache['soil'];
-      renderActiveScreen({ resetScroll: false });
+      selectedPlotChanged = true;
+    }
+    if (activePlots.length > 0 && !activePlots.some(p => p.id === currentPlotId)) {
+      currentPlotId = activePlots[0].id;
+      selectedPlotChanged = true;
+    }
+
+    if (plotsChanged || selectedPlotChanged) {
+      if (typeof header.updatePlots === 'function') {
+        header.updatePlots(activePlots, currentPlotId);
+      }
+
+      const activeScreen = screenCache[currentActiveTabKey];
+      const hasInlineUpdate = activeScreen && typeof activeScreen.updatePlots === 'function';
+
+      ['dashboard', 'overview', 'irrigation', 'synergy', 'ai', 'usage', 'soil', 'spectroscopy'].forEach(k => {
+        if (k === currentActiveTabKey && hasInlineUpdate) return;
+        delete screenCache[k];
+      });
+
+      if (hasInlineUpdate) {
+        activeScreen.updatePlots(activePlots, currentPlotId);
+      } else {
+        renderActiveScreen({ resetScroll: false });
+      }
       return;
+    }
+
+    if (recsChanged || scanChanged) {
+      ['dashboard', 'overview', 'synergy', 'ai', 'spectroscopy'].forEach(k => delete screenCache[k]);
+      if (['dashboard', 'overview', 'synergy', 'ai', 'spectroscopy'].includes(currentActiveTabKey)) {
+        renderActiveScreen({ resetScroll: false });
+        return;
+      }
     }
 
     // Dynamic in-place metric updates on the active screen without DOM teardown or scroll bounce

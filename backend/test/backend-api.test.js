@@ -6,6 +6,7 @@
 process.env.NODE_ENV = 'test';
 
 import { app } from '../server.js';
+import { firestoreClient } from '../services/firestoreClient.js';
 import http from 'http';
 
 let server;
@@ -75,7 +76,7 @@ async function runTests() {
         const res = await request('GET', '/api/health');
         assert(res.status === 200, `Expected 200, got ${res.status}`);
         assert(res.body.status === "HEALTHY", `Expected HEALTHY, got ${res.body.status}`);
-        assert(res.body.database?.projectId === "water-irrigation-system-8aeeb", "Project ID mismatch");
+        assert(res.body.database?.projectId === firestoreClient.projectId, "Project ID mismatch");
         assert(typeof res.body.uptimeSeconds === "number", "Uptime should be a number");
         assert(res.body.systemMetrics.activePlotsManaged === 6, "Expected 6 managed plots");
       }

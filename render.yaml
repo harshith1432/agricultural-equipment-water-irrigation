@@ -21,6 +21,8 @@ services:
         sync: false
       - key: FIREBASE_PROJECT_ID
         value: water-irrigation-system-8aeeb
+      - key: FIREBASE_DATABASE_ID
+        value: "(default)"
       - key: FIREBASE_API_KEY
         sync: false
       - key: FIREBASE_AUTH_DOMAIN

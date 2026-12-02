@@ -28,6 +28,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { resolveFirebaseEnv } from './env-loader.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,15 +36,8 @@ const __dirname = path.dirname(__filename);
 // Target Farm Identity
 export const FARM_ID = "farm-valley-1";
 
-// Firebase App Config
-const firebaseConfig = {
-  apiKey: process.env.VITE_FIREBASE_API_KEY || "demo-mock-key-agrispectra-44812",
-  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || "agrispectra-flow-field.firebaseapp.com",
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || "agrispectra-flow-field",
-  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || "agrispectra-flow-field.appspot.com",
-  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "102938475610",
-  appId: process.env.VITE_FIREBASE_APP_ID || "1:102938475610:web:89ef82ac398e"
-};
+// Firebase App Config (resolved from .env / backend/.env)
+const { databaseId: FIRESTORE_DATABASE_ID, firebaseConfig } = resolveFirebaseEnv();
 
 // ===============================================================
 // 1. Strict Schema Validators (Enforcing firestore.rules CEL logic)
@@ -501,7 +495,7 @@ export async function runSeed({ persistJson = true } = {}) {
   let firestoreSuccess = false;
   try {
     const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-    const db = getFirestore(app);
+    const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 
     if (process.env.FIRESTORE_EMULATOR_HOST) {
       const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
@@ -584,7 +578,7 @@ export async function runSeed({ persistJson = true } = {}) {
     try {
       const app = getApps()[0];
       if (app) {
-        const db = getFirestore(app);
+        const db = getFirestore(app, FIRESTORE_DATABASE_ID);
         await terminate(db);
       }
     } catch (_) {}

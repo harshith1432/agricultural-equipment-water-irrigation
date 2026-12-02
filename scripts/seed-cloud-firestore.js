@@ -8,15 +8,16 @@ import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { resolveFirebaseEnv } from './env-loader.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PROJECT_ID = "water-irrigation-system-8aeeb";
-const BASE_URL = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+const { projectId: PROJECT_ID, databaseId: DATABASE_ID } = resolveFirebaseEnv();
+const BASE_URL = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}/documents`;
 
 console.log("====================================================================");
-console.log(` Direct Cloud Firestore Seeder: ${PROJECT_ID}`);
+console.log(` Direct Cloud Firestore Seeder: ${PROJECT_ID} (${DATABASE_ID})`);
 console.log("====================================================================");
 
 // 1. Obtain access token
@@ -239,7 +240,7 @@ async function seed() {
 
   console.log("\n====================================================================");
   console.log(" 🎉 ALL COLLECTIONS SUCCESSFULLY SEEDED INTO LIVE CLOUD FIRESTORE!");
-  console.log(` Database: projects/${PROJECT_ID}/databases/(default)`);
+  console.log(` Database: projects/${PROJECT_ID}/databases/${DATABASE_ID}`);
   console.log("====================================================================");
 }
 

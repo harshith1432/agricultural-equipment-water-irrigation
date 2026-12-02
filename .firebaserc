@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "water-irrigation-system-8aeeb"
+    "default": "water-temo",
+    "primary": "water-irrigation-system-8aeeb",
+    "temp": "water-temo"
   }
 }

@@ -17,24 +17,38 @@ rules_version = '2';
 //    - members: list of string UIDs (max 100) [optional]
 //    - updatedAt: timestamp [optional]
 //
-// 2. Collection: farms/{farmId}/plots/{plotId} (Plots 1 to 6)
-//    - crop: string (1..100 chars) [required]
-//    - stage: string (1..100 chars) [required]
-//    - plotNumber: int (1..6) [required, immutable]
+// 2. Collection: farms/{farmId}/plots/{plotId} (Zones / Standalone Valves, 1..1000)
+//    - id: string (0..100 chars) or null [optional]
+//    - farmId: string (0..100 chars) or null [optional]
+//    - name: string (0..100 chars) or null [optional]
+//    - crop: string (0..100 chars) or null [optional]
+//    - stage: string (0..100 chars) or null [optional]
+//    - soilType: string (0..100 chars) or null [optional]
+//    - plotNumber: int (1..1000) [required, immutable]
 //    - targetVwcMin: number (0.0..100.0) [required]
 //    - targetVwcMax: number (0.0..100.0, >= targetVwcMin) [required]
+//    - totalLitersDelivered: number (0.0..1000000000.0) or null [optional]
 //    - valve: map [required]
-//        * id: string (1..10 chars, e.g. "G1") [required]
+//        * id: string (1..24 chars, e.g. "G1") [required]
+//        * name: string (0..100 chars) or null [optional]
 //        * state: string ('OPEN' | 'CLOSED' | 'FAULT') [required]
-//        * flowRate: number (>= 0.0) [required]
-//        * timerEnd: timestamp or null [optional]
+//        * flowRate: number (0.0..10000.0) or null [optional]
+//        * flowRateLph: number (0.0..10000.0) or null [optional]
+//        * timerEnd: timestamp, string (<= 64 chars), or null [optional]
+//        * desiredState, reportedState, hardwareState, executionStatus, deviceId,
+//          deviceOnline, connectionStatus, commandNonce, pulseVoltage, lastActuatedAt,
+//          lastCommandId, lastAckAt, flowVerified, relayOutputConfirmed, rssi,
+//          batteryV, pressureBar, updatedAt [optional twin/telemetry metadata]
 //    - soilSensors: list of maps (max 10 sensors) [required]
 //        * probeId: string (1..50 chars)
 //        * vwc: number (0.0..100.0)
 //        * temperature: number (-40.0..85.0)
 //        * salinityEc: number (>= 0.0)
 //        * lastUpdated: timestamp
-//    - updatedAt: timestamp [optional]
+//    - plantAgeDays, totalCycleDays, daysToHarvest, areaHa, projectedYieldTons, currentHeightCm, growthRateData [optional]
+//    - createdAt: timestamp or string (<= 64 chars) [optional]
+//    - updatedAt: timestamp or string (<= 64 chars) [optional]
+//    - lastUpdated: timestamp or string (<= 64 chars) [optional]
 //
 // 3. Collection: farms/{farmId}/crops/{cropId} (Agronomic Crop Catalog)
 //    - name: string (1..100 chars) [required]
@@ -380,23 +394,51 @@ service cloud.firestore {
     // Plot Validator
     function isValidValve(valve) {
       return valve is map &&
-             valve.keys().hasAll(['id', 'state', 'flowRate']) &&
-             valve.keys().hasOnly(['id', 'state', 'flowRate', 'timerEnd']) &&
-             valve.id is string && valve.id.size() >= 1 && valve.id.size() <= 10 &&
+             valve.keys().hasAll(['id', 'state']) &&
+             valve.keys().hasOnly([
+               'id', 'name', 'state', 'flowRate', 'flowRateLph', 'timerEnd',
+               'desiredState', 'reportedState', 'hardwareState', 'executionStatus',
+               'deviceId', 'deviceOnline', 'connectionStatus', 'commandNonce',
+               'pulseVoltage', 'lastActuatedAt', 'lastCommandId', 'lastAckAt',
+               'flowVerified', 'relayOutputConfirmed', 'rssi', 'batteryV',
+               'pressureBar', 'updatedAt'
+             ]) &&
+             valve.id is string && valve.id.size() >= 1 && valve.id.size() <= 24 &&
              valve.state in ['OPEN', 'CLOSED', 'FAULT'] &&
-             valve.flowRate is number && valve.flowRate >= 0.0 && valve.flowRate <= 10000.0 &&
-             (!('timerEnd' in valve) || valve.timerEnd == null || valve.timerEnd is timestamp);
+             (!('name' in valve) || valve.name == null || (valve.name is string && valve.name.size() <= 100)) &&
+             (!('flowRate' in valve) || valve.flowRate == null || (valve.flowRate is number && valve.flowRate >= 0.0 && valve.flowRate <= 10000.0)) &&
+             (!('flowRateLph' in valve) || valve.flowRateLph == null || (valve.flowRateLph is number && valve.flowRateLph >= 0.0 && valve.flowRateLph <= 10000.0)) &&
+             (!('timerEnd' in valve) || valve.timerEnd == null || valve.timerEnd is timestamp || (valve.timerEnd is string && valve.timerEnd.size() <= 64)) &&
+             (!('desiredState' in valve) || valve.desiredState == null || valve.desiredState in ['OPEN', 'CLOSED', 'FAULT', 'ON', 'OFF']) &&
+             (!('reportedState' in valve) || valve.reportedState == null || valve.reportedState in ['ON', 'OFF', 'OPEN', 'CLOSED', 'FAULT', 'UNKNOWN']) &&
+             (!('hardwareState' in valve) || valve.hardwareState == null || valve.hardwareState in ['OPEN', 'CLOSED', 'FAULT', 'ON', 'OFF', 'UNKNOWN']) &&
+             (!('executionStatus' in valve) || valve.executionStatus == null || (valve.executionStatus is string && valve.executionStatus.size() <= 50)) &&
+             (!('deviceId' in valve) || valve.deviceId == null || (valve.deviceId is string && valve.deviceId.size() <= 128)) &&
+             (!('deviceOnline' in valve) || valve.deviceOnline == null || valve.deviceOnline is bool) &&
+             (!('connectionStatus' in valve) || valve.connectionStatus == null || (valve.connectionStatus is string && valve.connectionStatus.size() <= 50)) &&
+             (!('commandNonce' in valve) || valve.commandNonce == null || (valve.commandNonce is number && valve.commandNonce >= 0 && valve.commandNonce <= 1000000000)) &&
+             (!('pulseVoltage' in valve) || valve.pulseVoltage == null || (valve.pulseVoltage is number && valve.pulseVoltage >= -100.0 && valve.pulseVoltage <= 100.0)) &&
+             (!('lastActuatedAt' in valve) || valve.lastActuatedAt == null || valve.lastActuatedAt is timestamp || (valve.lastActuatedAt is string && valve.lastActuatedAt.size() <= 64)) &&
+             (!('lastCommandId' in valve) || valve.lastCommandId == null || (valve.lastCommandId is string && valve.lastCommandId.size() <= 128)) &&
+             (!('lastAckAt' in valve) || valve.lastAckAt == null || valve.lastAckAt is timestamp || (valve.lastAckAt is string && valve.lastAckAt.size() <= 64)) &&
+             (!('flowVerified' in valve) || valve.flowVerified == null || valve.flowVerified is bool) &&
+             (!('relayOutputConfirmed' in valve) || valve.relayOutputConfirmed == null || valve.relayOutputConfirmed is bool) &&
+             (!('rssi' in valve) || valve.rssi == null || (valve.rssi is number && valve.rssi >= -150.0 && valve.rssi <= 20.0)) &&
+             (!('batteryV' in valve) || valve.batteryV == null || (valve.batteryV is number && valve.batteryV >= 0.0 && valve.batteryV <= 100.0)) &&
+             (!('pressureBar' in valve) || valve.pressureBar == null || (valve.pressureBar is number && valve.pressureBar >= 0.0 && valve.pressureBar <= 100.0)) &&
+             (!('updatedAt' in valve) || valve.updatedAt == null || valve.updatedAt is timestamp || (valve.updatedAt is string && valve.updatedAt.size() <= 64));
     }
 
     function isValidPlot(data) {
-      return data.keys().hasAll(['crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors']) &&
+      return data.keys().hasAll(['plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors']) &&
              data.keys().hasOnly([
                'crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors',
                'updatedAt', 'name', 'createdAt', 'plantAgeDays', 'totalCycleDays', 'daysToHarvest',
-               'areaHa', 'projectedYieldTons', 'currentHeightCm', 'growthRateData'
+               'areaHa', 'projectedYieldTons', 'currentHeightCm', 'growthRateData',
+               'soilType', 'farmId', 'id', 'totalLitersDelivered', 'lastUpdated'
              ]) &&
-             data.crop is string && data.crop.size() >= 1 && data.crop.size() <= 100 &&
-             data.stage is string && data.stage.size() >= 1 && data.stage.size() <= 100 &&
+             (!('crop' in data) || data.crop == null || (data.crop is string && data.crop.size() <= 100)) &&
+             (!('stage' in data) || data.stage == null || (data.stage is string && data.stage.size() <= 100)) &&
              // A real farmer adds as many valves/zones as their plumbing has -- this is not
              // capped to the original 6-zone demo farm's layout.
              data.plotNumber is int && data.plotNumber >= 1 && data.plotNumber <= 1000 &&
@@ -404,16 +446,21 @@ service cloud.firestore {
              data.targetVwcMax is number && data.targetVwcMax >= data.targetVwcMin && data.targetVwcMax <= 100.0 &&
              isValidValve(data.valve) &&
              data.soilSensors is list && data.soilSensors.size() <= 10 &&
-             (!('updatedAt' in data) || data.updatedAt is timestamp) &&
-             (!('name' in data) || (data.name is string && data.name.size() <= 100)) &&
-             (!('createdAt' in data) || data.createdAt is timestamp) &&
-             (!('plantAgeDays' in data) || (data.plantAgeDays is number && data.plantAgeDays >= 0 && data.plantAgeDays <= 3650)) &&
-             (!('totalCycleDays' in data) || (data.totalCycleDays is number && data.totalCycleDays >= 0 && data.totalCycleDays <= 3650)) &&
-             (!('daysToHarvest' in data) || (data.daysToHarvest is number && data.daysToHarvest >= 0 && data.daysToHarvest <= 3650)) &&
-             (!('areaHa' in data) || (data.areaHa is number && data.areaHa >= 0.0 && data.areaHa <= 100000.0)) &&
-             (!('projectedYieldTons' in data) || (data.projectedYieldTons is number && data.projectedYieldTons >= 0.0 && data.projectedYieldTons <= 1000000.0)) &&
-             (!('currentHeightCm' in data) || (data.currentHeightCm is number && data.currentHeightCm >= 0.0 && data.currentHeightCm <= 10000.0)) &&
-             (!('growthRateData' in data) || (data.growthRateData is list && data.growthRateData.size() <= 50));
+             (!('soilType' in data) || data.soilType == null || (data.soilType is string && data.soilType.size() <= 100)) &&
+             (!('farmId' in data) || data.farmId == null || (data.farmId is string && data.farmId.size() <= 100)) &&
+             (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 100)) &&
+             (!('totalLitersDelivered' in data) || data.totalLitersDelivered == null || (data.totalLitersDelivered is number && data.totalLitersDelivered >= 0.0 && data.totalLitersDelivered <= 1000000000.0)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('lastUpdated' in data) || data.lastUpdated == null || data.lastUpdated is timestamp || (data.lastUpdated is string && data.lastUpdated.size() <= 64)) &&
+             (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 100)) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('plantAgeDays' in data) || data.plantAgeDays == null || (data.plantAgeDays is number && data.plantAgeDays >= 0 && data.plantAgeDays <= 3650)) &&
+             (!('totalCycleDays' in data) || data.totalCycleDays == null || (data.totalCycleDays is number && data.totalCycleDays >= 0 && data.totalCycleDays <= 3650)) &&
+             (!('daysToHarvest' in data) || data.daysToHarvest == null || (data.daysToHarvest is number && data.daysToHarvest >= 0 && data.daysToHarvest <= 3650)) &&
+             (!('areaHa' in data) || data.areaHa == null || (data.areaHa is number && data.areaHa >= 0.0 && data.areaHa <= 100000.0)) &&
+             (!('projectedYieldTons' in data) || data.projectedYieldTons == null || (data.projectedYieldTons is number && data.projectedYieldTons >= 0.0 && data.projectedYieldTons <= 1000000.0)) &&
+             (!('currentHeightCm' in data) || data.currentHeightCm == null || (data.currentHeightCm is number && data.currentHeightCm >= 0.0 && data.currentHeightCm <= 10000.0)) &&
+             (!('growthRateData' in data) || data.growthRateData == null || (data.growthRateData is list && data.growthRateData.size() <= 50));
     }
 
     // Leaf Scan Validator

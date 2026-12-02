@@ -6,13 +6,14 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const admin = require("firebase-admin");
+const { getDb } = require("./db");
 
 /**
  * Actuate a specific valve (Gate G1 to G6)
  * Supports OPEN (+12V pulse with countdown timer) and CLOSE (-12V reverse pulse with water volume accounting)
  */
 exports.actuateValve = onCall(async (request) => {
-  const db = admin.firestore();
+  const db = getDb();
   const { farmId, plotId, action, durationMinutes = 20, triggeredBy = "MANUAL_TOUCH" } = request.data || {};
 
   // Security Check 1: Mandatory Authentication
@@ -156,7 +157,7 @@ exports.actuateValve = onCall(async (request) => {
  * Applies -12V reverse pulse, clears timers, and logs accurate delivered water volume.
  */
 exports.emergencyShutOffAll = onCall(async (request) => {
-  const db = admin.firestore();
+  const db = getDb();
   const { farmId } = request.data || {};
 
   // Security Check 1: Mandatory Authentication
@@ -261,7 +262,7 @@ exports.emergencyShutOffAll = onCall(async (request) => {
  * Runs every 2 minutes via Cloud Scheduler.
  */
 exports.scheduledFailsafeCheck = onSchedule("every 2 minutes", async (event) => {
-  const db = admin.firestore();
+  const db = getDb();
   const farmsSnap = await db.collection("farms").get();
   const now = admin.firestore.Timestamp.now();
 

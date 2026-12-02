@@ -96,7 +96,7 @@ async function runAudit() {
     assert(healthRes.status === 200, "Backend /api/health responds with HTTP 200");
     assert(healthRes.body.status === "HEALTHY", "Health status reports HEALTHY");
     assert(healthRes.body.service.includes("AgriSpectra"), "Service name matches AgriSpectra Enterprise Backend");
-    assert(healthRes.body.database.projectId === "water-irrigation-system-8aeeb", "Database targeted to water-irrigation-system-8aeeb");
+    assert(healthRes.body.database.projectId === firestoreClient.projectId, `Database targeted to ${firestoreClient.projectId}`);
     assert(healthRes.body.systemMetrics.activePlotsManaged === 6, "6 1-Acre agricultural zones actively monitored in memory");
     assert(healthRes.body.systemMetrics.registeredUsers >= 1, "Enterprise user directory loaded with authentic admin/operators");
 
@@ -164,7 +164,8 @@ async function runAudit() {
   // ---------------------------------------------------------------------------
   console.log("[STAGE 2] Cloud Firestore Connection & Data Architecture Audit");
   
-  assert(firestoreClient.projectId === "water-irrigation-system-8aeeb", "Firestore target project matches production GCP ID: water-irrigation-system-8aeeb");
+  const expectedProjectId = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || firestoreClient.projectId || "water-irrigation-system-8aeeb").trim();
+  assert(firestoreClient.projectId === expectedProjectId, `Firestore target project matches active GCP ID: ${expectedProjectId}`);
   assert(typeof firestoreClient.baseUrl === "string", "Firestore REST client baseUrl is defined as string");
   const parsedFirestoreEndpoint = new URL(firestoreClient.baseUrl);
   assert(

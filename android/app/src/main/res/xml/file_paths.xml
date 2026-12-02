@@ -2,4 +2,22 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
+    <!--
+      Soil test / spectroscopy CSV exports are written via
+      @capacitor/filesystem's Directory.Documents and then shared via
+      @capacitor/share, which needs FileProvider to mint a content:// URI
+      for whatever path that resolves to. The two entries above didn't
+      cover every directory Filesystem can target (app-private files dir,
+      external-files dir, and the public Documents dir on older API
+      levels), so a share could silently hand the receiving "Open with"
+      app a URI it had no permission to read - manifesting as a generic
+      "can't open this file" error after a successful-looking export.
+    -->
+    <files-path name="agrispectra_files" path="." />
+    <external-files-path name="agrispectra_external_files" path="." />
+    <cache-path name="agrispectra_external_cache" path="." />
+    <!-- Catch-all: guarantees FileProvider.getUriForFile() never throws
+         "Failed to find configured root" for any path a future Filesystem
+         API version/directory choice might resolve to. -->
+    <root-path name="agrispectra_root" path="." />
 </paths>

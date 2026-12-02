@@ -77,10 +77,10 @@ export class IrrigationControllerAdapter {
 
     // Hydraulic mainline metrics
     this.telemetry = {
-      mainlinePressureBar: 2.45,
+      mainlinePressureBar: 0.0,
       totalActiveFlowRateLph: 0.0,
       totalLitersDeliveredAllTime: 0.0,
-      totalLitersToday: 1845.0,
+      totalLitersToday: 0.0,
       lastHeartbeatTimestamp: Date.now()
     };
 
@@ -126,7 +126,7 @@ export class IrrigationControllerAdapter {
         }
       }
     } catch (e) {}
-    return 1;
+    return 0;
   }
 
   /**
@@ -276,6 +276,84 @@ export class IrrigationControllerAdapter {
 
   getAllValves() {
     return Array.from(this.valves.values());
+  }
+
+  /**
+   * Clear all in-memory valve and schedule state (e.g. on logout or tenant switch).
+   */
+  clearValves() {
+    this.valves.clear();
+    this.schedules.clear();
+    this._recomputeMainlineTelemetry();
+    this.emit('valvesCleared', {});
+  }
+
+  /**
+   * Reconcile the in-memory valve map deterministically from the farmer's active
+   * Firestore/local plots list so stale, duplicate, or cross-tenant valves cannot persist.
+   * Each plot's valve is keyed by `plot.id` (falling back to `plot.valve.id` only when
+   * `plot.id` is absent).
+   */
+  reconcileValvesFromPlots(plots = []) {
+    const validPlots = Array.isArray(plots) ? plots.filter(p => p && p.valve?.id) : [];
+    const nextKeys = new Set();
+
+    validPlots.forEach((plot, idx) => {
+      const key = plot.id || plot.valve.id;
+      nextKeys.add(key);
+
+      // Migrate any existing runtime state if previously registered under gate ID or plotId
+      const existing =
+        this.valves.get(key) ||
+        Array.from(this.valves.values()).find(v => v.plotId && v.plotId === plot.id) ||
+        null;
+
+      const resolvedName = plot.name ||
+        `Zone ${plot.plotNumber || idx + 1}${plot.crop ? ' - ' + plot.crop : ''}`;
+      const resolvedState = plot.valve.state === VALVE_STATES.OPEN
+        ? VALVE_STATES.OPEN
+        : (plot.valve.state === VALVE_STATES.FAULT ? VALVE_STATES.FAULT : VALVE_STATES.CLOSED);
+      const resolvedFlow = Number(plot.valve.flowRate ?? plot.valve.flowRateLph) || 420.0;
+
+      if (existing) {
+        if (existing.id !== key) {
+          this.valves.delete(existing.id);
+          if (this.schedules.has(existing.id) && !this.schedules.has(key)) {
+            this.schedules.set(key, this.schedules.get(existing.id));
+            this.schedules.delete(existing.id);
+          }
+        }
+        const updated = {
+          ...existing,
+          id: key,
+          gateIdentifier: plot.valve.id,
+          name: resolvedName,
+          plotId: plot.id || null,
+          nominalFlowRateLph: resolvedFlow,
+          state: resolvedState
+        };
+        this.valves.set(key, updated);
+      } else {
+        this.registerValve({
+          id: key,
+          gateIdentifier: plot.valve.id,
+          name: resolvedName,
+          plotId: plot.id || null,
+          nominalFlowRateLph: resolvedFlow,
+          state: resolvedState
+        });
+      }
+    });
+
+    for (const existingKey of Array.from(this.valves.keys())) {
+      if (!nextKeys.has(existingKey)) {
+        this.valves.delete(existingKey);
+        this.schedules.delete(existingKey);
+      }
+    }
+
+    this._recomputeMainlineTelemetry();
+    return this.getAllValves();
   }
 
   /**

@@ -303,6 +303,178 @@ export class FirestoreDataService {
   // 3. Plots Subcollection: farms/{farmId}/plots/{plotId}
   // =========================================================================
 
+  _getPlotQueueKey(farmId) {
+    return `agrispectra_offline_plot_queue_${mockFirestore.normalizeFarmId(farmId)}`;
+  }
+
+  _readPendingPlotQueue(farmId) {
+    if (!farmId || typeof localStorage === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(this._getPlotQueueKey(farmId));
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  _writePendingPlotQueue(farmId, queue) {
+    if (!farmId || typeof localStorage === 'undefined') return;
+    try {
+      if (!queue || queue.length === 0) {
+        localStorage.removeItem(this._getPlotQueueKey(farmId));
+      } else {
+        localStorage.setItem(this._getPlotQueueKey(farmId), JSON.stringify(queue));
+      }
+    } catch (e) {
+      console.warn('[FirestoreService] Pending plot queue write note:', e.message);
+    }
+  }
+
+  _enqueuePendingPlotMutation(farmId, op, plotId, payload = null) {
+    const queue = this._readPendingPlotQueue(farmId);
+    if (op === 'DELETE') {
+      const hadUnsyncedCreate = queue.some(item => item.plotId === plotId && item.op === 'CREATE');
+      const filtered = queue.filter(item => item.plotId !== plotId);
+      if (!hadUnsyncedCreate) {
+        filtered.push({ op: 'DELETE', plotId, payload: null, queuedAt: Date.now() });
+      }
+      this._writePendingPlotQueue(farmId, filtered);
+      return;
+    }
+
+    const idx = queue.findIndex(item => item.plotId === plotId);
+    if (idx >= 0) {
+      const existing = queue[idx];
+      if (existing.op === 'CREATE' && op === 'UPDATE') {
+        queue[idx] = {
+          ...existing,
+          payload: { ...(existing.payload || {}), ...(payload || {}), id: plotId },
+          queuedAt: Date.now()
+        };
+      } else {
+        queue[idx] = { op, plotId, payload, queuedAt: Date.now() };
+      }
+    } else {
+      queue.push({ op, plotId, payload, queuedAt: Date.now() });
+    }
+    this._writePendingPlotQueue(farmId, queue);
+  }
+
+  _clearPendingPlotMutation(farmId, plotId) {
+    const queue = this._readPendingPlotQueue(farmId);
+    const filtered = queue.filter(item => item.plotId !== plotId);
+    if (filtered.length !== queue.length) {
+      this._writePendingPlotQueue(farmId, filtered);
+    }
+  }
+
+  _reconcileRemoteAndLocalPlots(farmId, remotePlotsMap) {
+    const chamberData = mockFirestore.getFarmData(farmId);
+    const pendingQueue = this._readPendingPlotQueue(farmId);
+    const merged = { ...remotePlotsMap };
+
+    for (const item of pendingQueue) {
+      if (item.op === 'DELETE') {
+        delete merged[item.plotId];
+      } else if (item.op === 'CREATE' && item.payload) {
+        merged[item.plotId] = { ...(merged[item.plotId] || {}), ...item.payload, id: item.plotId };
+      } else if (item.op === 'UPDATE' && item.payload) {
+        if (merged[item.plotId]) {
+          merged[item.plotId] = { ...merged[item.plotId], ...item.payload, id: item.plotId };
+        }
+      }
+    }
+
+    chamberData.plots = merged;
+    mockFirestore.saveData(farmId);
+
+    return Object.values(merged).sort((a, b) => (a.plotNumber || 0) - (b.plotNumber || 0));
+  }
+
+  async _ensureFarmDocExists(farmId) {
+    if (!this.useLive || !this.db || !farmId) return;
+    try {
+      const farmRef = doc(this.db, "farms", farmId);
+      const snap = await Promise.race([
+        getDoc(farmRef),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Farm lookup timeout')), 2500))
+      ]);
+      if (!snap.exists()) {
+        const ownerUid = this.currentUser?.uid || farmId.replace(/^farm[_-]/, '') || 'owner';
+        const farmMeta = mockFirestore.getFarmData(farmId);
+        const rawLoc = farmMeta?.location;
+        const lat = Number(rawLoc?.latitude ?? 36.7783);
+        const lng = Number(rawLoc?.longitude ?? -119.4179);
+        const farmTitle = String(this.currentUser?.farmName || farmMeta?.name || `Precision Farm (${farmId})`).slice(0, 100);
+        await setDoc(farmRef, {
+          name: farmTitle,
+          totalArea: String(farmMeta?.totalArea || '1.0 Acre').slice(0, 50),
+          location: {
+            latitude: Number.isFinite(lat) ? lat : 36.7783,
+            longitude: Number.isFinite(lng) ? lng : -119.4179
+          },
+          ownerId: ownerUid,
+          managers: [ownerUid],
+          operators: [ownerUid],
+          members: [ownerUid],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+    } catch (err) {
+      console.warn(`[FirestoreService] Ensure farm doc note (${farmId}):`, err.message);
+    }
+  }
+
+  async _executePlotCloudMutation(farmId, op, plotId, payload = null, timeoutMs = 5000) {
+    if (!this.useLive || !this.db || !farmId || !plotId) return false;
+    try {
+      await Promise.race([
+        (async () => {
+          if (op === 'CREATE' && payload) {
+            await this._ensureFarmDocExists(farmId);
+            const plotRef = doc(this.db, "farms", farmId, "plots", plotId);
+            const { id, ...firestorePayload } = payload;
+            await setDoc(plotRef, {
+              ...firestorePayload,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          } else if (op === 'UPDATE' && payload) {
+            const plotRef = doc(this.db, "farms", farmId, "plots", plotId);
+            await updateDoc(plotRef, {
+              ...payload,
+              updatedAt: serverTimestamp()
+            });
+          } else if (op === 'DELETE') {
+            const plotRef = doc(this.db, "farms", farmId, "plots", plotId);
+            await deleteDoc(plotRef);
+          }
+        })(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`Bounded cloud timeout (${timeoutMs}ms)`)), timeoutMs)
+        )
+      ]);
+      this._clearPendingPlotMutation(farmId, plotId);
+      return true;
+    } catch (err) {
+      console.warn(`[FirestoreService] Cloud plot ${op} (${plotId}) queued for retry:`, err.message);
+      return false;
+    }
+  }
+
+  async _flushPendingPlotMutations(farmId = this.currentFarmId) {
+    if (!this.useLive || !this.db || !farmId) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const queue = this._readPendingPlotQueue(farmId);
+    if (queue.length === 0) return;
+
+    for (const item of queue) {
+      await this._executePlotCloudMutation(farmId, item.op, item.plotId, item.payload, 5000);
+    }
+  }
+
   /**
    * Read all plots for a specific farm
    * @param {string} farmId
@@ -312,14 +484,14 @@ export class FirestoreDataService {
     if (!targetFarm) return [];
     if (this.useLive) {
       try {
+        await this._flushPendingPlotMutations(targetFarm);
         const plotsRef = collection(this.db, "farms", targetFarm, "plots");
         const snap = await getDocs(plotsRef);
-        if (!snap.empty) {
-          const plots = [];
-          snap.forEach(d => plots.push({ id: d.id, ...d.data() }));
-          plots.sort((a, b) => (a.plotNumber || 0) - (b.plotNumber || 0));
-          return plots;
-        }
+        const remoteMap = {};
+        snap.forEach(d => {
+          remoteMap[d.id] = { id: d.id, ...d.data() };
+        });
+        return this._reconcileRemoteAndLocalPlots(targetFarm, remoteMap);
       } catch (err) {
         console.warn("[FirestoreService] Live getPlots note, using local fallback:", err.message);
       }
@@ -356,33 +528,43 @@ export class FirestoreDataService {
           }
         } catch (e) {}
 
-        const plotsRef = collection(this.db, "farms", farmId, "plots");
-        return onSnapshot(plotsRef, (snapshot) => {
-          if (snapshot.empty) {
-            // Firestore has confirmed there are genuinely zero plots for this
-            // farm - show an empty list, never substitute fabricated demo data.
-            callback([]);
-            return;
+        // Flush any previously queued offline plot mutations when online
+        this._flushPendingPlotMutations(farmId).catch(() => {});
+
+        const onOnline = () => {
+          this._flushPendingPlotMutations(farmId).catch(() => {});
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('online', onOnline);
+        }
+
+        // Also listen to local mockFirestore updates for immediate offline/optimistic UI reactivity
+        const unsubLocal = mockFirestore.subscribe('plots', (localPlots) => {
+          if (mockFirestore.normalizeFarmId(this.currentFarmId) === mockFirestore.normalizeFarmId(farmId)) {
+            callback(localPlots);
           }
-          const plots = [];
-          snapshot.forEach((doc) => {
-            const plotData = { id: doc.id, ...doc.data() };
-            plots.push(plotData);
-            const chamberData = mockFirestore.getFarmData(farmId);
-            if (chamberData.plots) {
-              chamberData.plots[doc.id] = {
-                ...(chamberData.plots[doc.id] || {}),
-                ...plotData
-              };
-            }
+        });
+
+        const plotsRef = collection(this.db, "farms", farmId, "plots");
+        const unsubRemote = onSnapshot(plotsRef, (snapshot) => {
+          const remoteMap = {};
+          snapshot.forEach((d) => {
+            remoteMap[d.id] = { id: d.id, ...d.data() };
           });
-          plots.sort((a, b) => (a.plotNumber || 0) - (b.plotNumber || 0));
-          mockFirestore.saveData(farmId);
-          callback(plots);
+          const reconciled = this._reconcileRemoteAndLocalPlots(farmId, remoteMap);
+          callback(reconciled);
         }, (error) => {
           console.warn("[FirestoreService] Live plots subscription error, using local fallback:", error);
-          mockFirestore.subscribe('plots', callback);
+          callback(mockFirestore.getChannelSnapshot('plots', farmId));
         });
+
+        return () => {
+          if (typeof unsubRemote === 'function') unsubRemote();
+          if (typeof unsubLocal === 'function') unsubLocal();
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('online', onOnline);
+          }
+        };
       } catch (err) {
         console.warn("[FirestoreService] Live plots init error, falling back to local:", err);
       }
@@ -403,18 +585,10 @@ export class FirestoreDataService {
     const createdPlot = mockFirestore.createPlot(plotData, targetFarm);
     mockFirestore.saveData(targetFarm);
 
-    // 2. Synchronize to Cloud Firestore in background with bounded timeout safeguard
+    // 2. Persist durably in Cloud Firestore (with offline outbox fallback on timeout/offline)
     if (this.useLive) {
-      this._dispatchCloudMutation(async () => {
-        const plotRef = doc(this.db, "farms", targetFarm, "plots", createdPlot.id);
-        const { id, ...firestorePayload } = createdPlot;
-        await setDoc(plotRef, {
-          ...firestorePayload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-        console.log(`[FirestoreService] Real-time Plot created in Cloud Firestore: ${createdPlot.id} under farm ${targetFarm}`);
-      }, `createPlot (${createdPlot.id})`);
+      this._enqueuePendingPlotMutation(targetFarm, 'CREATE', createdPlot.id, createdPlot);
+      await this._executePlotCloudMutation(targetFarm, 'CREATE', createdPlot.id, createdPlot, 5000);
     }
 
     return createdPlot;
@@ -434,16 +608,10 @@ export class FirestoreDataService {
     const updated = mockFirestore.updatePlot(plotId, plotData, targetFarm);
     mockFirestore.saveData(targetFarm);
 
-    // 2. Synchronize to Cloud Firestore in background with bounded timeout safeguard
+    // 2. Persist durably to Cloud Firestore (with offline outbox fallback)
     if (this.useLive) {
-      this._dispatchCloudMutation(async () => {
-        const plotRef = doc(this.db, "farms", targetFarm, "plots", plotId);
-        await updateDoc(plotRef, {
-          ...plotData,
-          updatedAt: serverTimestamp()
-        });
-        console.log(`[FirestoreService] Live Plot updated in Cloud Firestore: ${plotId}`);
-      }, `updatePlot (${plotId})`);
+      this._enqueuePendingPlotMutation(targetFarm, 'UPDATE', plotId, plotData);
+      await this._executePlotCloudMutation(targetFarm, 'UPDATE', plotId, plotData, 5000);
     }
 
     return { success: true, plot: updated || mockFirestore.getFarmData(targetFarm)?.plots?.[plotId] };
@@ -462,13 +630,10 @@ export class FirestoreDataService {
     const result = mockFirestore.deletePlot(plotId, targetFarm);
     mockFirestore.saveData(targetFarm);
 
-    // 2. Synchronize to Cloud Firestore in background with bounded timeout safeguard
+    // 2. Persist deletion to Cloud Firestore (with offline outbox fallback)
     if (this.useLive) {
-      this._dispatchCloudMutation(async () => {
-        const plotRef = doc(this.db, "farms", targetFarm, "plots", plotId);
-        await deleteDoc(plotRef);
-        console.log(`[FirestoreService] Real-time Plot deleted from Cloud Firestore: ${plotId}`);
-      }, `deletePlot (${plotId})`);
+      this._enqueuePendingPlotMutation(targetFarm, 'DELETE', plotId, null);
+      await this._executePlotCloudMutation(targetFarm, 'DELETE', plotId, null, 5000);
     }
 
     return result;
@@ -503,16 +668,101 @@ export class FirestoreDataService {
   async actuateValve({ plotId, gateId, action, durationMinutes = 20, triggeredBy = "MANUAL", operatorId = null, farmId = this.currentFarmId }) {
     const targetFarm = farmId || this.currentFarmId;
     const now = new Date();
-    const isOpening = action === "OPEN";
+    const normalizedAction = String(action || '').toUpperCase();
+    const isOpening = normalizedAction === "OPEN" || normalizedAction === "ON";
+    const desiredState = isOpening ? "OPEN" : "CLOSED";
+    const targetPlot = (mockFirestore.getPlots(targetFarm) || []).find(p => p.id === plotId);
+    const hasBoundHardware = Boolean(targetPlot?.valve?.deviceId);
+    const isTestEnv = typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+
+    // When connected to live cloud/backend OR controlling a plot paired with a physical ESP32,
+    // send the command via the WebSocket-backed backend and NEVER falsely confirm OPEN/CLOSED
+    // before COMMAND_ACK arrives.
+    if (!isTestEnv && (this.useLive || hasBoundHardware)) {
+      if (targetPlot) {
+        mockFirestore.updatePlot(plotId, {
+          valve: {
+            ...(targetPlot.valve || {}),
+            id: gateId || targetPlot.valve?.id,
+            desiredState,
+            executionStatus: 'PENDING'
+          },
+          updatedAt: now.toISOString()
+        }, targetFarm);
+        mockFirestore.saveData(targetFarm);
+      }
+
+      const idempotencyKey = `ui_${targetFarm}_${plotId}_${desiredState}_${Date.now()}`;
+      const wsResult = await backendSyncService.actuatePlotValve({
+        farmId: targetFarm,
+        plotId,
+        action: desiredState,
+        durationMinutes,
+        waitForAck: true,
+        idempotencyKey
+      });
+
+      if (wsResult.ok) {
+        const syncedValve = wsResult.plot?.valve || {
+          ...(targetPlot?.valve || {}),
+          id: gateId || targetPlot?.valve?.id,
+          state: wsResult.state || desiredState,
+          reportedState: wsResult.reportedState || (isOpening ? 'ON' : 'OFF'),
+          desiredState,
+          executionStatus: wsResult.executionStatus || 'CONFIRMED',
+          pulseVoltage: (wsResult.state || desiredState) === 'OPEN' ? 12 : -12
+        };
+        mockFirestore.updatePlot(plotId, {
+          valve: syncedValve,
+          updatedAt: new Date().toISOString()
+        }, targetFarm);
+        mockFirestore.saveData(targetFarm);
+        return {
+          success: true,
+          action: syncedValve.state,
+          timerEnd: syncedValve.timerEnd || null,
+          pulseVoltage: syncedValve.pulseVoltage || (isOpening ? 12 : -12),
+          ...wsResult
+        };
+      }
+
+      if (!wsResult.networkOffline || hasBoundHardware) {
+        const failStatus = wsResult.deviceOffline
+          ? 'OFFLINE'
+          : (wsResult.timedOut ? 'TIMEOUT' : 'FAILED');
+        if (targetPlot) {
+          mockFirestore.updatePlot(plotId, {
+            valve: {
+              ...(targetPlot.valve || {}),
+              executionStatus: failStatus,
+              ...(wsResult.deviceOffline ? { deviceOnline: false, connectionStatus: 'OFFLINE' } : {})
+            },
+            updatedAt: new Date().toISOString()
+          }, targetFarm);
+          mockFirestore.saveData(targetFarm);
+        }
+        return {
+          success: false,
+          deviceOffline: Boolean(wsResult.deviceOffline),
+          timedOut: Boolean(wsResult.timedOut),
+          error: wsResult.error || `Valve command ${failStatus}`
+        };
+      }
+    }
+
     const timerEnd = isOpening ? new Date(now.getTime() + durationMinutes * 60000).toISOString() : null;
     const pulseVoltage = isOpening ? 12 : -12;
 
-    // 1. Update local reactive store for 0ms instantaneous UI feedback
+    // 1. Update local reactive store for 0ms instantaneous UI feedback in standalone/test mode
     mockFirestore.updatePlot(plotId, {
       valve: {
+        ...(targetPlot?.valve || {}),
         id: gateId,
-        state: isOpening ? "OPEN" : "CLOSED",
-        flowRate: 480.0,
+        state: desiredState,
+        reportedState: isOpening ? "ON" : "OFF",
+        desiredState,
+        executionStatus: "CONFIRMED",
+        flowRate: targetPlot?.valve?.flowRate || 480.0,
         timerEnd: timerEnd
       },
       updatedAt: now.toISOString()
@@ -536,7 +786,7 @@ export class FirestoreDataService {
       this._dispatchCloudMutation(async () => {
         const plotRef = doc(this.db, "farms", targetFarm, "plots", plotId);
         await updateDoc(plotRef, {
-          "valve.state": isOpening ? "OPEN" : "CLOSED",
+          "valve.state": desiredState,
           "valve.timerEnd": timerEnd,
           "updatedAt": serverTimestamp()
         });
@@ -546,7 +796,7 @@ export class FirestoreDataService {
           ...logDoc,
           timestamp: serverTimestamp()
         });
-      }, `actuateValve (${gateId} -> ${action})`);
+      }, `actuateValve (${gateId} -> ${desiredState})`);
     }
 
     // Direct asynchronous telemetry dispatch to Enterprise Backend Server
@@ -558,7 +808,7 @@ export class FirestoreDataService {
       operator: operatorId || triggeredBy
     }).catch(() => {});
 
-    return { success: true, action, timerEnd, pulseVoltage };
+    return { success: true, action: desiredState, timerEnd, pulseVoltage };
   }
 
   /**

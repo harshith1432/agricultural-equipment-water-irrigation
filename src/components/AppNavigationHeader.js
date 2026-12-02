@@ -44,14 +44,21 @@ export function createAppNavigationHeader({
     header.setAttribute('style', 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transform: none !important; filter: none !important;');
   }
 
-  // No fabricated placeholder zone - a farmer with zero real plots sees an
-  // honest "no zones yet" label instead of an invented crop/zone name.
-  let currentPlot = plots.find(p => p.id === selectedPlotId) || plots[0] || {
-    id: null,
-    plotNumber: null,
-    name: '',
-    crop: null
-  };
+  let activePlots = Array.isArray(plots) ? plots : [];
+  let currentSelectedPlotId = selectedPlotId;
+
+  function resolveCurrentPlot() {
+    // No fabricated placeholder zone - a farmer with zero real plots sees an
+    // honest "no zones yet" label instead of an invented crop/zone name.
+    return activePlots.find(p => p.id === currentSelectedPlotId) || activePlots[0] || {
+      id: null,
+      plotNumber: null,
+      name: '',
+      crop: null
+    };
+  }
+
+  let currentPlot = resolveCurrentPlot();
 
   let isMoreMenuOpen = false;
   let isConfirmShutoffOpen = false;
@@ -79,6 +86,7 @@ export function createAppNavigationHeader({
   }
 
   function render() {
+    currentPlot = resolveCurrentPlot();
     const locale = getLocale();
     const activeLocale = SUPPORTED_LOCALES.find(l => l.code === locale) || SUPPORTED_LOCALES[0];
 
@@ -188,7 +196,7 @@ export function createAppNavigationHeader({
                   <div>
                     <div class="text-xs font-bold text-slate-900">${cleanDisplayName}</div>
                     <div class="text-[10px] text-slate-500">${currentUser?.email || 'offline.guest@agrispectra.local'}</div>
-                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${currentUser?.farmName || t('farm_not_set', 'My Farm')} • ${plots.length} ${t('active_zones', 'Active Zones')}</div>
+                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${currentUser?.farmName || t('farm_not_set', 'My Farm')} • ${activePlots.length} ${t('active_zones', 'Active Zones')}</div>
                   </div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -265,7 +273,7 @@ export function createAppNavigationHeader({
               <div class="flex items-center justify-between">
                 <label class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   ${icon('mapPin', 'w-3.5 h-3.5 text-[#0E5431]')}
-                  <span>${(t('field_zones_active') || 'Field Zones ({count} Active)').replace('{count}', plots.length || 1)}</span>
+                  <span>${(t('field_zones_active') || 'Field Zones ({count} Active)').replace('{count}', activePlots.length)}</span>
                 </label>
                 <span class="text-[10px] text-emerald-700 font-mono font-semibold">${t('live_db', 'Live DB')}</span>
               </div>
@@ -278,7 +286,7 @@ export function createAppNavigationHeader({
                 >
                   <div class="flex items-center gap-2 min-w-0">
                     ${icon('sprout', 'w-4 h-4 text-[#0E5431] flex-shrink-0')}
-                    <span class="truncate">${currentPlot.id ? `${t('zone_label')} ${currentPlot.plotNumber}: ${getCropName(currentPlot.crop)}` : t('no_zones_yet', 'No zones yet')}</span>
+                    <span class="truncate">${currentPlot.id ? `${t('zone_label')} ${currentPlot.plotNumber}: ${currentPlot.crop ? getCropName(currentPlot.crop) : (currentPlot.name || '')}` : t('no_zones_yet', 'No zones yet')}</span>
                   </div>
                   ${icon('chevronDown', 'w-3.5 h-3.5 text-slate-400 flex-shrink-0')}
                 </button>
@@ -286,7 +294,7 @@ export function createAppNavigationHeader({
                 <!-- Zone Dropdown Menu -->
                 <div id="header-zone-dropdown" class="hidden mt-1.5 w-full rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-50 text-xs">
                   <div class="max-h-48 overflow-y-auto space-y-0.5 no-scrollbar">
-                    ${plots.map(p => `
+                    ${activePlots.map(p => `
                       <button 
                         type="button" 
                         data-plot-id="${p.id}"
@@ -297,7 +305,7 @@ export function createAppNavigationHeader({
                         }"
                       >
                         <div class="flex flex-col min-w-0">
-                          <span class="font-medium truncate">${t('zone_label')} ${p.plotNumber}: ${getCropName(p.crop)}</span>
+                          <span class="font-medium truncate">${t('zone_label')} ${p.plotNumber}: ${p.crop ? getCropName(p.crop) : (p.name || '')}</span>
                           <span class="text-[10px] ${p.id === currentPlot.id ? 'text-emerald-700/80' : 'text-slate-400'} font-mono truncate">${p.name || ''}</span>
                         </div>
                         ${p.id === currentPlot.id ? icon('check', 'w-3.5 h-3.5 text-[#0E5431] flex-shrink-0') : ''}
@@ -585,8 +593,9 @@ export function createAppNavigationHeader({
       btn.addEventListener('click', () => {
         const plotId = btn.getAttribute('data-plot-id');
         if (plotId && onSelectPlot) {
+          currentSelectedPlotId = plotId;
           onSelectPlot(plotId);
-          currentPlot = plots.find(p => p.id === plotId) || currentPlot;
+          currentPlot = activePlots.find(p => p.id === plotId) || currentPlot;
           zoneDropdown?.classList.add('hidden');
           render();
         }
@@ -686,6 +695,16 @@ export function createAppNavigationHeader({
   onLocaleChange(() => {
     render();
   });
+
+  header.updatePlots = function(nextPlots = [], nextSelectedPlotId = currentSelectedPlotId) {
+    activePlots = Array.isArray(nextPlots) ? nextPlots : [];
+    if (nextSelectedPlotId !== undefined) {
+      currentSelectedPlotId = nextSelectedPlotId;
+    }
+    if (!isMoreMenuOpen && !isConfirmShutoffOpen) {
+      render();
+    }
+  };
 
   render();
   return header;

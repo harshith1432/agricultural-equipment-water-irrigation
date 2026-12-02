@@ -17,6 +17,7 @@ const crypto = require("crypto");
 const { onRequest } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const admin = require("firebase-admin");
+const { getDb } = require("./db");
 
 const DEVICE_OFFLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes without an ack => considered offline
 
@@ -58,7 +59,7 @@ async function resolveDevice(req, res) {
     return null;
   }
 
-  const db = admin.firestore();
+  const db = getDb();
   const deviceRef = db.collection("devices").doc(String(deviceId).slice(0, 80));
   const deviceSnap = await deviceRef.get();
 
@@ -90,7 +91,7 @@ exports.registerDevice = onRequest(async (req, res) => {
   }
 
   try {
-    const db = admin.firestore();
+    const db = getDb();
     const deviceRef = db.collection("devices").doc(String(deviceId).slice(0, 80));
     const deviceSnap = await deviceRef.get();
 
@@ -154,7 +155,7 @@ exports.assignDevice = onRequest(async (req, res) => {
   }
 
   try {
-    const db = admin.firestore();
+    const db = getDb();
     const deviceRef = db.collection("devices").doc(deviceId);
     const deviceSnap = await deviceRef.get();
     if (!deviceSnap.exists) {
@@ -203,7 +204,7 @@ exports.getValveCommand = onRequest(async (req, res) => {
       return;
     }
 
-    const db = admin.firestore();
+    const db = getDb();
     const plotRef = db.collection("farms").doc(deviceData.farmId).collection("plots").doc(deviceData.plotId);
     const plotSnap = await plotRef.get();
 
@@ -261,7 +262,7 @@ exports.postValveAck = onRequest(async (req, res) => {
   const normalizedState = String(hardwareState).toUpperCase() === "OPEN" ? "OPEN" : "CLOSED";
 
   try {
-    const db = admin.firestore();
+    const db = getDb();
     const plotRef = db.collection("farms").doc(deviceData.farmId).collection("plots").doc(deviceData.plotId);
 
     const updatePayload = {
@@ -288,7 +289,7 @@ exports.postValveAck = onRequest(async (req, res) => {
  * so the UI doesn't keep showing a stale "online" hardware status.
  */
 exports.checkDeviceHeartbeats = onSchedule("every 2 minutes", async () => {
-  const db = admin.firestore();
+  const db = getDb();
   const now = Date.now();
   const farmsSnap = await db.collection("farms").get();
 

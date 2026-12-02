@@ -163,11 +163,7 @@ export function createFieldOperatorDashboard({
   
   const displayLogs = (irrigationLogs && irrigationLogs.length > 0)
     ? irrigationLogs.slice(0, 5)
-    : [
-        { id: '1', gateId: 'G2', action: 'OPEN', timestamp: new Date(Date.now() - 12 * 60000).toISOString(), durationMinutes: 25, triggeredBy: 'CLOSED_LOOP' },
-        { id: '2', gateId: 'G1', action: 'CLOSE', timestamp: new Date(Date.now() - 45 * 60000).toISOString(), durationMinutes: 15, triggeredBy: 'MANUAL' },
-        { id: '3', gateId: 'G5', action: 'CLOSE', timestamp: new Date(Date.now() - 120 * 60000).toISOString(), durationMinutes: 30, triggeredBy: 'TIMER_END' }
-      ];
+    : [];
 
   logSection.innerHTML = `
     <div class="flex items-center justify-between mb-4">
@@ -200,7 +196,13 @@ export function createFieldOperatorDashboard({
           </tr>
         </thead>
         <tbody class="divide-y divide-stone-100 dark:divide-slate-800 font-medium">
-          ${displayLogs.map(log => {
+          ${displayLogs.length === 0 ? `
+            <tr>
+              <td colspan="5" class="py-6 text-center text-stone-400 dark:text-slate-500">
+                No valve actuation events recorded yet.
+              </td>
+            </tr>
+          ` : displayLogs.map(log => {
             const isOpen = log.action === 'OPEN';
             return `
               <tr>

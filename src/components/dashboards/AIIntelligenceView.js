@@ -47,6 +47,29 @@ export function createAIIntelligenceView({
       const recs = getActiveRecommendations();
       const pendingRecs = recs.filter(r => r?.status === 'PENDING' && !dismissedActions.has(r.id));
 
+      const allSensors = plots.flatMap(p => Array.isArray(p?.soilSensors) ? p.soilSensors : []);
+      const avgMoisture = allSensors.length
+        ? allSensors.reduce((sum, s) => sum + (Number(s.vwc) || 0), 0) / allSensors.length
+        : null;
+      const moistureDisplay = avgMoisture !== null && Number.isFinite(avgMoisture)
+        ? `${avgMoisture.toFixed(1)}%`
+        : '--';
+
+      const scanVitality = latestScanAnalysis?.vitalityIndex ?? latestScanAnalysis?.vitalityScore ?? latestScanAnalysis?.healthScore;
+      const vitalityDisplay = scanVitality !== undefined && scanVitality !== null && Number.isFinite(Number(scanVitality))
+        ? `${Math.round(Number(scanVitality))} / 100`
+        : '--';
+
+      const vpdDisplay = '--';
+
+      const adapterTelemetry = irrigationControllerAdapter.getTelemetry ? irrigationControllerAdapter.getTelemetry() : {};
+      const telemetryLiters = Number(adapterTelemetry?.totalLitersToday) || 0;
+      const plotLiters = plots.reduce((sum, p) => sum + (Number(p?.totalLitersDelivered) || 0), 0);
+      const flowTodayLiters = Math.max(telemetryLiters, plotLiters);
+      const flowTodayDisplay = `${Math.round(flowTodayLiters).toLocaleString()} L`;
+
+      const showAdvisoryTemplates = plots.length > 0 && plots.some(p => p.plotNumber === 2 || (p.crop || '').toLowerCase().includes('tomato'));
+
       container.innerHTML = `
       <!-- 1. Top Hero Card: Cross-Module Data Fusion -->
       <div class="bg-gradient-to-br from-[#0E5431] to-[#0A3D23] text-white rounded-3xl p-5 shadow-lg border border-emerald-800/40 space-y-4">
@@ -71,25 +94,25 @@ export function createAIIntelligenceView({
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-emerald-700/40 text-center">
           <div class="bg-white/10 rounded-2xl p-2.5 flex flex-col items-center justify-between min-w-0">
             <span class="text-[10px] text-emerald-100 font-medium leading-tight text-center break-words min-h-[22px] flex items-center justify-center w-full">${t('param_moisture')}</span>
-            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">42.2%</span>
+            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">${moistureDisplay}</span>
             <span class="text-[9px] text-emerald-300/90 font-mono">LABART 8-in-1</span>
           </div>
 
           <div class="bg-white/10 rounded-2xl p-2.5 flex flex-col items-center justify-between min-w-0">
             <span class="text-[10px] text-emerald-100 font-medium leading-tight text-center break-words min-h-[22px] flex items-center justify-center w-full">${t('canopy_vitality')}</span>
-            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">84 / 100</span>
+            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">${vitalityDisplay}</span>
             <span class="text-[9px] text-emerald-300/90 font-mono">VIS-NIR Spec</span>
           </div>
 
           <div class="bg-white/10 rounded-2xl p-2.5 flex flex-col items-center justify-between min-w-0">
             <span class="text-[10px] text-emerald-100 font-medium leading-tight text-center break-words min-h-[22px] flex items-center justify-center w-full">${t('vapor_pressure_deficit')}</span>
-            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">1.25 kPa</span>
+            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">${vpdDisplay}</span>
             <span class="text-[9px] text-emerald-300/90 font-mono">Open-Meteo</span>
           </div>
 
           <div class="bg-white/10 rounded-2xl p-2.5 flex flex-col items-center justify-between min-w-0">
             <span class="text-[10px] text-emerald-100 font-medium leading-tight text-center break-words min-h-[22px] flex items-center justify-center w-full">${t('flow_today')}</span>
-            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">1,845 L</span>
+            <span class="text-sm sm:text-base font-black font-mono my-1 text-white whitespace-nowrap overflow-hidden text-ellipsis">${flowTodayDisplay}</span>
             <span class="text-[9px] text-emerald-300/90 font-mono">Drip Hub</span>
           </div>
         </div>
@@ -110,6 +133,12 @@ export function createAIIntelligenceView({
           ${t('autonomous_recommendations')}
         </h3>
 
+        ${!showAdvisoryTemplates ? (pendingRecs.length === 0 ? `
+          <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-dashed border-slate-200 dark:border-slate-700 text-center space-y-1.5">
+            <p class="text-xs font-bold text-slate-700 dark:text-slate-200">${t('no_ai_recommendations', 'No AI recommendations yet')}</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">${t('ai_recommendations_hint', 'Add zones or sensor readings to generate farm-specific advisories.')}</p>
+          </div>
+        ` : '') : `
         <!-- Recommendation 1: Smart Irrigation Pulse -->
         ${!dismissedActions.has('rec-pulse-zone2') ? `
           <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
@@ -268,6 +297,7 @@ export function createAIIntelligenceView({
             </div>
           </div>
         ` : ''}
+        `}
       </div>
     `;
 
@@ -318,10 +348,13 @@ export function createAIIntelligenceView({
         if (!id || executedActions.has(id)) return;
 
         if (id === 'rec-pulse-zone2') {
+          const zone2Plot = plots.find(p => p.plotNumber === 2 || (p.crop || '').toLowerCase().includes('tomato'));
+          const targetValveId = zone2Plot?.id || 'valve-2';
+          const targetGateId = zone2Plot?.valve?.id || 'G2';
           try {
-            await irrigationControllerAdapter.openValve('valve-2', { durationMinutes: 25 });
-            if (onActuateValve) onActuateValve({ valveId: 'valve-2', gateId: 'G2', action: 'OPEN', duration: 25 });
+            await irrigationControllerAdapter.openValve(targetValveId, { durationMinutes: 25 });
           } catch (e) {}
+          if (onActuateValve) onActuateValve({ plotId: zone2Plot?.id, valveId: targetValveId, gateId: targetGateId, action: 'OPEN', duration: 25 });
         }
 
         executedActions.add(id);

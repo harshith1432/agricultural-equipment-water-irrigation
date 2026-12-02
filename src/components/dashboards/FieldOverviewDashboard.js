@@ -13,6 +13,7 @@
 
 import { icon } from '../../utils/icons.js';
 import { t, onLocaleChange, getCropName, getStageName } from '../../utils/i18n.js';
+import { escapeHtml } from '../../utils/sanitizer.js';
 import { irrigationControllerAdapter, VALVE_STATES } from '../../hardware/irrigationControllerAdapter.js';
 import { getDashboardWidgetSettings, createDashboardSettingsModal } from '../DashboardSettingsModal.js';
 import { createClosedLoopSynergySection } from '../ClosedLoopSynergyCard.js';
@@ -48,10 +49,12 @@ export function createFieldOverviewDashboard({
       const prevScroll = scrollParent ? scrollParent.scrollTop : 0;
 
       const valves = irrigationControllerAdapter.getAllValves ? irrigationControllerAdapter.getAllValves() : [];
-      const openValvesCount = valves.filter(v => v.state === VALVE_STATES.OPEN).length;
+      const openValves = valves.filter(v => v.state === VALVE_STATES.OPEN);
+      const openValvesCount = openValves.length;
       const pressure = telemetryMetrics.mainlinePressureBar || 0;
       const consumedLiters = telemetryMetrics.consumedLitersToday || 0;
-      const activeFlow = telemetryMetrics.activeFlowLph || (openValvesCount * 480);
+      const openNominalFlow = openValves.reduce((sum, v) => sum + (Number(v.nominalFlowRateLph ?? v.flowRate) || 0), 0);
+      const activeFlow = telemetryMetrics.activeFlowLph || openNominalFlow;
       const currentUser = authService.getCurrentUser ? authService.getCurrentUser() : null;
       const parcelTitle = currentUser?.farmName
         ? `${currentUser.farmName} (${plots.length} Zone${plots.length === 1 ? '' : 's'})`
@@ -341,7 +344,12 @@ export function createFieldOverviewDashboard({
                 <p class="text-[11px] text-slate-400 mt-1">${t('no_zones_yet_desc', 'Add your first irrigation zone to start monitoring and controlling a valve.')}</p>
               </div>
             ` : plots.map(plot => {
-              const valve = valves.find(v => v.plotId === plot.id) || valves[0];
+              const valve = valves.find(v => v.plotId === plot.id || v.id === plot.id) || (plot.valve ? {
+                id: plot.id,
+                plotId: plot.id,
+                gateIdentifier: plot.valve.id || `G${plot.plotNumber || ''}`,
+                state: plot.valve.state === 'OPEN' ? VALVE_STATES.OPEN : VALVE_STATES.CLOSED
+              } : null);
               const isOpen = valve?.state === VALVE_STATES.OPEN;
               const isSelected = plot.id === selectedPlotId;
               const sensors = Array.isArray(plot.soilSensors) ? plot.soilSensors : [];
@@ -350,10 +358,18 @@ export function createFieldOverviewDashboard({
                 : null;
               const vwcMax = Number(plot.targetVwcMax) || 40;
               const vwcPct = avgVwc !== null ? Math.min(100, Math.round((avgVwc / vwcMax) * 100)) : 0;
+              const zoneTitle = plot.crop
+                ? getCropName(plot.crop)
+                : escapeHtml(plot.name || plot.valve?.name || `Zone ${plot.plotNumber || 1}`);
+              const zoneSubtitle = plot.stage
+                ? getStageName(plot.stage)
+                : escapeHtml(plot.valve?.id ? `Valve ${plot.valve.id}` : t('status_ready', 'Ready'));
+              const valveIdAttr = escapeHtml(valve?.id || plot.id || '');
+              const gateIdAttr = escapeHtml(valve?.gateIdentifier || plot.valve?.id || `G${plot.plotNumber || 1}`);
 
               return `
                 <div 
-                  data-plot-id="${plot.id}"
+                  data-plot-id="${escapeHtml(plot.id)}"
                   class="field-zone-card bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border transition-all cursor-pointer ${
                     isSelected 
                       ? 'border-[#0E5431] ring-2 ring-[#0E5431]/10' 
@@ -368,22 +384,23 @@ export function createFieldOverviewDashboard({
 
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2 min-w-0">
-                          <h4 class="text-xs font-bold text-slate-900 dark:text-white truncate">${getCropName(plot.crop)}</h4>
+                          <h4 class="text-xs font-bold text-slate-900 dark:text-white truncate">${zoneTitle}</h4>
                           <span class="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
                             isOpen ? 'bg-emerald-100 text-[#0E5431]' : 'bg-slate-100 text-slate-500'
                           }">
                             ${isOpen ? t('valve_on', 'VALVE ON') : t('valve_idle', 'IDLE')}
                           </span>
                         </div>
-                        <p class="text-[10px] text-slate-400 mt-0.5 truncate">${getStageName(plot.stage || 'Vegetative & Root Bulking')}</p>
+                        <p class="text-[10px] text-slate-400 mt-0.5 truncate">${zoneSubtitle}</p>
                       </div>
                     </div>
 
                     <!-- Quick Actuate Action Button -->
                     <button 
                       type="button" 
-                      data-valve-id="${valve?.id || 'valve-1'}"
-                      data-gate-id="${valve?.gateIdentifier || 'G1'}"
+                      data-plot-id="${escapeHtml(plot.id)}"
+                      data-valve-id="${valveIdAttr}"
+                      data-gate-id="${gateIdAttr}"
                       data-action="${isOpen ? 'CLOSE' : 'OPEN'}"
                       class="valve-actuate-btn quick-valve-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                         isOpen 
@@ -540,6 +557,7 @@ export function createFieldOverviewDashboard({
     container.querySelectorAll('.quick-valve-btn').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
+        const plotId = btn.getAttribute('data-plot-id');
         const vId = btn.getAttribute('data-valve-id');
         const gId = btn.getAttribute('data-gate-id');
         const act = btn.getAttribute('data-action');
@@ -553,7 +571,7 @@ export function createFieldOverviewDashboard({
           } catch (err) {
             // Safe fallback if valve adapter is simulated or not pre-registered
           }
-          if (onActuateValve) onActuateValve({ valveId: vId, gateId: gId, action: act, duration: 30 });
+          if (onActuateValve) onActuateValve({ plotId, valveId: vId, gateId: gId, action: act, duration: 30 });
           render();
         }
       });

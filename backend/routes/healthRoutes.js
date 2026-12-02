@@ -16,6 +16,7 @@ router.get('/health', async (req, res) => {
     latencyMs: null,
     mode: 'OFFLINE_FALLBACK',
     projectId: firestoreClient.projectId,
+    databaseId: firestoreClient.databaseId,
     authProvider: firestoreClient.authProvider
   }));
 
@@ -41,6 +42,7 @@ router.get('/health', async (req, res) => {
     firestoreLatencyMs: firestoreProbe.latencyMs ?? null,
     database: {
       projectId: firestoreClient.projectId,
+      databaseId: firestoreClient.databaseId,
       status: isConnected ? 'CONNECTED' : 'FALLBACK_RESILIENT_STORE',
       mode: isConnected ? 'LIVE_CLOUD_FIRESTORE' : 'REACTIVE_OFFLINE_CACHE',
       latencyMs: firestoreProbe.latencyMs ?? null,

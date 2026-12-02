@@ -1323,24 +1323,32 @@ class ReactiveMockFirestore {
 
   createPlot(plotData = {}, farmId = this.currentFarmId) {
     const farm = this.getFarmData(farmId);
-    const id = plotData.id || `plot-${Date.now()}`;
-    const plotNumber = plotData.plotNumber !== undefined ? Number(plotData.plotNumber) : (Object.keys(farm.plots || {}).length + 1);
-    const crop = plotData.crop || "Potato Crop";
-    const name = plotData.name || `Zone ${plotNumber} - ${crop}`;
+    const id = plotData.id || `plot-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const existingPlotNumbers = Object.values(farm.plots || {}).map(p => Number(p?.plotNumber) || 0);
+    const nextPlotNumber = existingPlotNumbers.length > 0 ? Math.max(...existingPlotNumbers) + 1 : 1;
+    const plotNumber = plotData.plotNumber !== undefined ? Number(plotData.plotNumber) : nextPlotNumber;
+    // Preserve explicit `crop: null` for standalone valves so we never fabricate "Potato Crop"
+    const crop = plotData.crop !== undefined ? plotData.crop : "Potato Crop";
+    const name = plotData.name || (crop ? `Zone ${plotNumber} - ${crop}` : `Zone ${plotNumber} Valve`);
     const targetVwcMin = Number(plotData.targetVwcMin !== undefined ? plotData.targetVwcMin : 20.0);
     const targetVwcMax = Number(plotData.targetVwcMax !== undefined ? plotData.targetVwcMax : 35.0);
-    const stage = plotData.stage || plotData.growthStage || "Vegetative";
+    const stage = plotData.stage !== undefined
+      ? plotData.stage
+      : (plotData.growthStage !== undefined ? plotData.growthStage : (crop ? "Vegetative" : null));
 
-    const soilSensors = Array.isArray(plotData.soilSensors) && plotData.soilSensors.length > 0
+    const soilSensors = Array.isArray(plotData.soilSensors)
       ? plotData.soilSensors
-      : [
-          { probeId: `S${plotNumber}_10cm`, depthCm: 10, vwc: Number((targetVwcMin + 4.5).toFixed(1)), temperature: 23.5, salinityEc: 1.10, lastUpdated: new Date().toISOString() },
-          { probeId: `S${plotNumber}_30cm`, depthCm: 30, vwc: Number((targetVwcMin + 7.2).toFixed(1)), temperature: 22.0, salinityEc: 1.00, lastUpdated: new Date().toISOString() },
-          { probeId: `S${plotNumber}_50cm`, depthCm: 50, vwc: Number((targetVwcMin + 10.0).toFixed(1)), temperature: 20.5, salinityEc: 0.90, lastUpdated: new Date().toISOString() }
-        ];
+      : (crop
+          ? [
+              { probeId: `S${plotNumber}_10cm`, depthCm: 10, vwc: Number((targetVwcMin + 4.5).toFixed(1)), temperature: 23.5, salinityEc: 1.10, lastUpdated: new Date().toISOString() },
+              { probeId: `S${plotNumber}_30cm`, depthCm: 30, vwc: Number((targetVwcMin + 7.2).toFixed(1)), temperature: 22.0, salinityEc: 1.00, lastUpdated: new Date().toISOString() },
+              { probeId: `S${plotNumber}_50cm`, depthCm: 50, vwc: Number((targetVwcMin + 10.0).toFixed(1)), temperature: 20.5, salinityEc: 0.90, lastUpdated: new Date().toISOString() }
+            ]
+          : []);
 
     const valve = plotData.valve ? {
       id: plotData.valve.id || `G${plotNumber}`,
+      ...(plotData.valve.name ? { name: plotData.valve.name } : {}),
       state: plotData.valve.state || "CLOSED",
       flowRate: Number(plotData.valve.flowRate) || 480.0,
       timerEnd: plotData.valve.timerEnd || null
@@ -1357,23 +1365,30 @@ class ReactiveMockFirestore {
       plotNumber,
       crop,
       stage,
+      ...(plotData.soilType ? { soilType: plotData.soilType } : {}),
       targetVwcMin,
       targetVwcMax,
-      plantAgeDays: Number(plotData.plantAgeDays) || 30,
-      totalCycleDays: Number(plotData.totalCycleDays) || 90,
-      daysToHarvest: Number(plotData.daysToHarvest) || 60,
-      areaHa: Number(plotData.areaHa) || 1.0,
-      projectedYieldTons: Number(plotData.projectedYieldTons) || 5.0,
-      currentHeightCm: Number(plotData.currentHeightCm) || 40,
-      growthRateData: Array.isArray(plotData.growthRateData) ? plotData.growthRateData : [
-        { day: 0, heightCm: 0, label: "Day 0" },
-        { day: 15, heightCm: 20, label: "Day 15" },
-        { day: 30, heightCm: 40, label: "Day 30" },
-        { day: 45, heightCm: 55, label: "Day 45" },
-        { day: 60, heightCm: 70, label: "Day 60" },
-        { day: 75, heightCm: 80, label: "Day 75" },
-        { day: 90, heightCm: 85, label: "Day 90" }
-      ],
+      ...(crop || plotData.plantAgeDays !== undefined ? { plantAgeDays: Number(plotData.plantAgeDays) || 30 } : {}),
+      ...(crop || plotData.totalCycleDays !== undefined ? { totalCycleDays: Number(plotData.totalCycleDays) || 90 } : {}),
+      ...(crop || plotData.daysToHarvest !== undefined ? { daysToHarvest: Number(plotData.daysToHarvest) || 60 } : {}),
+      ...(plotData.areaHa !== undefined ? { areaHa: Number(plotData.areaHa) } : (crop ? { areaHa: 1.0 } : {})),
+      ...(crop || plotData.projectedYieldTons !== undefined ? { projectedYieldTons: Number(plotData.projectedYieldTons) || 5.0 } : {}),
+      ...(crop || plotData.currentHeightCm !== undefined ? { currentHeightCm: Number(plotData.currentHeightCm) || 40 } : {}),
+      ...(Array.isArray(plotData.growthRateData)
+        ? { growthRateData: plotData.growthRateData }
+        : (crop
+            ? {
+                growthRateData: [
+                  { day: 0, heightCm: 0, label: "Day 0" },
+                  { day: 15, heightCm: 20, label: "Day 15" },
+                  { day: 30, heightCm: 40, label: "Day 30" },
+                  { day: 45, heightCm: 55, label: "Day 45" },
+                  { day: 60, heightCm: 70, label: "Day 60" },
+                  { day: 75, heightCm: 80, label: "Day 75" },
+                  { day: 90, heightCm: 85, label: "Day 90" }
+                ]
+              }
+            : {})),
       valve,
       soilSensors,
       createdAt: plotData.createdAt || new Date().toISOString(),

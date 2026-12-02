@@ -1069,7 +1069,7 @@ export function createCropZoneManagerModal({
           // Fallback if deleted plot was currently selected
           if (targetId === currentSelectedPlotId) {
             const remaining = plots.filter(p => p.id !== targetId);
-            const fallbackId = remaining[0]?.id || "plot-1";
+            const fallbackId = remaining[0]?.id || null;
             currentSelectedPlotId = fallbackId;
             if (typeof onPlotDeleted === 'function') {
               onPlotDeleted(targetId, fallbackId);
@@ -1149,6 +1149,7 @@ export function createCropZoneManagerModal({
               soilType,
               targetVwcMin,
               targetVwcMax,
+              soilSensors: [],
               valve: {
                 id: valveGateId,
                 state: "CLOSED",

@@ -12,6 +12,13 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SoilUsbSerialPlugin.class);
         super.onCreate(savedInstanceState);
+        // If Android cold-started this Activity directly from the OTG/USB
+        // chooser (app wasn't already running), the attach intent is the
+        // launch intent here, not delivered via onNewIntent() - handle both.
+        Intent launchIntent = getIntent();
+        if (launchIntent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(launchIntent.getAction())) {
+            SoilUsbSerialPlugin.notifyDeviceAttachedFromIntent(this, launchIntent);
+        }
     }
 
     @Override

@@ -81,9 +81,9 @@ class AgriSpectraApp {
     } catch (e) {}
 
     this.telemetryMetrics = cachedMetrics || {
-      mainlinePressureBar: 2.42,
+      mainlinePressureBar: 0,
       activeFlowLph: 0,
-      consumedLitersToday: 1845,
+      consumedLitersToday: 0,
       weatherMode: 'NORMAL'
     };
 
@@ -162,14 +162,8 @@ class AgriSpectraApp {
     leafClipDevice.attemptAutoReconnect().catch(() => {});
 
     if (this.currentUser) {
-      // 2. Initial analysis for selected plot (Plot 2 default)
-      const initialSpectrum = generateSpectralSignature({
-        vitality: 54,
-        waterContent: 0.62,
-        nitrogenLevel: 0.55,
-        diseaseStress: 0.65
-      });
-      this.latestScanAnalysis = processSpectralVector(initialSpectrum, "Heirloom Drip Tomatoes", "Fruit Sizing & Ripening");
+      // 2. Start with no fabricated leaf scan until the user acquires a real scan
+      this.latestScanAnalysis = null;
 
       // 3. Subscribe to Real-Time Firestore NoSQL Collections
       this._startDataSubscriptions();
@@ -343,7 +337,8 @@ class AgriSpectraApp {
             plots: this.plots,
             actionRecommendations: this.actionRecommendations,
             telemetryMetrics: this.telemetryMetrics,
-            selectedPlotId: this.selectedPlotId
+            selectedPlotId: this.selectedPlotId,
+            latestScanAnalysis: this.latestScanAnalysis
           });
         }
         return;
@@ -914,6 +909,11 @@ class AgriSpectraApp {
     this.unsubscribePlots = firestoreService.subscribePlots((plots) => {
       this.plots = plots;
 
+      // Reconcile the in-memory hardware valve map deterministically with the farmer's real plots
+      try {
+        irrigationControllerAdapter.reconcileValvesFromPlots(this.plots);
+      } catch (e) {}
+
       // Auto-fallback if active selected plot was deleted
       if (this.plots.length > 0 && !this.plots.some(p => p.id === this.selectedPlotId)) {
         this.selectedPlotId = this.plots[0].id;
@@ -1014,6 +1014,9 @@ class AgriSpectraApp {
       mqttSimulator.stop();
       this.mqttState.running = false;
     }
+    try {
+      irrigationControllerAdapter.clearValves();
+    } catch (e) {}
   }
 
   async handleSignOut() {
@@ -1025,6 +1028,10 @@ class AgriSpectraApp {
     this.currentUser = null;
     this.activeRoleView = null;
     try {
+      localStorage.removeItem('agrispectra_last_telemetry');
+      localStorage.removeItem('agrispectra_selected_plot');
+    } catch (e) {}
+    try {
       firestoreService.setActiveUser(null);
     } catch (e) {}
     this._cleanupDataSubscriptions();
@@ -1033,6 +1040,12 @@ class AgriSpectraApp {
     this.actionRecommendations = [];
     this.irrigationLogs = [];
     this.latestScanAnalysis = null;
+    this.telemetryMetrics = {
+      mainlinePressureBar: 0,
+      activeFlowLph: 0,
+      consumedLitersToday: 0,
+      weatherMode: 'NORMAL'
+    };
     this.render();
   }
 

@@ -48,33 +48,19 @@ export function createIrrigationManagementView({
   // Track status transitions: 'IDLE' | 'COMMAND_SENT' | 'ACKNOWLEDGED' | 'ON' | 'OFF' | 'FAULT'
   const valveStatusPills = new Map();
 
-  // No fabricated default valves are registered here - a real/new farmer
-  // starts with zero valves until they add their own zone/valve, or until
-  // their own farm data already assigns a valve to a zone. This previously
-  // auto-registered 6 fabricated demo valves (Potato/Tomato/Bell Pepper/
-  // Sweet Corn/Wheat/Cotton with invented flow rates) on every fresh load,
-  // plus a fake pre-seeded schedule.
+  // Keep an internal mutable list of plots that stays synchronized when parent
+  // updates arrive via container.updatePlots() or local add/delete actions.
+  let activePlots = Array.isArray(plots) ? [...plots] : [];
 
-  // Sync each zone's own assigned valve (from the farmer's real plot data)
-  // into the hardware controller singleton. A plot with no valve assigned
-  // contributes nothing. Already-registered valves are left untouched so
-  // live toggle state/flow telemetry isn't reset on every re-render.
-  plots.forEach((plot, idx) => {
-    if (plot.valve?.id && !irrigationControllerAdapter.getValve(plot.valve.id)) {
-      irrigationControllerAdapter.registerValve({
-        id: plot.valve.id,
-        gateIdentifier: plot.valve.id,
-        name: `Zone ${plot.plotNumber || idx + 1}${plot.crop ? ' - ' + plot.crop : ''}`,
-        plotId: plot.id || null,
-        nominalFlowRateLph: Number(plot.valve.flowRate) || 420.0,
-        state: plot.valve.state === 'OPEN' ? VALVE_STATES.OPEN : VALVE_STATES.CLOSED
-      });
-    }
-  });
+  // Reconcile the hardware controller singleton deterministically against the
+  // farmer's real plots (keyed by plot.id) so deleted or prior-session valves
+  // never linger and newly created valves never duplicate.
+  irrigationControllerAdapter.reconcileValvesFromPlots(activePlots);
 
-  // Ensure minimum valves are open on boot (Pipe burst protection) - a no-op
-  // when there are zero valves registered yet.
-  irrigationControllerAdapter.ensureMinimumValvesOpen();
+  // Only auto-open valves if the user explicitly configured minOpenValves > 0
+  if (irrigationControllerAdapter.getMinOpenValves() > 0) {
+    irrigationControllerAdapter.ensureMinimumValvesOpen();
+  }
 
   function render() {
     try {
@@ -280,7 +266,7 @@ export function createIrrigationManagementView({
               <p class="text-[11px] text-slate-400 mt-1">${t('no_valves_yet_desc', 'Add your first solenoid valve to start controlling irrigation.')}</p>
             </div>
           ` : valves.map(valve => {
-            const matchingPlot = (plots || []).find(p => p.id === valve.plotId || p.valve?.id === valve.gateIdentifier);
+            const matchingPlot = activePlots.find(p => p.id === valve.plotId || p.id === valve.id);
             const plotExecStatus = String(matchingPlot?.valve?.executionStatus || '').toUpperCase();
             const isOpen = (matchingPlot?.valve?.state || valve.state) === VALVE_STATES.OPEN;
             let liveDerivedPill = isOpen ? 'ON' : 'OFF';
@@ -362,6 +348,7 @@ export function createIrrigationManagementView({
                     <button 
                       type="button" 
                       data-delete-valve-id="${escapeHtml(valve.id)}"
+                      data-plot-id="${escapeHtml(matchingPlot?.id || valve.plotId || valve.id)}"
                       class="p-1.5 rounded-full hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition shrink-0 cursor-pointer"
                       title="${t('remove_valve_title', 'Remove Valve')}"
                     >
@@ -430,14 +417,14 @@ export function createIrrigationManagementView({
 
   function getValveDisplayName(valve) {
     if (!valve) return '';
-    const zoneMatch = (valve.name || '').match(/Zone\s+(\d+)/i);
-    const zoneNum = zoneMatch ? zoneMatch[1] : (valve.plotId ? valve.plotId.replace('plot-', '') : '1');
-    const plot = (plots || []).find(p => p.id === valve.plotId || p.plotNumber === Number(zoneNum));
-    const cropStr = plot ? getCropName(plot.crop) : '';
-    if (cropStr) {
-      return `${t('zone_label', 'Zone')} ${zoneNum}: ${cropStr}`;
+    const plot = activePlots.find(p => p.id === valve.plotId || p.id === valve.id);
+    if (plot?.name) {
+      return plot.name;
     }
-    return valve.name;
+    if (plot?.crop) {
+      return `${t('zone_label', 'Zone')} ${plot.plotNumber || 1}: ${getCropName(plot.crop)}`;
+    }
+    return valve.name || valve.gateIdentifier || 'Valve';
   }
 
   function renderStatusPill(status) {
@@ -586,8 +573,8 @@ export function createIrrigationManagementView({
         try {
           const allValves = irrigationControllerAdapter.getAllValves();
           const targetValveObj = allValves.find(v => v.id === valveId);
-          const matchingPlot = (plots || []).find(
-            p => p.id === targetValveObj?.plotId || p.valve?.id === gateId
+          const matchingPlot = activePlots.find(
+            p => p.id === targetValveObj?.plotId || p.id === targetValveObj?.id
           );
 
           let actResult = null;
@@ -641,12 +628,21 @@ export function createIrrigationManagementView({
 
     // Delete Valve
     container.querySelectorAll('[data-delete-valve-id]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-delete-valve-id');
+        const plotId = btn.getAttribute('data-plot-id') || id;
         const confirmed = typeof confirm !== 'undefined' ? confirm(`Delete valve ${id}?`) : true;
         if (id && confirmed) {
           irrigationControllerAdapter.unregisterValve(id);
+          activePlots = activePlots.filter(p => p.id !== plotId);
           render();
+          try {
+            if (plotId) {
+              await firestoreService.deletePlot(plotId);
+            }
+          } catch (err) {
+            console.warn('[IrrigationManagementView] Could not delete valve from cloud farm:', err?.message || err);
+          }
         }
       });
     });
@@ -688,7 +684,8 @@ export function createIrrigationManagementView({
   function openAddValveModal() {
     const modal = container.querySelector('#add-valve-modal');
     if (!modal) return;
-    const nextNum = irrigationControllerAdapter.getAllValves().length + 1;
+    const maxPlotNum = activePlots.reduce((max, p) => Math.max(max, Number(p?.plotNumber) || 0), 0);
+    const nextNum = Math.max(maxPlotNum, irrigationControllerAdapter.getAllValves().length) + 1;
 
     modal.innerHTML = `
       <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
@@ -702,17 +699,17 @@ export function createIrrigationManagementView({
         <div class="space-y-3 text-xs">
           <div>
             <label class="font-bold text-slate-700 dark:text-slate-300">${t('valve_name_label', 'Valve Name')}</label>
-            <input type="text" id="new-valve-name" value="Zone ${nextNum} Lateral Drip" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+            <input type="text" id="new-valve-name" maxlength="100" value="Zone ${nextNum} Lateral Drip" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
           </div>
 
           <div>
             <label class="font-bold text-slate-700 dark:text-slate-300">${t('gate_identifier_label', 'Gate Identifier')}</label>
-            <input type="text" id="new-valve-gate" value="G${nextNum}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white uppercase font-mono" />
+            <input type="text" id="new-valve-gate" maxlength="10" value="G${nextNum}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white uppercase font-mono" />
           </div>
 
           <div>
             <label class="font-bold text-slate-700 dark:text-slate-300">${t('nominal_flow_rate_label', 'Nominal Flow Rate (LPH)')}</label>
-            <input type="number" id="new-valve-flow" value="450" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+            <input type="number" id="new-valve-flow" min="1" max="10000" value="450" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
           </div>
         </div>
 
@@ -730,46 +727,64 @@ export function createIrrigationManagementView({
       modal.classList.add('hidden');
     });
 
+    let isSavingValve = false;
     modal.querySelector('#confirm-add-valve')?.addEventListener('click', async () => {
-      const name = modal.querySelector('#new-valve-name')?.value || `Zone ${nextNum} Lateral Drip`;
-      const gate = (modal.querySelector('#new-valve-gate')?.value || `G${nextNum}`).toUpperCase();
-      const flow = parseFloat(modal.querySelector('#new-valve-flow')?.value) || 420;
+      if (isSavingValve) return;
+      isSavingValve = true;
 
-      // Register locally first so the valve appears instantly without
-      // waiting on the network round-trip.
-      const newId = `valve-${Date.now().toString().slice(-4)}`;
+      const rawName = (modal.querySelector('#new-valve-name')?.value || '').trim();
+      const rawGate = (modal.querySelector('#new-valve-gate')?.value || '').trim().toUpperCase().slice(0, 10);
+      const rawFlow = parseFloat(modal.querySelector('#new-valve-flow')?.value);
+
+      const name = (rawName || `Zone ${nextNum} Lateral Drip`).slice(0, 100);
+      const gate = rawGate || `G${nextNum}`;
+      const flow = Number.isFinite(rawFlow) && rawFlow > 0 ? Math.min(10000, rawFlow) : 450;
+
+      // Deterministic plot ID shared across local hardware state, mockFirestore, and Cloud Firestore
+      // so there is never a duplicate cosmetic valve ID alongside the cloud plot ID.
+      const newPlotId = `plot-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
       irrigationControllerAdapter.registerValve({
-        id: newId,
+        id: newPlotId,
+        plotId: newPlotId,
         gateIdentifier: gate,
         name,
-        nominalFlowRateLph: flow
+        nominalFlowRateLph: flow,
+        state: VALVE_STATES.CLOSED
       });
+
+      const optimisticPlot = {
+        id: newPlotId,
+        name,
+        plotNumber: nextNum,
+        crop: null,
+        stage: null,
+        soilSensors: [],
+        valve: { id: gate, name, state: 'CLOSED', flowRate: flow, timerEnd: null }
+      };
+      activePlots = [...activePlots, optimisticPlot];
 
       modal.classList.add('hidden');
       render();
 
-      // Persist as a real plot/valve under the farmer's own cloud farm so it's
-      // actually visible to admins (e.g. to assign an ESP32 to it) instead of
-      // existing only in this device's local hardware simulation state.
+      // Persist durably as a real plot/valve under the farmer's own farm (localStorage + Cloud Firestore).
       try {
         const createdPlot = await firestoreService.createPlot({
+          id: newPlotId,
           name,
-          plotNumber: plots.length + 1,
+          plotNumber: nextNum,
           crop: null,
-          valve: { id: gate, state: 'CLOSED', flowRate: flow, timerEnd: null }
+          stage: null,
+          soilSensors: [],
+          valve: { id: gate, name, state: 'CLOSED', flowRate: flow, timerEnd: null }
         });
-        // registerValve() above had no real plotId to give this valve yet
-        // (the cloud plot didn't exist until just now) - patch it in so
-        // actuating this valve resolves to the real Firestore plot instead
-        // of falling back to sending this local-only cosmetic id
-        // (e.g. "valve-4779") to the backend as if it were a plot id, which
-        // the backend obviously can't find ("Plot 'valve-4779' not found").
-        const localValve = irrigationControllerAdapter.getValve(newId);
-        if (localValve && createdPlot?.id) {
-          localValve.plotId = createdPlot.id;
+        if (createdPlot?.id) {
+          activePlots = activePlots.map(p => (p.id === newPlotId ? createdPlot : p));
         }
       } catch (err) {
         console.warn('[IrrigationManagementView] Could not persist new valve to cloud farm:', err?.message || err);
+      } finally {
+        isSavingValve = false;
       }
     });
   }
@@ -872,6 +887,17 @@ export function createIrrigationManagementView({
   if (typeof irrigationControllerAdapter.on === 'function') {
     irrigationControllerAdapter.on('hydraulicSafetyConfigChange', () => render());
   }
+
+  container.updatePlots = function(nextPlots = []) {
+    activePlots = Array.isArray(nextPlots) ? [...nextPlots] : [];
+    irrigationControllerAdapter.reconcileValvesFromPlots(activePlots);
+
+    const addValveModalOpen = !container.querySelector('#add-valve-modal')?.classList.contains('hidden');
+    const addScheduleModalOpen = !container.querySelector('#add-schedule-modal')?.classList.contains('hidden');
+    if (!addValveModalOpen && !addScheduleModalOpen) {
+      render();
+    }
+  };
 
   render();
   return container;

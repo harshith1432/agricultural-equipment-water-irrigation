@@ -4,6 +4,7 @@
  */
 const { onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const { getDb } = require("./db");
 
 exports.ingestMqttTelemetry = onRequest(async (req, res) => {
   // Enforce HTTP POST
@@ -31,7 +32,7 @@ exports.ingestMqttTelemetry = onRequest(async (req, res) => {
   }
 
   try {
-    const db = admin.firestore();
+    const db = getDb();
     const plotRef = db.collection("farms").doc(farmId).collection("plots").doc(plotId);
     const plotSnap = await plotRef.get();
 

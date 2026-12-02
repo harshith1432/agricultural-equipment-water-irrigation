@@ -11,6 +11,7 @@
 import { icon } from '../utils/icons.js';
 import { irrigationControllerAdapter } from '../hardware/irrigationControllerAdapter.js';
 import { t, onLocaleChange, getCropName } from '../utils/i18n.js';
+import { escapeHtml } from '../utils/sanitizer.js';
 
 export function createUsageAnalyticsView({
   plots = [],
@@ -30,7 +31,7 @@ export function createUsageAnalyticsView({
     const multiplier = timeframe === 'today' ? 1 : (timeframe === '7d' ? 6.8 : (timeframe === '30d' ? 28.5 : 82));
 
     return plots.map((plot, idx) => {
-      const valve = valves.find(v => v.plotId === plot.id) || valves[idx] || {};
+      const valve = valves.find(v => v.plotId === plot.id || v.id === plot.id) || {};
       const baseLiters = Number(plot.totalLitersDelivered) || 0;
       const deliveredLiters = Math.round(baseLiters * (timeframe === 'today' ? 1 : multiplier * 0.18));
       const cycles = Math.round((Number(valve.cycleCount) || 0) * (timeframe === 'today' ? 1 : multiplier * 0.22));
@@ -38,10 +39,11 @@ export function createUsageAnalyticsView({
       return {
         zoneNumber: plot.plotNumber || (idx + 1),
         plotId: plot.id,
-        crop: plot.crop || `Zone ${idx + 1}`,
+        label: plot.name || plot.valve?.name || `Zone ${plot.plotNumber || (idx + 1)}`,
+        crop: plot.crop || null,
         deliveredLiters,
         cycles,
-        avgFlowLph: valve.calibratedFlowLph || 0,
+        avgFlowLph: Number(valve.calibratedFlowLph ?? valve.nominalFlowRateLph ?? plot.valve?.flowRate) || 0,
         valveHealth: cycles === 0 ? 'No Cycles Yet' : (cycles > 80000 ? 'Service Recommended' : 'Optimal (99.8%)')
       };
     });
@@ -64,7 +66,7 @@ export function createUsageAnalyticsView({
     zoneData.forEach(z => {
       totalL += z.deliveredLiters;
       totalC += z.cycles;
-      csv += `Zone ${z.zoneNumber},${z.plotId},"${z.crop}",${z.deliveredLiters},${(z.deliveredLiters / 1000).toFixed(2)},${z.cycles},${z.avgFlowLph},${z.valveHealth}\n`;
+      csv += `Zone ${z.zoneNumber},${z.plotId},"${z.crop || z.label}",${z.deliveredLiters},${(z.deliveredLiters / 1000).toFixed(2)},${z.cycles},${z.avgFlowLph},${z.valveHealth}\n`;
     });
     csv += `TOTAL PARCEL,-,-,${totalL},${(totalL / 1000).toFixed(2)},${totalC},-,-\n\n`;
 
@@ -172,12 +174,16 @@ export function createUsageAnalyticsView({
             ${icon('droplet', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400')}
             <span>${t('usage_per_zone')}</span>
           </h3>
-          <span class="text-[10px] text-slate-500 font-mono">${t('sub_parcels', '6 Sub-Parcels')}</span>
+          <span class="text-[10px] text-slate-500 font-mono">${zoneData.length} ${zoneData.length === 1 ? t('zone', 'Zone') : t('zones', 'Zones')}</span>
         </div>
 
         <div class="space-y-2.5">
-          ${zoneData.map(z => {
-            const pct = Math.round((z.deliveredLiters / maxZoneLiters) * 100);
+          ${zoneData.length === 0 ? `
+            <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-855 border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500">
+              ${t('no_valves_usage', 'No zones or valves created yet.')}
+            </div>
+          ` : zoneData.map(z => {
+            const pct = maxZoneLiters > 0 ? Math.round((z.deliveredLiters / maxZoneLiters) * 100) : 0;
             return `
               <div class="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-855 border border-slate-100 dark:border-slate-800 space-y-1.5">
                 <div class="flex items-center justify-between text-xs">
@@ -185,7 +191,7 @@ export function createUsageAnalyticsView({
                     <span class="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center font-bold font-mono text-[11px]">
                       Z${z.zoneNumber}
                     </span>
-                    <span class="font-bold text-slate-800 dark:text-white">${getCropName(z.crop)}</span>
+                    <span class="font-bold text-slate-800 dark:text-white">${z.crop ? getCropName(z.crop) : escapeHtml(z.label)}</span>
                   </div>
                   <div class="text-right font-mono">
                     <span class="font-bold text-slate-900 dark:text-white">${z.deliveredLiters.toLocaleString()} L</span>

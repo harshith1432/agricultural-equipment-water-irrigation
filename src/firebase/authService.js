@@ -113,6 +113,7 @@ class AuthService {
     // Auto-sync cached session to live Cloud Firestore & Enterprise Backend if user exists
     if (this.currentUser && !this.currentUser.isAnonymous && this.currentUser.uid !== 'guest-offline-farmer') {
       setTimeout(async () => {
+        if (this._authStateHandled || !this.currentUser) return;
         try {
           console.log("[AuthService] Auto-syncing cached user session to Cloud Firestore & Enterprise Backend...", this.currentUser.uid);
           // Deliberately withhold this device's own cached farmId/farmName
@@ -125,13 +126,16 @@ class AuthService {
           // actually agrees with the admin console and the ESP32 binding.
           const { farmId: _cachedFarmId, farmName: _cachedFarmName, ...userWithoutCachedFarm } = this.currentUser;
           const profileData = await this.syncUserProfile(userWithoutCachedFarm);
-          if (profileData) {
+          if (profileData && this.currentUser) {
+            const farmChanged = profileData.farmId && profileData.farmId !== this.currentUser.farmId;
             this.currentUser = { ...this.currentUser, ...profileData };
             this.currentUserProfile = profileData;
-            this.currentUser.isOffline = false;
-            this.isOfflineSession = false;
+            this.currentUser.isOffline = !Boolean(this.auth?.currentUser);
+            this.isOfflineSession = Boolean(this.currentUser.isOffline);
             this._saveCachedSession(this.currentUser);
-            firestoreService.setActiveUser(this.currentUser);
+            if (farmChanged) {
+              firestoreService.setActiveUser(this.currentUser);
+            }
             await this.syncProfileToBackend(profileData);
             this._notifyListeners();
           }
@@ -145,14 +149,26 @@ class AuthService {
     if (this.auth && typeof window !== 'undefined') {
       try {
         firebaseOnAuthStateChanged(this.auth, async (user) => {
+          this._authStateHandled = true;
           if (user) {
             // Merge, don't replace: an explicit sign-in flow (email/password,
-            // Google) may have already set a correct farmId on this.currentUser
+            // Google) may have already set a correct uid/farmId on this.currentUser
             // moments earlier, and this listener can fire right after with the
             // raw Firebase Auth user object, which carries no app-specific
             // farmId field at all - replacing outright would wipe it out from
             // under whatever is reading it next.
-            this.currentUser = { ...this.currentUser, ...user };
+            const cleanUserEmail = String(user.email || this.currentUser?.email || '').trim().toLowerCase();
+            const isHarshithEmail = cleanUserEmail === 'harshithkd0321@gmail.com' || cleanUserEmail === 'harshithkd032@gmail.com';
+            const preservedUid = isHarshithEmail ? 'system-admin-harshith' : (this.currentUser?.uid || user.uid);
+            const preservedFarmId = isHarshithEmail ? 'farm-valley-1' : (this.currentUser?.farmId || null);
+            const prevResolvedFarmId = firestoreService.currentFarmId;
+            this.currentUser = {
+              ...this.currentUser,
+              ...user,
+              uid: preservedUid,
+              ...(preservedFarmId ? { farmId: preservedFarmId } : {}),
+              hasFirebaseAuth: true
+            };
             this.isOfflineSession = false;
             try {
               const profile = await this.syncUserProfile(this.currentUser);
@@ -164,15 +180,20 @@ class AuthService {
                 // session and farm context, not just this.currentUserProfile,
                 // or every Firestore write for the rest of this session keeps
                 // targeting whatever farmId was active before this resolved.
-                this.currentUser = { ...this.currentUser, ...profile };
+                this.currentUser = { ...this.currentUser, ...profile, hasFirebaseAuth: true };
                 this._saveCachedSession(this.currentUser);
-                firestoreService.setActiveUser(this.currentUser);
+                if (this.currentUser.farmId && this.currentUser.farmId !== prevResolvedFarmId) {
+                  firestoreService.setActiveUser(this.currentUser);
+                }
               }
             } catch (err) {
               console.warn("[AuthService] Profile sync error:", err);
             }
           } else {
-            if (!this.isOfflineSession) {
+            // Only clear the cached session if Firebase Web Auth previously held
+            // an active web credential that was revoked/expired. Do not wipe a
+            // valid offline/native-fallback session on cold boot.
+            if (!this.isOfflineSession && this.currentUser?.hasFirebaseAuth === true) {
               this.currentUser = null;
               this.currentUserProfile = null;
               this._clearCachedSession();
@@ -232,8 +253,9 @@ class AuthService {
           this.currentUser = parsed;
           this.currentUserProfile = parsed;
 
-          // If live Firebase credentials are configured and not an offline guest, activate live state
-          if (isLiveFirebaseConfigured && !parsed.isAnonymous && parsed.uid !== 'guest-offline-farmer') {
+          // Respect explicit offline/non-Firebase-Web-SDK cached sessions so cold reopen
+          // does not wipe a valid local session before Firebase Auth settles.
+          if (isLiveFirebaseConfigured && !parsed.isAnonymous && parsed.uid !== 'guest-offline-farmer' && !parsed.isOffline) {
             this.isOfflineSession = false;
             this.currentUser.isOffline = false;
           } else {
@@ -272,6 +294,7 @@ class AuthService {
           farmName: user.farmName || this.currentUserProfile?.farmName || "Central Valley Alpha Block",
           isOffline: Boolean(user.isOffline),
           isAnonymous: Boolean(user.isAnonymous || user.uid === 'guest-offline-farmer'),
+          hasFirebaseAuth: Boolean(user.hasFirebaseAuth || this.auth?.currentUser),
           sessionSig,
           cachedAt: new Date().toISOString()
         };
@@ -441,12 +464,16 @@ class AuthService {
         // in" and let the user start using Firestore-backed features before (or
         // even if never, on failure) a real authenticated session existed at all.
         let googleUid = isHarshith ? 'system-admin-harshith' : (tokenPayload.sub || nativeUser.uid || this._generateSecureUid('usr_g'));
-        if (!isHarshith && idToken && this.auth) {
+        let hasWebAuthCred = Boolean(this.auth?.currentUser);
+        if (idToken && this.auth) {
           try {
             const credential = GoogleAuthProvider.credential(idToken);
             const webCred = await signInWithCredential(this.auth, credential);
             if (webCred?.user?.uid) {
-              googleUid = webCred.user.uid;
+              hasWebAuthCred = true;
+              if (!isHarshith) {
+                googleUid = webCred.user.uid;
+              }
             }
           } catch (credErr) {
             console.warn("[AuthService] Firebase credential sync note (cross-project token):", credErr.message);
@@ -468,7 +495,8 @@ class AuthService {
           photoURL: googlePhoto,
           role: role,
           farmId: farmId,
-          farmName: farmName
+          farmName: farmName,
+          hasFirebaseAuth: hasWebAuthCred
         };
         this.isOfflineSession = false;
         this._saveCachedSession(this.currentUser);
@@ -1567,13 +1595,14 @@ class AuthService {
       this.db = db;
     }
 
+    let lookupFailedOrTimedOut = false;
     if (this.db && !isDemoOrGuest) {
       if (additionalData.isNewUser) {
         // Brand new account: skip read queries completely for instant write
         targetDocRef = doc(this.db, "users", targetUid);
       } else {
         try {
-          // 1. If harshith, check system-admin-harshith document directly with 1s timeout
+          // 1. If harshith, check system-admin-harshith document directly with 3s timeout
           if (isHarshith) {
             targetUid = 'system-admin-harshith';
             const adminRef = doc(this.db, "users", "system-admin-harshith");
@@ -1581,27 +1610,29 @@ class AuthService {
             try {
               const adminSnap = await Promise.race([
                 getDoc(adminRef),
-                new Promise(r => setTimeout(() => r(null), 1000))
+                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
               ]);
               if (adminSnap?.exists()) {
                 existingData = adminSnap.data();
               }
             } catch (e) {
+              lookupFailedOrTimedOut = true;
               console.warn("[AuthService] Note checking system-admin-harshith doc:", e.message);
             }
           } else if (targetUid) {
-            // 2. Regular user document check with 1s timeout
+            // 2. Regular user document check with 3s timeout
             const userDocRef = doc(this.db, "users", targetUid);
             targetDocRef = userDocRef;
             try {
               const snap = await Promise.race([
                 getDoc(userDocRef),
-                new Promise(r => setTimeout(() => r(null), 1000))
+                new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
               ]);
               if (snap?.exists()) {
                 existingData = snap.data();
               }
             } catch (e) {
+              lookupFailedOrTimedOut = true;
               console.warn("[AuthService] Note fetching user doc:", e.message);
             }
           }
@@ -1611,6 +1642,7 @@ class AuthService {
             targetDocRef = doc(this.db, "users", targetUid);
           }
         } catch (err) {
+          lookupFailedOrTimedOut = true;
           console.warn("[AuthService] Error during existing user check in Firestore:", err.message);
         }
       }
@@ -1698,6 +1730,11 @@ class AuthService {
 
     let firestoreSuccess = false;
     if (targetDocRef) {
+      // Do not blindly overwrite farmId/farmIds in Firestore if the pre-read timed out
+      // or failed (we could accidentally clobber an admin-assigned farmId).
+      const firestorePayload = lookupFailedOrTimedOut && !isHarshith
+        ? (({ farmId: _f, farmIds: _fs, ...rest }) => rest)(profileData)
+        : profileData;
       // A 800ms race against setDoc() used to resolve as "success" the
       // instant the timeout elapsed, whether or not the write had actually
       // landed - on a slow/cold mobile connection this silently reported
@@ -1706,7 +1743,7 @@ class AuthService {
       // the timeout is just a generous upper bound on how long we wait
       // before giving up on this attempt - firestoreSuccess only becomes
       // true when the write itself actually resolves first.
-      const writePromise = setDoc(targetDocRef, profileData, { merge: true });
+      const writePromise = setDoc(targetDocRef, firestorePayload, { merge: true });
       try {
         await Promise.race([
           writePromise.then(() => { firestoreSuccess = true; }),
@@ -1952,6 +1989,7 @@ class AuthService {
 
     const isGuest = Boolean(isAnonymous || customUid === GUEST_USER.uid);
     const isLive = Boolean(isLiveFirebaseConfigured && !isGuest && (typeof navigator === 'undefined' || navigator.onLine));
+    const hasWebAuth = Boolean(this.auth?.currentUser);
 
     const offlineUser = {
       uid: offlineUid,
@@ -1961,13 +1999,14 @@ class AuthService {
       role: assignedRole,
       farmId: farmId,
       farmName: assignedFarm,
-      isOffline: !isLive,
-      isAnonymous: isGuest
+      isOffline: !isLive || !hasWebAuth,
+      isAnonymous: isGuest,
+      hasFirebaseAuth: hasWebAuth
     };
 
     this.currentUser = offlineUser;
     this.currentUserProfile = offlineUser;
-    this.isOfflineSession = !isLive;
+    this.isOfflineSession = !isLive || !hasWebAuth;
     this._saveCachedSession(offlineUser);
     try {
       firestoreService.setActiveUser(offlineUser);

@@ -5,9 +5,12 @@
  */
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
+const { FIRESTORE_DATABASE_ID, getDb } = require("./db");
 
-exports.onLeafScanCreated = onDocumentCreated("farms/{farmId}/leafScans/{scanId}", async (event) => {
-  const db = admin.firestore();
+exports.onLeafScanCreated = onDocumentCreated(
+  { document: "farms/{farmId}/leafScans/{scanId}", database: FIRESTORE_DATABASE_ID },
+  async (event) => {
+  const db = getDb();
   const snapshot = event.data;
   if (!snapshot) return;
 

@@ -11,15 +11,32 @@ import {
 } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 
+function pickEnv(viteVal, nodeKey, fallback = "") {
+  if (typeof viteVal === 'string' && viteVal.trim() !== '') {
+    return viteVal.trim();
+  }
+  const nodeVal = typeof process !== 'undefined' ? process.env?.[nodeKey] : undefined;
+  if (typeof nodeVal === 'string' && nodeVal.trim() !== '') {
+    return nodeVal.trim();
+  }
+  return fallback;
+}
+
 export const firebaseConfig = {
-  apiKey: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY) || "",
-  authDomain: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN) || "water-irrigation-system-8aeeb.firebaseapp.com",
-  projectId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_PROJECT_ID) || "water-irrigation-system-8aeeb",
-  storageBucket: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET) || "water-irrigation-system-8aeeb.firebasestorage.app",
-  messagingSenderId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID) || "160643566396",
-  appId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_APP_ID) || "1:160643566396:web:62dedea727308c050d6c39",
-  measurementId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID) || "G-VYL5W9P5NF"
+  apiKey: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_API_KEY : undefined, "VITE_FIREBASE_API_KEY", ""),
+  authDomain: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN : undefined, "VITE_FIREBASE_AUTH_DOMAIN", "water-irrigation-system-8aeeb.firebaseapp.com"),
+  projectId: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_PROJECT_ID : undefined, "VITE_FIREBASE_PROJECT_ID", "water-irrigation-system-8aeeb"),
+  storageBucket: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET : undefined, "VITE_FIREBASE_STORAGE_BUCKET", "water-irrigation-system-8aeeb.firebasestorage.app"),
+  messagingSenderId: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID : undefined, "VITE_FIREBASE_MESSAGING_SENDER_ID", "160643566396"),
+  appId: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_APP_ID : undefined, "VITE_FIREBASE_APP_ID", "1:160643566396:web:62dedea727308c050d6c39"),
+  measurementId: pickEnv(typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID : undefined, "VITE_FIREBASE_MEASUREMENT_ID", "G-VYL5W9P5NF")
 };
+
+export const firestoreDatabaseId = pickEnv(
+  typeof import.meta !== 'undefined' ? import.meta.env?.VITE_FIREBASE_DATABASE_ID : undefined,
+  "VITE_FIREBASE_DATABASE_ID",
+  "(default)"
+);
 
 // True when live credentials are set and not a demo placeholder
 export const isLiveFirebaseConfigured = Boolean(
@@ -42,12 +59,12 @@ try {
         localCache: persistentLocalCache({
           tabManager: persistentSingleTabManager()
         })
-      });
+      }, firestoreDatabaseId);
     } catch (e) {
-      db = getFirestore(app);
+      db = getFirestore(app, firestoreDatabaseId);
     }
   } else {
-    db = getFirestore(app);
+    db = getFirestore(app, firestoreDatabaseId);
   }
 
   // Initialize modular Firebase Authentication

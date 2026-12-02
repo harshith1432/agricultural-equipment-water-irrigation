@@ -688,20 +688,24 @@ export class LabartSoilSensorUSB {
     this.emit('statusChange', { status: 'REQUESTING_USB_PERMISSION', mode: CONNECTION_MODES.USB_TYPE_C });
 
     const { devices } = await SoilUsbSerial.listDevices();
+    console.log('[SoilUSB] listDevices ->', JSON.stringify(devices));
     if (!devices || devices.length === 0) {
       throw new Error('NO_USB_SERIAL_DEVICE_ATTACHED');
     }
     const target = devices[0];
 
     const effectivePreferredBaud = preferredBaud || this.preferredBaud;
-    const baudsToTry = effectivePreferredBaud ? [effectivePreferredBaud] : [9600, 4800];
+    const baudsToTry = effectivePreferredBaud ? [effectivePreferredBaud] : [9600, 4800, 19200, 38400];
     const probeRequestHex = bytesToHex(buildModbusReadRequest(MODBUS_CONFIG.SLAVE_ADDRESS, MODBUS_CONFIG.START_REGISTER, MODBUS_CONFIG.REGISTER_COUNT));
+    console.log('[SoilUSB] target device', JSON.stringify(target), 'request frame', probeRequestHex, 'bauds to try', baudsToTry);
 
     for (const baudRate of baudsToTry) {
       try {
-        await SoilUsbSerial.connect({ deviceId: target.deviceId, baudRate, dataBits: 8, stopBits: 1, parity: 0 });
+        const connectRes = await SoilUsbSerial.connect({ deviceId: target.deviceId, baudRate, dataBits: 8, stopBits: 1, parity: 0 });
+        console.log(`[SoilUSB] connect() at ${baudRate}bps ->`, JSON.stringify(connectRes));
       } catch (connectErr) {
         // Permission denied or device vanished - no point trying the other baud rate.
+        console.error('[SoilUSB] connect() failed:', connectErr?.message, JSON.stringify(connectErr));
         throw new Error(connectErr?.message || 'USB_PERMISSION_DENIED');
       }
 
@@ -709,8 +713,10 @@ export class LabartSoilSensorUSB {
 
       try {
         const rx = await SoilUsbSerial.transceive({ hex: probeRequestHex, timeoutMs: 850 });
+        console.log(`[SoilUSB] transceive at ${baudRate}bps -> rx.hex="${rx && rx.hex}" byteCount=${rx && rx.byteCount}`);
         if (rx && rx.hex) {
           const parsed = parseModbusResponse(hexToBytes(rx.hex));
+          console.log(`[SoilUSB] parseModbusResponse ->`, JSON.stringify(parsed));
           if (parsed.success) {
             this.nativeUsbDeviceId = target.deviceId;
             this.isConnected = true;
@@ -732,12 +738,13 @@ export class LabartSoilSensorUSB {
           }
         }
       } catch (readErr) {
-        console.warn(`[LABART Native USB] Probe at ${baudRate}bps did not respond:`, readErr.message);
+        console.error(`[SoilUSB] transceive() threw at ${baudRate}bps:`, readErr?.message, JSON.stringify(readErr));
       }
 
       await SoilUsbSerial.disconnect().catch(() => {});
     }
 
+    console.error('[SoilUSB] All bauds exhausted with no valid Modbus response - giving up.');
     throw new Error('USB_DEVICE_FOUND_BUT_MODBUS_NO_RESPONSE');
   }
 
@@ -1101,6 +1108,42 @@ export class LabartSoilSensorUSB {
   }
 
   /**
+   * Polls readData() repeatedly over a fixed window (default 5s) instead of
+   * trusting a single instant read - a probe pressed into soil needs a
+   * moment to settle, so one-shot reads bounce around. The LAST successful
+   * poll before the window closes is returned as the stable/final value.
+   * `onTick(secondsLeft)` fires roughly once a second so callers can render
+   * a countdown; a dropped individual poll mid-window isn't fatal as long
+   * as at least one poll in the whole window succeeds.
+   */
+  async readStableData({ cropKey = 'DEFAULT', durationMs = 5000, pollIntervalMs = 400, onTick } = {}) {
+    const start = Date.now();
+    let latest = null;
+    let lastErr = null;
+    let lastReportedSecond = -1;
+
+    while (Date.now() - start < durationMs) {
+      const secondsLeft = Math.max(0, Math.ceil((durationMs - (Date.now() - start)) / 1000));
+      if (onTick && secondsLeft !== lastReportedSecond) {
+        lastReportedSecond = secondsLeft;
+        onTick(secondsLeft);
+      }
+      try {
+        latest = await this.readData({ cropKey });
+        lastErr = null;
+      } catch (e) {
+        lastErr = e;
+      }
+      const remaining = durationMs - (Date.now() - start);
+      if (remaining > 0) await sleep(Math.min(pollIntervalMs, remaining));
+    }
+    if (onTick) onTick(0);
+
+    if (!latest) throw lastErr || new Error('No valid sensor reading received during the 5-second capture window.');
+    return latest;
+  }
+
+  /**
    * Internal USB Modbus Transfer - routes to the native Android bridge (which
    * owns the actual open port) or WebUSB on desktop browsers.
    */
@@ -1132,11 +1175,13 @@ export class LabartSoilSensorUSB {
   async _readNativeUSBModbus() {
     const requestHex = bytesToHex(buildModbusReadRequest(MODBUS_CONFIG.SLAVE_ADDRESS, MODBUS_CONFIG.START_REGISTER, MODBUS_CONFIG.REGISTER_COUNT));
     const rx = await SoilUsbSerial.transceive({ hex: requestHex, timeoutMs: 900 });
+    console.log(`[SoilUSB] _readNativeUSBModbus rx.hex="${rx && rx.hex}" byteCount=${rx && rx.byteCount}`);
     if (!rx || !rx.hex) {
       return { parsed: { success: false, error: 'PROBE_NO_RESPONSE' }, frameHex: '' };
     }
     const buffer = hexToBytes(rx.hex);
     const parsed = parseModbusResponse(buffer);
+    console.log('[SoilUSB] _readNativeUSBModbus parsed ->', JSON.stringify(parsed));
     return { parsed, frameHex: rx.hex };
   }
 
