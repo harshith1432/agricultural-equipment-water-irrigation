@@ -118,6 +118,19 @@ export function createNativeMobileAppView({
   const tabScrollPositions = {};
   let currentActiveTabKey = null;
 
+  function invalidateCachedScreen(tabKey) {
+    const cached = screenCache[tabKey];
+    if (!cached) return;
+    if (typeof cached.destroy === 'function') {
+      try {
+        cached.destroy();
+      } catch (err) {
+        console.warn(`[NativeApp] Error destroying screen "${tabKey}":`, err);
+      }
+    }
+    delete screenCache[tabKey];
+  }
+
   function computePlotsSignature(plotList = []) {
     return (Array.isArray(plotList) ? plotList : []).map(p => [
       p?.id || '',
@@ -129,8 +142,13 @@ export function createNativeMobileAppView({
       p?.valve?.state || '',
       p?.valve?.flowRate ?? '',
       p?.valve?.executionStatus || '',
-      p?.valve?.deviceOnline ?? '',
-      p?.updatedAt || '',
+      p?.valve?.deviceOnline ?? ''
+    ].join('|')).join(';;');
+  }
+
+  function computeTelemetrySignature(plotList = []) {
+    return (Array.isArray(plotList) ? plotList : []).map(p => [
+      p?.id || '',
       Array.isArray(p?.soilSensors) ? p.soilSensors.map(s => `${s.probeId}:${s.vwc}`).join(',') : ''
     ].join('|')).join(';;');
   }
@@ -140,7 +158,9 @@ export function createNativeMobileAppView({
   }
 
   let lastPlotsSignature = computePlotsSignature(activePlots);
+  let lastTelemetrySignature = computeTelemetrySignature(activePlots);
   let lastRecsSignature = computeRecsSignature(actionRecommendations);
+  let lastSelectedPlotId = currentPlotId;
 
   // Continuously record user scroll position per tab
   scrollBody.addEventListener('scroll', () => {
@@ -200,7 +220,11 @@ export function createNativeMobileAppView({
       </div>
     `;
     card.querySelector('#btn-fallback-retry')?.addEventListener('click', () => {
-      delete screenCache[activeTab];
+      const normalizedTab = TAB_ALIASES[activeTab] || activeTab || 'dashboard';
+      invalidateCachedScreen(normalizedTab);
+      if (normalizedTab !== activeTab) {
+        invalidateCachedScreen(activeTab);
+      }
       renderActiveScreen({ resetScroll: false });
     });
     card.querySelector('#btn-fallback-home')?.addEventListener('click', () => {
@@ -222,8 +246,8 @@ export function createNativeMobileAppView({
           onSelectPlot: (plotId) => {
             currentPlotId = plotId;
             if (onSelectPlot) onSelectPlot(plotId);
-            delete screenCache['dashboard'];
-            delete screenCache['overview'];
+            invalidateCachedScreen('dashboard');
+            invalidateCachedScreen('overview');
             renderActiveScreen({ resetScroll: false });
           },
           onNavigateTab: (targetTab) => {
@@ -316,8 +340,8 @@ export function createNativeMobileAppView({
       return;
     }
 
-    // Save previous tab's scroll position before leaving it
-    if (currentActiveTabKey && currentActiveTabKey !== normalizedTab) {
+    // Save current tab's scroll position before leaving or rebuilding it
+    if (currentActiveTabKey) {
       tabScrollPositions[currentActiveTabKey] = scrollBody.scrollTop;
     }
 
@@ -361,14 +385,21 @@ export function createNativeMobileAppView({
   // Exposed update method for data subscriptions without destroying UI or resetting scroll
   container.updateData = function(newData = {}) {
     let plotsChanged = false;
+    let telemetryPlotsChanged = false;
     let recsChanged = false;
     let scanChanged = false;
+    const telemetryMetricsChanged = Boolean(newData.telemetryMetrics);
 
     if (newData.plots && Array.isArray(newData.plots)) {
       const nextSig = computePlotsSignature(newData.plots);
       if (nextSig !== lastPlotsSignature) {
         plotsChanged = true;
         lastPlotsSignature = nextSig;
+      }
+      const nextTelemetrySig = computeTelemetrySignature(newData.plots);
+      if (nextTelemetrySig !== lastTelemetrySignature) {
+        telemetryPlotsChanged = true;
+        lastTelemetrySignature = nextTelemetrySig;
       }
       activePlots = newData.plots;
     }
@@ -400,39 +431,75 @@ export function createNativeMobileAppView({
       currentPlotId = activePlots[0].id;
       selectedPlotChanged = true;
     }
+    if (currentPlotId !== lastSelectedPlotId) {
+      selectedPlotChanged = true;
+      lastSelectedPlotId = currentPlotId;
+    }
+
+    let needsRender = false;
 
     if (plotsChanged || selectedPlotChanged) {
       if (typeof header.updatePlots === 'function') {
         header.updatePlots(activePlots, currentPlotId);
       }
 
-      const activeScreen = screenCache[currentActiveTabKey];
-      const hasInlineUpdate = activeScreen && typeof activeScreen.updatePlots === 'function';
-
       ['dashboard', 'overview', 'irrigation', 'synergy', 'ai', 'usage', 'soil', 'spectroscopy'].forEach(k => {
-        if (k === currentActiveTabKey && hasInlineUpdate) return;
-        delete screenCache[k];
+        const cached = screenCache[k];
+        if (!cached) return;
+        if (typeof cached.updatePlots === 'function') {
+          cached.updatePlots(activePlots, currentPlotId);
+        } else {
+          invalidateCachedScreen(k);
+        }
       });
 
-      if (hasInlineUpdate) {
-        activeScreen.updatePlots(activePlots, currentPlotId);
-      } else {
-        renderActiveScreen({ resetScroll: false });
+      if (!screenCache[currentActiveTabKey]) {
+        needsRender = true;
       }
-      return;
+    } else if (telemetryPlotsChanged) {
+      // Sensor VWC drift only affects moisture-bearing views, not Spectroscopy
+      ['dashboard', 'overview', 'synergy', 'ai'].forEach(k => {
+        const cached = screenCache[k];
+        if (!cached) return;
+        if (typeof cached.updatePlots === 'function') {
+          cached.updatePlots(activePlots, currentPlotId);
+        } else {
+          invalidateCachedScreen(k);
+        }
+      });
+
+      if (!screenCache[currentActiveTabKey]) {
+        needsRender = true;
+      }
     }
 
     if (recsChanged || scanChanged) {
-      ['dashboard', 'overview', 'synergy', 'ai', 'spectroscopy'].forEach(k => delete screenCache[k]);
-      if (['dashboard', 'overview', 'synergy', 'ai', 'spectroscopy'].includes(currentActiveTabKey)) {
-        renderActiveScreen({ resetScroll: false });
-        return;
+      ['dashboard', 'overview', 'synergy', 'ai'].forEach(k => {
+        invalidateCachedScreen(k);
+      });
+
+      if (scanChanged && screenCache['spectroscopy']) {
+        const spectroScreen = screenCache['spectroscopy'];
+        if (typeof spectroScreen.updateScanAnalysis === 'function') {
+          spectroScreen.updateScanAnalysis(latestScanAnalysis);
+        } else {
+          invalidateCachedScreen('spectroscopy');
+        }
       }
+
+      if (!screenCache[currentActiveTabKey]) {
+        needsRender = true;
+      }
+    }
+
+    if (needsRender) {
+      renderActiveScreen({ resetScroll: false });
+      return;
     }
 
     // Dynamic in-place metric updates on the active screen without DOM teardown or scroll bounce
     const activeScreen = screenCache[currentActiveTabKey];
-    if (activeScreen && typeof activeScreen.updateTelemetry === 'function') {
+    if (telemetryMetricsChanged && activeScreen && typeof activeScreen.updateTelemetry === 'function') {
       activeScreen.updateTelemetry(telemetryMetrics);
     }
   };
@@ -440,7 +507,7 @@ export function createNativeMobileAppView({
   // Subscribe to reactive locale changes to update active screen instantly
   onLocaleChange(() => {
     const savedScroll = scrollBody.scrollTop;
-    Object.keys(screenCache).forEach(k => delete screenCache[k]);
+    Object.keys(screenCache).forEach(k => invalidateCachedScreen(k));
     renderActiveScreen({ resetScroll: false });
     scrollBody.scrollTop = savedScroll;
     if (typeof requestAnimationFrame === 'function') {

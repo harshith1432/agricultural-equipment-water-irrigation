@@ -62,6 +62,22 @@ export function createSpectroscopyAnalysisView({
 } = {}) {
   const container = document.createElement('div');
   container.className = "spectroscopy-analysis-view w-full space-y-4 pb-36 sm:pb-40 text-slate-800 dark:text-slate-100 select-none overflow-x-hidden";
+  container.destroyed = false;
+
+  let isDestroyed = false;
+  const cleanups = [];
+  let pendingDeferredRender = false;
+  let deferredFlushTimer = null;
+
+  function registerCleanup(unsub, fallbackTarget = null, event = null, handler = null) {
+    cleanups.push(() => {
+      if (typeof unsub === 'function') {
+        unsub();
+      } else if (fallbackTarget && event && handler && typeof fallbackTarget.off === 'function') {
+        fallbackTarget.off(event, handler);
+      }
+    });
+  }
 
   let connectionMode = spectrometerUSBAdapter.connectionMode || CONNECTION_MODES.BLUETOOTH_BLE;
   let viewMode = 'simple'; // 'simple' | 'advanced'
@@ -88,6 +104,7 @@ export function createSpectroscopyAnalysisView({
   let isSpecimenArmed = false;
   let duplicateWarning = null;
   let allExistingScans = [];
+  let specimenDirty = false;
 
   function renderSyncStatusBadge(status, cloudDocId) {
     switch (status) {
@@ -292,48 +309,104 @@ export function createSpectroscopyAnalysisView({
     if (spectralSyncEngine.isOnline()) {
       activeRecordSyncStatus = SYNC_STATUS.SYNCING;
       spectralSyncEngine.syncNow().then(res => {
+        if (isDestroyed) return;
         if (res && res.success) {
           activeRecordSyncStatus = SYNC_STATUS.SYNCED;
           syncMetrics = offlineSpectralDatabase.getMetricsSync();
-          render();
+          updateSyncMetricsWidgetInPlace();
         }
       }).catch(err => {
         console.warn('[SpectroscopyAnalysisView] Background sync error:', err);
       });
     }
 
-    render();
+    if (!isDestroyed) render({ syncInputs: true });
+  }
+
+  function updateSyncMetricsWidgetInPlace() {
+    if (isDestroyed) return false;
+    const widget = container.querySelector('#spectral-sync-metrics-widget');
+    if (!widget) return false;
+
+    const online = spectralSyncEngine.isOnline();
+    const badge = container.querySelector('#sync-network-status-badge');
+    if (badge) {
+      badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${online ? 'bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788]' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'}`;
+      badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${online ? 'bg-emerald-500' : 'bg-amber-500'}"></span><span>${online ? 'Online' : 'Offline'}</span>`;
+    }
+
+    const summaryEl = container.querySelector('#sync-metrics-summary-text');
+    if (summaryEl) {
+      summaryEl.innerHTML = `<span id="metric-locally-stored" class="font-bold text-slate-800 dark:text-white">${syncMetrics.locallyStored}</span> scans saved on this phone${syncMetrics.pendingSync > 0 ? ` • <span id="metric-pending-sync" class="font-bold text-amber-600 dark:text-amber-400">${syncMetrics.pendingSync}</span> waiting to upload` : ''}`;
+    } else {
+      const localEl = container.querySelector('#metric-locally-stored');
+      if (localEl) localEl.textContent = String(syncMetrics.locallyStored);
+      const pendingEl = container.querySelector('#metric-pending-sync');
+      if (pendingEl) pendingEl.textContent = String(syncMetrics.pendingSync);
+    }
+
+    const totalEl = container.querySelector('#metric-total-scans');
+    if (totalEl) totalEl.textContent = String(syncMetrics.totalScans);
+    const syncedEl = container.querySelector('#metric-synced-cloud');
+    if (syncedEl) syncedEl.textContent = String(syncMetrics.syncedToCloud);
+    const failedEl = container.querySelector('#metric-sync-failed');
+    if (failedEl) failedEl.textContent = String(syncMetrics.syncFailed);
+    const lastEl = container.querySelector('#metric-last-sync');
+    if (lastEl) lastEl.textContent = syncMetrics.lastSyncTimestamp || '';
+
+    const syncBtn = container.querySelector('#btn-sync-now');
+    if (syncBtn) {
+      syncBtn.disabled = Boolean(isSyncing);
+      syncBtn.innerHTML = isSyncing
+        ? `<svg class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg><span>Syncing...</span>`
+        : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg><span>Sync</span>`;
+    }
+
+    const badgeSlot = container.querySelector('#record-sync-badge-slot');
+    if (badgeSlot) {
+      badgeSlot.innerHTML = renderSyncStatusBadge(activeRecordSyncStatus, activeRecordCloudDocId);
+    }
+    return true;
   }
 
   // Subscribe to offlineSpectralDatabase updates
-  offlineSpectralDatabase.subscribe(({ metrics, record }) => {
+  registerCleanup(offlineSpectralDatabase.subscribe(({ metrics, record }) => {
+    if (isDestroyed) return;
     syncMetrics = metrics || offlineSpectralDatabase.getMetricsSync();
     if (record && currentScan && (record.id === currentScan.id || record.plantNumber === specimenData?.plantNumber)) {
       activeRecordSyncStatus = record.syncStatus;
       activeRecordCloudDocId = record.cloudDocumentId;
     }
-    render();
-  });
+    if (!updateSyncMetricsWidgetInPlace()) {
+      scheduleSafeRender({ syncDom: true });
+    }
+  }));
 
   // Subscribe to spectralSyncEngine events
-  spectralSyncEngine.on('syncStatusChange', (data) => {
+  registerCleanup(spectralSyncEngine.on('syncStatusChange', (data) => {
+    if (isDestroyed) return;
     isSyncing = data.status === ENGINE_STATUS.SYNCING;
     if (data.status === ENGINE_STATUS.SYNCING) {
       if (activeRecordSyncStatus === SYNC_STATUS.PENDING_SYNC) {
         activeRecordSyncStatus = SYNC_STATUS.SYNCING;
       }
     }
-    render();
-  });
+    if (!updateSyncMetricsWidgetInPlace()) {
+      scheduleSafeRender({ syncDom: true });
+    }
+  }));
 
-  spectralSyncEngine.on('syncComplete', (data) => {
+  registerCleanup(spectralSyncEngine.on('syncComplete', (data) => {
+    if (isDestroyed) return;
     isSyncing = false;
     syncMetrics = offlineSpectralDatabase.getMetricsSync();
     if (data.syncedCount > 0) {
       activeRecordSyncStatus = SYNC_STATUS.SYNCED;
     }
-    render();
-  });
+    if (!updateSyncMetricsWidgetInPlace()) {
+      scheduleSafeRender({ syncDom: true });
+    }
+  }));
 
   // Floating Toast Notification System (Fixed at top of screen for immediate mobile feedback)
   let toastTimer = null;
@@ -406,6 +479,58 @@ export function createSpectroscopyAnalysisView({
     timestamp: formatCurrentDateTime()
   };
 
+  function syncInputsIntoSpecimenData({ trim = false } = {}) {
+    const plantNameInput = container.querySelector('#specimen-plant-name');
+    const plantNumInput = container.querySelector('#specimen-plant-number');
+    const potNumInput = container.querySelector('#specimen-pot-number');
+    const leafSpotInput = container.querySelector('#specimen-leaf-spot');
+
+    if (plantNameInput && typeof plantNameInput.value === 'string') {
+      specimenData.plantName = trim ? plantNameInput.value.trim() : plantNameInput.value;
+    }
+    if (plantNumInput && typeof plantNumInput.value === 'string') {
+      const val = trim ? plantNumInput.value.trim() : plantNumInput.value;
+      specimenData.plantNumber = val.toUpperCase();
+    }
+    if (potNumInput && typeof potNumInput.value === 'string') {
+      const val = trim ? potNumInput.value.trim() : potNumInput.value;
+      specimenData.potNumber = val.toUpperCase();
+    }
+    if (leafSpotInput && typeof leafSpotInput.value === 'string') {
+      specimenData.leafSpot = trim ? leafSpotInput.value.trim() : leafSpotInput.value;
+    }
+  }
+
+  function isEditingContainerInput() {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    if (!active || !['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) return false;
+    return typeof container.contains === 'function' ? container.contains(active) : active.parentNode === container;
+  }
+
+  function scheduleSafeRender({ syncInputs = true } = {}) {
+    if (isDestroyed) return;
+    if (isEditingContainerInput()) {
+      pendingDeferredRender = true;
+      return;
+    }
+    pendingDeferredRender = false;
+    render({ syncInputs });
+  }
+
+  container.addEventListener('focusout', () => {
+    if (isDestroyed || !pendingDeferredRender) return;
+    if (deferredFlushTimer) clearTimeout(deferredFlushTimer);
+    deferredFlushTimer = setTimeout(() => {
+      deferredFlushTimer = null;
+      if (isDestroyed || !pendingDeferredRender) return;
+      if (!isEditingContainerInput()) {
+        pendingDeferredRender = false;
+        render({ syncInputs: true });
+      }
+    }, 80);
+  });
+
   function getRemainingScanTarget() {
     if (!isDarkDone) return 'Dark Baseline';
     if (!isWhiteDone) return 'White Reference';
@@ -421,6 +546,7 @@ export function createSpectroscopyAnalysisView({
   // Load existing scans from offline database for duplicate detection
   if (typeof offlineSpectralDatabase?.getAllScans === 'function') {
     offlineSpectralDatabase.getAllScans().then(scans => {
+      if (isDestroyed) return;
       allExistingScans = scans || [];
       // No automatic transmission on mount - wait for explicit user action
     }).catch(() => {});
@@ -432,6 +558,7 @@ export function createSpectroscopyAnalysisView({
         allExistingScans = await offlineSpectralDatabase.getAllScans();
       } catch (_) {}
     }
+    if (isDestroyed) return;
 
     specimenData.plantName = plot?.crop || 'Roma Tomato';
     specimenData.potNumber = plot?.pot || 'POT-01';
@@ -439,18 +566,21 @@ export function createSpectroscopyAnalysisView({
     specimenData.leafSpot = getNextUnscannedLeafSpot(specimenData.plantName, specimenData.plantNumber, specimenData.potNumber, allExistingScans);
     specimenData.timestamp = formatCurrentDateTime();
     duplicateWarning = null;
+    specimenDirty = false;
     // Strict rule: Zero unprompted transmissions. Only populate form fields.
     // Data is ONLY sent when user taps "Verify & Send to Spectroscope".
-    render();
+    render({ syncInputs: false });
   }
 
   async function manualVerifyAndTransmitBatchSpecimen() {
+    syncInputsIntoSpecimenData({ trim: true });
     duplicateWarning = null;
     if (!allExistingScans || allExistingScans.length === 0) {
       try {
         allExistingScans = await offlineSpectralDatabase.getAllScans();
       } catch (_) {}
     }
+    if (isDestroyed) return false;
 
     // Duplicate check
     const dup = findDuplicateScanRecord(specimenData, allExistingScans);
@@ -469,7 +599,7 @@ export function createSpectroscopyAnalysisView({
         type: 'warning',
         duration: 5000
       });
-      render();
+      if (!isDestroyed) render({ syncInputs: false });
       return false;
     }
 
@@ -496,8 +626,10 @@ export function createSpectroscopyAnalysisView({
         });
       }
 
+      if (isDestroyed) return true;
       specimenSaved = true;
       isSpecimenArmed = true;
+      specimenDirty = false;
       leafClipDevice.specimenArmed = true;
 
       showSpectroToast({
@@ -506,7 +638,7 @@ export function createSpectroscopyAnalysisView({
         type: 'success',
         duration: 4000
       });
-      render();
+      render({ syncInputs: false });
       return true;
     } catch (err) {
       showSpectroToast({
@@ -515,7 +647,7 @@ export function createSpectroscopyAnalysisView({
         type: 'error',
         duration: 5000
       });
-      render();
+      if (!isDestroyed) render({ syncInputs: false });
       return false;
     }
   }
@@ -530,7 +662,8 @@ export function createSpectroscopyAnalysisView({
   let terminalLogLines = [];
   let latestHardwarePrompt = null;
 
-  leafClipDevice.on('rawData', (raw) => {
+  const onBleRawData = (raw) => {
+    if (isDestroyed) return;
     liveRawData = raw;
     const txt = (raw.text || raw.hex || '').trim();
     if (txt) {
@@ -552,9 +685,12 @@ export function createSpectroscopyAnalysisView({
     if (rawTimeElem && raw.timestamp) {
       rawTimeElem.textContent = new Date(raw.timestamp).toLocaleTimeString();
     }
-  });
+  };
+  leafClipDevice.on('rawData', onBleRawData);
+  registerCleanup(null, leafClipDevice, 'rawData', onBleRawData);
 
-  leafClipDevice.on('transmission', (tx) => {
+  const onBleTransmission = (tx) => {
+    if (isDestroyed) return;
     const txCountEl = container.querySelector('#hud-tx-count');
     const rxCountEl = container.querySelector('#hud-rx-count');
     const lastTxEl = container.querySelector('#hud-last-tx');
@@ -568,38 +704,47 @@ export function createSpectroscopyAnalysisView({
       if (lastTxEl) {
         lastTxEl.textContent = tx.text || `[${tx.bytes} B]`;
         lastTxEl.classList.add('text-emerald-200', 'font-bold');
-        setTimeout(() => { lastTxEl?.classList.remove('text-emerald-200', 'font-bold'); }, 600);
+        setTimeout(() => { if (!isDestroyed) lastTxEl?.classList.remove('text-emerald-200', 'font-bold'); }, 600);
       }
       if (latencyEl) latencyEl.textContent = `Sent: ${tx.text || 'packet'}`;
     } else if (tx.dir === 'RX') {
       if (lastRxEl) {
         lastRxEl.textContent = tx.text || `[${tx.bytes} B]`;
         lastRxEl.classList.add('text-sky-200', 'font-bold');
-        setTimeout(() => { lastRxEl?.classList.remove('text-sky-200', 'font-bold'); }, 600);
+        setTimeout(() => { if (!isDestroyed) lastRxEl?.classList.remove('text-sky-200', 'font-bold'); }, 600);
       }
       if (latencyEl) latencyEl.textContent = `Received packet (${tx.bytes || 0} B)`;
     }
-  });
+  };
+  leafClipDevice.on('transmission', onBleTransmission);
+  registerCleanup(null, leafClipDevice, 'transmission', onBleTransmission);
 
   // transmissionSuccess toast removed to prevent spamming
 
-  leafClipDevice.on('devicePrompt', (data) => {
+  const onBleDevicePrompt = (data) => {
+    if (isDestroyed) return;
     if (data?.prompt) {
       latestHardwarePrompt = data.prompt;
     }
-  });
+  };
+  leafClipDevice.on('devicePrompt', onBleDevicePrompt);
+  registerCleanup(null, leafClipDevice, 'devicePrompt', onBleDevicePrompt);
 
   let activeHardwarePrompt = leafClipDevice.activePrompt || null;
   let lastToastedPromptType = null;
   let lastToastedPromptTime = 0;
 
-  leafClipDevice.on('hardwarePrompt', (p) => {
+  const onBleHardwarePrompt = (p) => {
+    if (isDestroyed) return;
     activeHardwarePrompt = p;
     latestHardwarePrompt = p?.title || p?.description || null;
-    render();
-  });
+    scheduleSafeRender({ syncInputs: true });
+  };
+  leafClipDevice.on('hardwarePrompt', onBleHardwarePrompt);
+  registerCleanup(null, leafClipDevice, 'hardwarePrompt', onBleHardwarePrompt);
 
-  leafClipDevice.on('connectionChange', (evt) => {
+  const onBleConnectionChange = (evt) => {
+    if (isDestroyed) return;
     isDarkDone = Boolean(leafClipDevice.calibration?.darkCurrentCompleted || leafClipDevice.calibration?.darkCurrentCalibId);
     isWhiteDone = Boolean(leafClipDevice.calibration?.whiteDiscCompleted || leafClipDevice.calibration?.whiteDiscCalibId);
     if (evt?.status === 'DISCONNECTED') {
@@ -620,26 +765,37 @@ export function createSpectroscopyAnalysisView({
         duration: 4000
       });
     }
-    render();
-  });
+    scheduleSafeRender({ syncInputs: true });
+  };
+  leafClipDevice.on('connectionChange', onBleConnectionChange);
+  registerCleanup(null, leafClipDevice, 'connectionChange', onBleConnectionChange);
 
-  leafClipDevice.on('calibrationChange', (calib) => {
+  const onBleCalibrationChange = (calib) => {
+    if (isDestroyed) return;
     isDarkDone = Boolean(calib?.darkCurrentCompleted || leafClipDevice.calibration?.darkCurrentCompleted || calib?.darkCurrentCalibId || leafClipDevice.calibration?.darkCurrentCalibId);
     isWhiteDone = Boolean(calib?.whiteDiscCompleted || leafClipDevice.calibration?.whiteDiscCompleted || calib?.whiteDiscCalibId || leafClipDevice.calibration?.whiteDiscCalibId);
-    render();
-  });
+    scheduleSafeRender({ syncInputs: true });
+  };
+  leafClipDevice.on('calibrationChange', onBleCalibrationChange);
+  registerCleanup(null, leafClipDevice, 'calibrationChange', onBleCalibrationChange);
 
-  leafClipDevice.on('calibrationSuccess', (calib) => {
+  const onBleCalibrationSuccess = (calib) => {
+    if (isDestroyed) return;
     isDarkDone = Boolean(calib?.darkCurrentCompleted || leafClipDevice.calibration?.darkCurrentCompleted || calib?.darkCurrentCalibId || leafClipDevice.calibration?.darkCurrentCalibId);
     isWhiteDone = Boolean(calib?.whiteDiscCompleted || leafClipDevice.calibration?.whiteDiscCompleted || calib?.whiteDiscCalibId || leafClipDevice.calibration?.whiteDiscCalibId);
-    render();
-  });
+    scheduleSafeRender({ syncInputs: true });
+  };
+  leafClipDevice.on('calibrationSuccess', onBleCalibrationSuccess);
+  registerCleanup(null, leafClipDevice, 'calibrationSuccess', onBleCalibrationSuccess);
 
-  leafClipDevice.on('scanState', async (data) => {
+  const onBleScanState = async (data) => {
+    if (isDestroyed) return;
     if (data?.status === 'COMPLETED' && data?.analysis) {
       await handleLeafScanCaptured(data.analysis);
     }
-  });
+  };
+  leafClipDevice.on('scanState', onBleScanState);
+  registerCleanup(null, leafClipDevice, 'scanState', onBleScanState);
 
   async function acquireScanSafely(options = {}) {
     try {
@@ -942,13 +1098,30 @@ export function createSpectroscopyAnalysisView({
     `;
   }
 
-  function render() {
+  function render({ syncInputs = true } = {}) {
+    if (isDestroyed) return;
     try {
+      if (syncInputs) {
+        syncInputsIntoSpecimenData({ trim: false });
+      }
       if (leafClipDevice.calibration?.darkCurrentCompleted || leafClipDevice.calibration?.darkCurrentCalibId) {
         isDarkDone = true;
       }
       if (leafClipDevice.calibration?.whiteDiscCompleted || leafClipDevice.calibration?.whiteDiscCalibId) {
         isWhiteDone = true;
+      }
+
+      let activeFocusSnapshot = null;
+      if (typeof document !== 'undefined' && document.activeElement && document.activeElement.id) {
+        const el = document.activeElement;
+        const isInside = typeof container.contains === 'function' ? container.contains(el) : false;
+        if (isInside) {
+          activeFocusSnapshot = {
+            id: el.id,
+            selectionStart: typeof el.selectionStart === 'number' ? el.selectionStart : null,
+            selectionEnd: typeof el.selectionEnd === 'number' ? el.selectionEnd : null
+          };
+        }
       }
 
       const scrollParent = container.closest('main') || container.parentElement;
@@ -970,7 +1143,7 @@ export function createSpectroscopyAnalysisView({
               <span class="w-1.5 h-1.5 rounded-full ${spectralSyncEngine.isOnline() ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
               <span>${spectralSyncEngine.isOnline() ? 'Online' : 'Offline'}</span>
             </span>
-            <span class="text-slate-500 dark:text-slate-400 truncate">
+            <span id="sync-metrics-summary-text" class="text-slate-500 dark:text-slate-400 truncate">
               <span id="metric-locally-stored" class="font-bold text-slate-800 dark:text-white">${syncMetrics.locallyStored}</span> scans saved on this phone
               ${syncMetrics.pendingSync > 0 ? ` • <span id="metric-pending-sync" class="font-bold text-amber-600 dark:text-amber-400">${syncMetrics.pendingSync}</span> waiting to upload` : ''}
             </span>
@@ -1117,11 +1290,13 @@ export function createSpectroscopyAnalysisView({
               <button type="button" id="btn-open-specimen-popup" class="text-[11px] font-semibold text-[#2d6a4f] dark:text-[#52b788] hover:underline flex items-center gap-1 cursor-pointer">
                 Enter Data in Popup
               </button>
+              <span id="specimen-saved-badge-slot">
               ${specimenSaved ? `
                 <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788] border border-emerald-500/20">
                   ✓ ${escapeHtml(specimenData.plantNumber)} / ${escapeHtml(specimenData.plantName)} / ${escapeHtml(specimenData.potNumber)} / ${escapeHtml(specimenData.leafSpot || 'Leaf 1')}
                 </span>
               ` : ''}
+              </span>
             </div>
           </div>
 
@@ -1146,6 +1321,7 @@ export function createSpectroscopyAnalysisView({
           </div>
 
           <!-- DUPLICATE DETECTION WARNING BANNER -->
+          <div id="specimen-duplicate-banner">
           ${duplicateWarning ? `
             <div class="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-500/60 flex items-start gap-3 text-xs text-rose-800 dark:text-rose-200 animate-pulse">
               <span class="text-rose-500 font-extrabold text-base leading-none mt-0.5">⚠️</span>
@@ -1165,6 +1341,7 @@ export function createSpectroscopyAnalysisView({
               </div>
             </div>
           ` : ''}
+          </div>
 
           <!-- The "Spectroscope Ready" guidance banner was removed per request -
                redundant with Step 3/4/5's own "next action" state below. -->
@@ -1422,7 +1599,7 @@ export function createSpectroscopyAnalysisView({
               </div>
               <div>
                 <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Step 5: Clamp the leaf (${escapeHtml(specimenData.leafSpot || 'Leaf 1')})
+                  Step 5: Clamp the leaf <span id="step-5-leaf-spot-label">(${escapeHtml(specimenData.leafSpot || 'Leaf 1')})</span>
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
                   Clip the leaf securely, then tap Scan Plant Leaf.
@@ -1468,7 +1645,7 @@ export function createSpectroscopyAnalysisView({
             <!-- Record Sync Status Badge -->
             <div class="flex items-center gap-2">
               <span class="text-[10px] text-slate-400 font-semibold uppercase hidden sm:inline">Record Status:</span>
-              ${renderSyncStatusBadge(activeRecordSyncStatus, activeRecordCloudDocId)}
+              <span id="record-sync-badge-slot">${renderSyncStatusBadge(activeRecordSyncStatus, activeRecordCloudDocId)}</span>
             </div>
           </div>
 
@@ -1745,7 +1922,22 @@ export function createSpectroscopyAnalysisView({
       `;
 
       attachEvents(scrollParent, prevScroll);
-      setTimeout(() => updateCanvas(), 50);
+      if (activeFocusSnapshot && activeFocusSnapshot.id) {
+        const focusTarget = container.querySelector(`#${activeFocusSnapshot.id}`);
+        if (focusTarget && typeof focusTarget.focus === 'function') {
+          try {
+            focusTarget.focus({ preventScroll: true });
+            if (typeof focusTarget.setSelectionRange === 'function' && activeFocusSnapshot.selectionStart !== null) {
+              const len = typeof focusTarget.value === 'string' ? focusTarget.value.length : 0;
+              focusTarget.setSelectionRange(
+                Math.min(activeFocusSnapshot.selectionStart, len),
+                Math.min(activeFocusSnapshot.selectionEnd ?? activeFocusSnapshot.selectionStart, len)
+              );
+            }
+          } catch (_) {}
+        }
+      }
+      setTimeout(() => { if (!isDestroyed) updateCanvas(); }, 50);
     } catch (err) {
       console.error("[SpectroscopyAnalysisView] Render error safely handled:", err);
       container.innerHTML = `
@@ -2073,31 +2265,66 @@ export function createSpectroscopyAnalysisView({
     container.querySelector('#specimen-mode-manual-tab')?.addEventListener('click', () => {
       setupMode = 'manual';
       isSpecimenArmed = false;
-      render();
+      render({ syncInputs: true });
     });
+
+    const CHIP_ACTIVE_CLASSES = ['bg-[#2d6a4f]', 'text-white', 'shadow-sm'];
+    const CHIP_INACTIVE_CLASSES = ['bg-slate-100', 'hover:bg-slate-200', 'dark:bg-slate-800', 'text-slate-700', 'dark:text-slate-300'];
+
+    function syncChipGroupSelection(selector, dataAttr, activeVal) {
+      container.querySelectorAll(selector).forEach(el => {
+        const isMatch = el.getAttribute(dataAttr) === activeVal;
+        if (el.classList) {
+          el.classList.remove(...(isMatch ? CHIP_INACTIVE_CLASSES : CHIP_ACTIVE_CLASSES));
+          el.classList.add(...(isMatch ? CHIP_ACTIVE_CLASSES : CHIP_INACTIVE_CLASSES));
+        }
+      });
+    }
+
+    function clearDuplicateWarningInPlace() {
+      duplicateWarning = null;
+      const dupBanner = container.querySelector('#specimen-duplicate-banner');
+      if (dupBanner) dupBanner.innerHTML = '';
+    }
+
+    function updateStep5SpotLabelInPlace() {
+      const spotLabel = container.querySelector('#step-5-leaf-spot-label');
+      if (spotLabel) spotLabel.textContent = `(${specimenData.leafSpot || 'Leaf 1'})`;
+    }
 
     const plantNameInput = container.querySelector('#specimen-plant-name');
     plantNameInput?.addEventListener('input', (e) => {
-      specimenData.plantName = (e.target.value || '').trim();
-      duplicateWarning = null;
+      specimenData.plantName = e.target.value || '';
+      specimenDirty = true;
+      specimenSaved = false;
+      clearDuplicateWarningInPlace();
+      syncChipGroupSelection('.specimen-preset-chip', 'data-preset', specimenData.plantName.trim());
     });
 
     const plantNumInput = container.querySelector('#specimen-plant-number');
     plantNumInput?.addEventListener('input', (e) => {
-      specimenData.plantNumber = (e.target.value || '').trim().toUpperCase();
-      duplicateWarning = null;
+      specimenData.plantNumber = (e.target.value || '').toUpperCase();
+      specimenDirty = true;
+      specimenSaved = false;
+      clearDuplicateWarningInPlace();
     });
 
     const potNumInput = container.querySelector('#specimen-pot-number');
     potNumInput?.addEventListener('input', (e) => {
-      specimenData.potNumber = (e.target.value || '').trim().toUpperCase();
-      duplicateWarning = null;
+      specimenData.potNumber = (e.target.value || '').toUpperCase();
+      specimenDirty = true;
+      specimenSaved = false;
+      clearDuplicateWarningInPlace();
     });
 
     const leafSpotInput = container.querySelector('#specimen-leaf-spot');
     leafSpotInput?.addEventListener('input', (e) => {
-      specimenData.leafSpot = (e.target.value || '').trim();
-      duplicateWarning = null;
+      specimenData.leafSpot = e.target.value || '';
+      specimenDirty = true;
+      specimenSaved = false;
+      clearDuplicateWarningInPlace();
+      syncChipGroupSelection('.specimen-spot-chip', 'data-spot', specimenData.leafSpot.trim());
+      updateStep5SpotLabelInPlace();
     });
 
     container.querySelectorAll('.specimen-preset-chip').forEach(chip => {
@@ -2105,16 +2332,22 @@ export function createSpectroscopyAnalysisView({
         const preset = chip.getAttribute('data-preset');
         if (preset) {
           specimenData.plantName = preset;
-          duplicateWarning = null;
-          render();
+          specimenDirty = true;
+          specimenSaved = false;
+          if (plantNameInput) plantNameInput.value = preset;
+          clearDuplicateWarningInPlace();
+          syncChipGroupSelection('.specimen-preset-chip', 'data-preset', preset);
         }
       });
     });
 
     container.querySelector('#btn-gen-plant-number')?.addEventListener('click', () => {
-      specimenData.plantNumber = getNextSequentialPlantTag(allExistingScans);
-      duplicateWarning = null;
-      render();
+      const generatedTag = getNextSequentialPlantTag(allExistingScans);
+      specimenData.plantNumber = generatedTag;
+      specimenDirty = true;
+      specimenSaved = false;
+      if (plantNumInput) plantNumInput.value = generatedTag;
+      clearDuplicateWarningInPlace();
     });
 
     container.querySelectorAll('.specimen-spot-chip').forEach(chip => {
@@ -2122,8 +2355,12 @@ export function createSpectroscopyAnalysisView({
         const spot = chip.getAttribute('data-spot');
         if (spot) {
           specimenData.leafSpot = spot;
-          duplicateWarning = null;
-          render();
+          specimenDirty = true;
+          specimenSaved = false;
+          if (leafSpotInput) leafSpotInput.value = spot;
+          clearDuplicateWarningInPlace();
+          syncChipGroupSelection('.specimen-spot-chip', 'data-spot', spot);
+          updateStep5SpotLabelInPlace();
         }
       });
     });
@@ -2133,7 +2370,8 @@ export function createSpectroscopyAnalysisView({
         const zone = chip.getAttribute('data-zone');
         if (zone) {
           specimenData.zone = zone;
-          render();
+          specimenDirty = true;
+          syncChipGroupSelection('.specimen-zone-chip', 'data-zone', zone);
         }
       });
     });
@@ -2155,22 +2393,24 @@ export function createSpectroscopyAnalysisView({
     });
 
     container.querySelector('#btn-open-specimen-popup')?.addEventListener('click', () => {
+      syncInputsIntoSpecimenData({ trim: true });
       openSpecimenSetupModal();
     });
 
     // STEP 3: Dark Baseline Calibration (0% Null)
     container.querySelector('#btn-step-dark-calib')?.addEventListener('click', async () => {
+      syncInputsIntoSpecimenData({ trim: true });
       if (!leafClipDevice.isConnected) {
         const msg = 'Bluetooth spectroscope must be connected first (Step 1).';
         stepAlert = { step: 3, type: 'warning', message: msg };
         showSpectroToast({ title: 'Connection Required', message: msg, type: 'warning' });
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
         return;
       }
       try {
         stepAlert = null;
         isCalibratingDark = true;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
 
         showSpectroToast({
           title: 'Measuring Dark Baseline (0% Null)...',
@@ -2179,6 +2419,7 @@ export function createSpectroscopyAnalysisView({
           duration: 3500
         });
         await leafClipDevice.runCalibrationStep('DARK_CURRENT');
+        if (isDestroyed) return;
         isDarkDone = true;
 
         const darkVal = leafClipDevice.calibration?.darkCurrentValue;
@@ -2204,30 +2445,31 @@ export function createSpectroscopyAnalysisView({
         });
       } finally {
         isCalibratingDark = false;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
       }
     });
 
     // STEP 4: White Reference Standard (100% Normalization)
     container.querySelector('#btn-step-white-calib')?.addEventListener('click', async () => {
+      syncInputsIntoSpecimenData({ trim: true });
       if (!leafClipDevice.isConnected) {
         const msg = 'Bluetooth spectroscope must be connected first (Step 1).';
         stepAlert = { step: 4, type: 'warning', message: msg };
         showSpectroToast({ title: 'Connection Required', message: msg, type: 'warning' });
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
         return;
       }
       if (!isDarkDone) {
         const msg = 'Dark baseline calibration (Step 3) must be completed first.';
         stepAlert = { step: 4, type: 'warning', message: msg };
         showSpectroToast({ title: 'Sequence Required', message: msg, type: 'warning' });
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
         return;
       }
       try {
         stepAlert = null;
         isCalibratingWhite = true;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
 
         showSpectroToast({
           title: 'Measuring White Reference Standard...',
@@ -2236,6 +2478,7 @@ export function createSpectroscopyAnalysisView({
           duration: 4000
         });
         await leafClipDevice.runCalibrationStep('WHITE_REFERENCE');
+        if (isDestroyed) return;
         isWhiteDone = true;
 
         const whiteVal = leafClipDevice.calibration?.whiteDiscValue;
@@ -2261,12 +2504,13 @@ export function createSpectroscopyAnalysisView({
         });
       } finally {
         isCalibratingWhite = false;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
       }
     });
 
     // STEP 5: Plant Leaf Reflectance Scan
     container.querySelector('#btn-step-leaf-scan')?.addEventListener('click', async () => {
+      syncInputsIntoSpecimenData({ trim: true });
       if (!isWhiteDone || !isDarkDone) {
         const msg = 'White reference standard normalization (Step 4) must be completed first.';
         stepAlert = { 
@@ -2275,13 +2519,13 @@ export function createSpectroscopyAnalysisView({
           message: msg 
         };
         showSpectroToast({ title: 'Calibration Required', message: msg, type: 'warning' });
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
         return;
       }
       try {
         stepAlert = null;
         isScanningLeaf = true;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
 
         showSpectroToast({
           title: 'Scanning Plant Leaf...',
@@ -2308,8 +2552,10 @@ export function createSpectroscopyAnalysisView({
           scan = await acquireScanSafely();
         }
 
+        if (isDestroyed) return;
         if (scan) {
           await handleLeafScanCaptured(scan);
+          if (isDestroyed) return;
           stepAlert = { step: 5, type: 'success', message: `✓ Leaf scan acquired (${specimenData.leafSpot || 'Leaf 1'}). 76-band curve updated.` };
           const vitScore = scan.vitalityScore != null ? scan.vitalityScore : (scan.chemometrics?.vitalityScore || 85);
           const ndviScore = scan.indices?.ndvi != null ? scan.indices.ndvi : (scan.chemometrics?.indices?.ndvi || 0.72);
@@ -2330,7 +2576,7 @@ export function createSpectroscopyAnalysisView({
         });
       } finally {
         isScanningLeaf = false;
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
       }
     });
 
@@ -2883,6 +3129,7 @@ export function createSpectroscopyAnalysisView({
       isWhiteDone,
       existingScans: allExistingScans,
       onSaveAndTransmit: async (data) => {
+        if (isDestroyed) return;
         specimenData.plantName = data.plantName || specimenData.plantName;
         specimenData.plantNumber = data.plantNumber || specimenData.plantNumber;
         specimenData.potNumber = data.potNumber || specimenData.potNumber;
@@ -2891,6 +3138,7 @@ export function createSpectroscopyAnalysisView({
         specimenData.timestamp = data.timestamp || specimenData.timestamp;
         specimenSaved = true;
         isSpecimenArmed = true;
+        specimenDirty = false;
         leafClipDevice.specimenArmed = true;
         duplicateWarning = null;
         latestHardwarePrompt = null;
@@ -2918,9 +3166,10 @@ export function createSpectroscopyAnalysisView({
             });
           }
         }
-        render();
+        if (!isDestroyed) render({ syncInputs: false });
       },
       onStartCalibration: (data) => {
+        if (isDestroyed) return;
         if (data) {
           specimenData.plantName = data.plantName || specimenData.plantName;
           specimenData.plantNumber = data.plantNumber || specimenData.plantNumber;
@@ -2930,10 +3179,11 @@ export function createSpectroscopyAnalysisView({
           specimenData.timestamp = data.timestamp || specimenData.timestamp;
           specimenSaved = true;
           isSpecimenArmed = true;
+          specimenDirty = false;
           leafClipDevice.specimenArmed = true;
         }
         latestHardwarePrompt = null;
-        render();
+        render({ syncInputs: false });
         // Directly trigger the scan button without interactive questions!
         if (!isDarkDone) {
           container.querySelector('#btn-step-dark-calib')?.click();
@@ -2970,7 +3220,7 @@ export function createSpectroscopyAnalysisView({
         isDarkDone = true;
         isWhiteDone = true;
         if (modal.parentNode) modal.parentNode.removeChild(modal);
-        render();
+        if (!isDestroyed) render({ syncInputs: true });
       }
     });
 
@@ -2978,8 +3228,52 @@ export function createSpectroscopyAnalysisView({
     document.body.appendChild(modal);
   }
 
-  onLocaleChange(() => render());
+  container.updatePlots = (nextPlots = [], nextPlotId = null) => {
+    if (isDestroyed) return;
+    const nextList = Array.isArray(nextPlots) ? nextPlots : (nextPlots ? [nextPlots] : []);
+    const resolved = nextList.find(p => p && p.id === nextPlotId) || nextList[0] || null;
+    if (resolved) {
+      plot = resolved;
+    }
+    // Preserve typed specimen inputs, active focus, calibration progress, and ongoing scans;
+    // only refresh default zone/crop if nothing was edited or saved yet and no input is focused.
+    if (!specimenDirty && !specimenSaved && !isSpecimenArmed && !isScanningLeaf && !isCalibratingDark && !isCalibratingWhite && !isEditingContainerInput() && resolved) {
+      if (!leafClipDevice.specimenMetadata?.plantName && resolved.crop) {
+        specimenData.plantName = resolved.crop;
+        const nameEl = container.querySelector('#specimen-plant-name');
+        if (nameEl) nameEl.value = resolved.crop;
+      }
+      if (!leafClipDevice.specimenMetadata?.zone && resolved.name) {
+        specimenData.zone = resolved.name;
+      }
+    }
+  };
 
-  render();
+  container.updateScanAnalysis = (nextScan = null) => {
+    if (isDestroyed) return;
+    latestScanAnalysis = nextScan;
+  };
+
+  container.destroy = () => {
+    if (isDestroyed) return;
+    isDestroyed = true;
+    container.destroyed = true;
+    if (deferredFlushTimer) {
+      clearTimeout(deferredFlushTimer);
+      deferredFlushTimer = null;
+    }
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      try {
+        if (typeof fn === 'function') fn();
+      } catch (_) {}
+    }
+  };
+
+  registerCleanup(onLocaleChange(() => {
+    if (!isDestroyed) scheduleSafeRender({ syncInputs: true });
+  }));
+
+  render({ syncInputs: false });
   return container;
 }

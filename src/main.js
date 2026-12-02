@@ -155,21 +155,7 @@ class AgriSpectraApp {
     this.bleState.connected = leafClipDevice.isConnected;
     this.bleState.simulated = leafClipDevice.isSimulated;
 
-    // Silently reconnect to a previously-paired spectroscope (like Bluetooth
-    // headphones auto-reconnecting) instead of requiring a manual "Scan & Connect"
-    // tap every time the app is opened. Runs in the background; failures are
-    // expected (device off/out of range) and are not surfaced to the user.
-    leafClipDevice.attemptAutoReconnect().catch(() => {});
-
-    if (this.currentUser) {
-      // 2. Start with no fabricated leaf scan until the user acquires a real scan
-      this.latestScanAnalysis = null;
-
-      // 3. Subscribe to Real-Time Firestore NoSQL Collections
-      this._startDataSubscriptions();
-    }
-
-    // 4. Listen to hardware telemetry ticks
+    // Register hardware event listeners BEFORE starting subscriptions so initial status transitions are captured cleanly
     mqttSimulator.on('telemetryTick', (data) => {
       this.telemetryMetrics = {
         mainlinePressureBar: data.mainlinePressureBar,
@@ -185,11 +171,19 @@ class AgriSpectraApp {
       if (this.currentUser) this.render();
     });
 
-    leafClipDevice.on('connectionChange', ({ status, simulated, device }) => {
-      this.bleState.connected = status === 'CONNECTED';
-      this.bleState.simulated = simulated;
-      this.bleState.device = device;
-      if (this.currentUser) this.render();
+    leafClipDevice.on('connectionChange', (evt = {}) => {
+      const prevConnected = this.bleState.connected;
+      const prevSimulated = this.bleState.simulated;
+      const nextConnected = evt.status === 'CONNECTED';
+      const nextSimulated = evt.simulated !== undefined ? Boolean(evt.simulated) : prevSimulated;
+
+      this.bleState.connected = nextConnected;
+      this.bleState.simulated = nextSimulated;
+      if (evt.device !== undefined) this.bleState.device = evt.device;
+
+      if (this.currentUser && (nextConnected !== prevConnected || nextSimulated !== prevSimulated || evt.status === 'ERROR')) {
+        this.render();
+      }
     });
 
     leafClipDevice.on('rawData', (data) => {
@@ -198,6 +192,20 @@ class AgriSpectraApp {
         // Keeps raw terminal & spectroscopy view in sync
       }
     });
+
+    // Silently reconnect to a previously-paired spectroscope (like Bluetooth
+    // headphones auto-reconnecting) instead of requiring a manual "Scan & Connect"
+    // tap every time the app is opened. Runs in the background; failures are
+    // expected (device off/out of range) and are not surfaced to the user.
+    leafClipDevice.attemptAutoReconnect().catch(() => {});
+
+    if (this.currentUser) {
+      // 2. Start with no fabricated leaf scan until the user acquires a real scan
+      this.latestScanAnalysis = null;
+
+      // 3. Subscribe to Real-Time Firestore NoSQL Collections
+      this._startDataSubscriptions();
+    }
 
     // 5. Auth state listener: synchronizes UI when user logs in or out
     this.unsubscribeAuth = authService.onAuthStateChanged((user) => {
@@ -667,13 +675,15 @@ class AgriSpectraApp {
   }
 
   postRenderSpectroscopy() {
+    if (typeof document === 'undefined') return;
     const canvas = document.getElementById('spectral-canvas');
     const studioSection = document.getElementById('spectroscopy-studio-section');
+    const plotsList = Array.isArray(this.plots) ? this.plots : [];
     if (canvas && this.latestScanAnalysis) {
       drawSpectralCurve(canvas, this.latestScanAnalysis.rawSpectrumPreview);
     }
     if (studioSection && this.latestScanAnalysis) {
-      const selectedPlot = this.plots.find(p => p.id === this.selectedPlotId) || this.plots[0];
+      const selectedPlot = plotsList.find(p => p && p.id === this.selectedPlotId) || plotsList[0] || null;
       renderDecisionCards(
         studioSection,
         this.latestScanAnalysis,
@@ -687,9 +697,16 @@ class AgriSpectraApp {
    * Acquire a fresh spectral leaf scan for targeted plot
    */
   async handleAcquireScan(plotId) {
-    this.selectedPlotId = plotId;
-    const plot = this.plots.find(p => p.id === plotId) || this.plots[0];
-    
+    const plotsList = Array.isArray(this.plots) ? this.plots : [];
+    const plot = plotsList.find(p => p && p.id === plotId) ||
+      plotsList.find(p => p && p.id === this.selectedPlotId) ||
+      plotsList[0] ||
+      null;
+    const targetPlotId = plot?.id || plotId || this.selectedPlotId || 'plot-1';
+    const targetCrop = plot?.crop || "Bell Peppers";
+
+    this.selectedPlotId = targetPlotId;
+
     let avgVwc = 25.0;
     if (plot?.soilSensors && plot.soilSensors.length > 0) {
       avgVwc = plot.soilSensors.reduce((a, s) => a + Number(s.vwc), 0) / plot.soilSensors.length;
@@ -698,22 +715,32 @@ class AgriSpectraApp {
     try {
       const analysis = await leafClipDevice.acquireScan({
         plotNumber: plot?.plotNumber || 1,
-        cropName: plot?.crop || "Bell Peppers",
+        cropName: targetCrop,
         growthStage: plot?.stage || "Fruit Formation",
         soilVwc: avgVwc
       });
 
       this.latestScanAnalysis = analysis;
 
-      await firestoreService.saveLeafScan({
-        plotId: plot.id,
-        crop: plot.crop,
-        ...analysis
-      });
+      try {
+        await firestoreService.saveLeafScan({
+          plotId: targetPlotId,
+          crop: plot?.crop || analysis?.cropName || targetCrop,
+          ...analysis
+        });
+      } catch (saveErr) {
+        console.warn("[AgriSpectraApp] Could not save leaf scan remotely:", saveErr);
+      }
 
       this.postRenderSpectroscopy();
+      return analysis;
     } catch (err) {
-      alert("Scan error: " + err.message);
+      if (typeof alert === 'function') {
+        alert("Scan error: " + err.message);
+      } else {
+        console.warn("[AgriSpectraApp] Scan error:", err);
+      }
+      return null;
     }
   }
 
@@ -905,9 +932,12 @@ class AgriSpectraApp {
 
   _startDataSubscriptions() {
     this._cleanupDataSubscriptions();
+    this.simulatorPlots = [];
 
     this.unsubscribePlots = firestoreService.subscribePlots((plots) => {
-      this.plots = plots;
+      const safePlots = Array.isArray(plots) ? plots : [];
+      this.plots = safePlots;
+      this.simulatorPlots.splice(0, this.simulatorPlots.length, ...safePlots);
 
       // Reconcile the in-memory hardware valve map deterministically with the farmer's real plots
       try {
@@ -922,9 +952,17 @@ class AgriSpectraApp {
 
       if (this.currentUser) this.render();
 
-      // Ensure MQTT simulator has latest plot references
+      if (this.plots.length === 0) {
+        if (this.mqttState.running) {
+          mqttSimulator.stop();
+          this.mqttState.running = false;
+        }
+        return;
+      }
+
+      // Ensure MQTT simulator runs against live mutable plot array when at least one plot exists
       if (!this.mqttState.running && this.plots.length > 0 && this.currentUser) {
-        mqttSimulator.start(this.plots, (updatedPlot) => {
+        mqttSimulator.start(this.simulatorPlots, (updatedPlot) => {
           firestoreService.updatePlotTelemetry(
             updatedPlot.id,
             updatedPlot.soilSensors,
