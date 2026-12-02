@@ -4,7 +4,6 @@
  * Strict NO-EMOJI vector UI.
  * Features customizable Bento grid modules:
  *   - Weather Widget Card: Location, Large Temp, 4 Metrics, Sunrise/Sunset Arc
- *   - 1-Acre 6-Zone Interactive Canvas with water pulse animations
  *   - Vitality Gauge, Mainline Pressure, and Water Accounting KPI Bento cards
  *   - Core Category Quick Modules (Soil 8-in-1, Drip Hub, Spectroscopy, AI Insights)
  *   - Closed-Loop Leaf-to-Valve Synergy Recommendations
@@ -16,7 +15,6 @@ import { icon } from '../../utils/icons.js';
 import { t, onLocaleChange, getCropName, getStageName } from '../../utils/i18n.js';
 import { irrigationControllerAdapter, VALVE_STATES } from '../../hardware/irrigationControllerAdapter.js';
 import { getDashboardWidgetSettings, createDashboardSettingsModal } from '../DashboardSettingsModal.js';
-import { createPlotCanvas6Zone } from '../PlotCanvas6Zone.js';
 import { createClosedLoopSynergySection } from '../ClosedLoopSynergyCard.js';
 import { locationService } from '../../services/locationService.js';
 import { openGPSPermissionModal } from '../GPSPermissionModal.js';
@@ -248,11 +246,6 @@ export function createFieldOverviewDashboard({
         </div>
       ` : ''}
 
-      <!-- 3. 1-Acre 6-Zone Field Plot Canvas -->
-      ${widgetSettings.plot_canvas ? `
-        <div id="plot-canvas-host" class="w-full"></div>
-      ` : ''}
-
       <!-- 4. Quick Category Modules -->
       ${widgetSettings.quick_modules ? `
         <div class="space-y-2.5">
@@ -433,17 +426,6 @@ export function createFieldOverviewDashboard({
         </div>
       ` : ''}
     `;
-
-    // Render Canvas if enabled
-    if (widgetSettings.plot_canvas) {
-      const canvasHost = container.querySelector('#plot-canvas-host');
-      if (canvasHost) {
-        const canvas = createPlotCanvas6Zone(plots, selectedPlotId, (pId) => {
-          if (onSelectPlot) onSelectPlot(pId);
-        });
-        canvasHost.appendChild(canvas);
-      }
-    }
 
     // Render Synergy Recommendations if enabled
     if (widgetSettings.synergy_recommendations) {

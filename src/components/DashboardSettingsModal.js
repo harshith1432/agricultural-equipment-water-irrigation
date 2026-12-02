@@ -1,7 +1,6 @@
 /**
  * Dashboard Customization / Widget Settings Modal (DashboardSettingsModal.js)
  * Allows farmers to customize which Bento cards and telemetry widgets appear on their Dashboard:
- *   - 1-Acre 6-Zone Hierarchical Canvas
  *   - Mainline Pressure Transducer Meter
  *   - Crop Vitality Speedometer / Health Gauge
  *   - Daily Water Volume Accounting Ledger
@@ -19,7 +18,6 @@ export const DASHBOARD_WIDGETS_KEY = 'agrispectra_dashboard_widgets';
 
 export const DEFAULT_WIDGET_CONFIG = {
   weather_hero: true,
-  plot_canvas: true,
   vitality_gauge: true,
   pressure_meter: true,
   water_ledger: true,
@@ -65,12 +63,6 @@ export function createDashboardSettingsModal({ onClose, onSettingsChanged }) {
         name: t('widget_weather_hero_title', 'Weather & Sunlight Arc Hero'),
         desc: t('widget_weather_hero_desc', 'Ambient temperature, humidity, wind, and daylight sunrise/sunset arc.'),
         icon: 'sun'
-      },
-      {
-        id: 'plot_canvas',
-        name: t('widget_plot_canvas_title', '1-Acre 6-Zone Plot Canvas'),
-        desc: t('widget_plot_canvas_desc', 'Interactive 2x3 field layout with live water ripples and soil moisture heatmaps.'),
-        icon: 'mapPin'
       },
       {
         id: 'vitality_gauge',
@@ -173,9 +165,6 @@ export function createDashboardSettingsModal({ onClose, onSettingsChanged }) {
             </div>
             <div class="col-span-4 h-5 rounded-lg text-[9px] font-bold flex items-center justify-center transition-all ${currentSettings.water_ledger ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 opacity-40'}">
               ${t('widget_water_ledger_title')}
-            </div>
-            <div class="col-span-4 h-6 rounded-lg text-[9px] font-bold flex items-center justify-center transition-all ${currentSettings.plot_canvas ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 border border-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 opacity-40'}">
-              ${t('widget_plot_canvas_title')}
             </div>
             <div class="col-span-4 h-5 rounded-lg text-[9px] font-bold flex items-center justify-center transition-all ${currentSettings.quick_modules ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 opacity-40'}">
               ${t('widget_quick_modules_title')}
