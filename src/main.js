@@ -726,21 +726,30 @@ class AgriSpectraApp {
    * Actuate a solenoid valve (+12V open / -12V close)
    */
   async handleActuateValve({ plotId, gateId, action, durationMinutes }) {
+    const farmId = this.farmId || firestoreService.currentFarmId;
     try {
-      const result = await firestoreService.actuateValve({
+      // Dispatch through the real Express backend -> WebSocket command bridge
+      // to the physical ESP32 (the same path the admin console's "Actuate
+      // valve" button uses). A plain Firestore field write (the old
+      // firestoreService.actuateValve() call this replaced) never reaches
+      // real hardware at all -- the device only acts on VALVE_COMMAND frames
+      // pushed over its persistent WS connection, which only the backend
+      // can send, so the valve toggle looked like it worked in the app while
+      // the physical solenoid never moved.
+      const result = await backendSyncService.actuatePlotValve({
+        farmId,
         plotId,
-        gateId,
         action,
         durationMinutes,
-        triggeredBy: "MANUAL",
-        operatorId: this.currentUser?.uid || null
+        waitForAck: true
       });
-      if (result && result.success === false) {
+      if (!result.ok) {
         const msg = result.error || "Failed to actuate valve";
         if (typeof this.showToast === 'function') this.showToast(msg, 'error');
         else if (typeof alert === 'function') alert(msg);
+        return { success: false, error: msg, deviceOffline: result.deviceOffline, timedOut: result.timedOut };
       }
-      return result;
+      return { success: true, ...result };
     } catch (err) {
       console.error("Actuation error:", err);
       if (typeof this.showToast === 'function') this.showToast(err.message, 'error');
