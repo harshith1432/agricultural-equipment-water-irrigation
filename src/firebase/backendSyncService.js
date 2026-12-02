@@ -19,7 +19,16 @@ export class BackendSyncService {
         window.location?.protocol === 'capacitor:' ||
         /Android|iPhone|iPad|iPod/i.test(navigator?.userAgent || '')
       ) {
-        resolvedBackend = "http://192.168.0.116:5050";
+        // A packaged native app's WebView reports its own hostname as
+        // "localhost" too (Capacitor serves local assets over https://
+        // localhost), so it would otherwise fall through to the dev-only
+        // branch above. It needs the real deployed backend, not a
+        // developer's own LAN IP -- every installed app was pointed at one
+        // specific machine's home/office network address, unreachable from
+        // any other device, which is why every backend-routed call (valve
+        // actuation, event subscriptions, etc.) failed outright off that
+        // one network.
+        resolvedBackend = "https://agricultural-equipment-water-irrigation.onrender.com";
       }
     }
 
