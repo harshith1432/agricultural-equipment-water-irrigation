@@ -30,6 +30,7 @@ import http from 'http';
 import { firestoreClient } from './services/firestoreClient.js';
 import { enterpriseStore } from './services/enterpriseStore.js';
 import { centralStorage } from './services/centralStorage.js';
+import { scheduleRunner } from './services/scheduleRunner.js';
 import { schemaManager } from './services/schemaManager.js';
 import { deviceWsManager } from './services/deviceWsManager.js';
 import { adminConsoleService } from './services/adminConsoleService.js';
@@ -279,6 +280,10 @@ if (isMainModule || process.env.START_SERVER === 'true') {
     const httpServer = http.createServer(app);
     attachWebSockets(httpServer);
 
+    // 4. Start the irrigation schedule executor - polls Firestore every 30s
+    // and fires real VALVE_COMMAND open/close actuations at configured times.
+    scheduleRunner.start();
+
     serverInstance = httpServer.listen(PORT, '0.0.0.0', () => {
       const token = firestoreClient.getAccessToken();
       const isLiveDb = Boolean(firestoreClient.adminDb || (token && token.startsWith('ya29.')) || token === 'firebase-admin-sdk-active');
@@ -297,6 +302,7 @@ if (isMainModule || process.env.START_SERVER === 'true') {
       console.log(` > Emergency Killswitch:   /api/irrigation/emergency-stop`);
       console.log(` > Audit Trail:            /api/admin/audit-logs`);
       console.log(` > Telemetry Sync:         /api/telemetry/sync`);
+      console.log(` > Schedule Executor:      active (irrigation_schedules checked every 30s)`);
       console.log(` > ESP32 Fleet Transport:  WSS /ws/device (${deviceWsManager.getConnectedDeviceIds().length} connected${deviceWsManager.redisEnabled ? ', Redis Pub/Sub active' : ''})`);
       console.log(` > Cloud Firestore DB:     ${firestoreClient.projectId} (${isLiveDb ? `LIVE CLOUD LINK - ${firestoreClient.authProvider}` : 'OFFLINE STORE'})`);
       console.log(` > Verified Tables:        farms, users, telemetry_logs, irrigation_logs, soil_scans, audit_logs`);

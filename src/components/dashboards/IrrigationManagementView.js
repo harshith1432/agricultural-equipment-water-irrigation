@@ -17,6 +17,7 @@ import {
   VALVE_STATES
 } from '../../hardware/irrigationControllerAdapter.js';
 import { firestoreService } from '../../firebase/firestoreService.js';
+import { backendSyncService } from '../../firebase/backendSyncService.js';
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -51,6 +52,41 @@ export function createIrrigationManagementView({
   // Keep an internal mutable list of plots that stays synchronized when parent
   // updates arrive via container.updatePlots() or local add/delete actions.
   let activePlots = Array.isArray(plots) ? [...plots] : [];
+
+  // Real, backend/Firestore-persisted irrigation schedules for the active farm
+  // (replaces the old irrigationControllerAdapter-only stub, which never
+  // persisted anywhere and had no execution path).
+  let farmSchedules = [];
+
+  async function loadFarmSchedules() {
+    const farmId = firestoreService.currentFarmId;
+    if (!farmId) return;
+    try {
+      const res = await backendSyncService.listSchedules({ farmId });
+      if (res.ok) {
+        farmSchedules = Array.isArray(res.schedules) ? res.schedules : [];
+        render();
+      }
+    } catch (e) {
+      console.warn('[IrrigationManagementView] Could not load schedules:', e?.message || e);
+    }
+  }
+
+  function addMinutesToTime(hhmm, minutesToAdd) {
+    if (!hhmm || !hhmm.includes(':')) return hhmm;
+    const [h, m] = hhmm.split(':').map(Number);
+    const total = ((h * 60 + m + Number(minutesToAdd || 0)) % (24 * 60) + 24 * 60) % (24 * 60);
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  function minutesBetweenTimes(startHHMM, endHHMM) {
+    if (!startHHMM || !endHHMM) return 20;
+    const [sh, sm] = startHHMM.split(':').map(Number);
+    const [eh, em] = endHHMM.split(':').map(Number);
+    let diff = (eh * 60 + em) - (sh * 60 + sm);
+    if (diff <= 0) diff += 24 * 60;
+    return diff;
+  }
 
   // Reconcile the hardware controller singleton deterministically against the
   // farmer's real plots (keyed by plot.id) so deleted or prior-session valves
@@ -328,21 +364,30 @@ export function createIrrigationManagementView({
 
                   <!-- Right: Manual Toggle & Actions -->
                   <div class="flex items-center gap-1.5 shrink-0 self-end sm:self-auto flex-wrap">
-                    <!-- Tactile Actuate Button (Preserves .valve-actuate-btn for CDP automated testing) -->
-                    <button 
-                      type="button"
-                      data-valve-id="${escapeHtml(valve.id)}"
-                      data-gate-id="${escapeHtml(valve.gateIdentifier)}"
-                      data-action="${escapeHtml(targetAction)}"
-                      class="valve-actuate-btn px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap active:scale-95 shrink-0 ${
-                        isOpen 
-                          ? (mustStayOpen ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-rose-600 hover:bg-rose-700 text-white')
-                          : 'bg-[#0E5431] hover:bg-[#093820] text-white'
-                      }"
-                    >
-                      ${isOpen ? (mustStayOpen ? icon('lock', 'w-3.5 h-3.5') : icon('pause', 'w-3.5 h-3.5')) : icon('play', 'w-3.5 h-3.5')}
-                      <span>${isOpen ? t('valve_close', 'Close') : t('valve_irrigate', 'Irrigate')}</span>
-                    </button>
+                    <!-- Tactile Toggle Switch (Preserves .valve-actuate-btn class + data-action/data-gate-id/data-valve-id for CDP automated testing) -->
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <span class="text-[9px] font-bold uppercase tracking-wide ${isOpen ? 'text-[#0E5431] dark:text-emerald-400' : 'text-slate-400'}">
+                        ${isOpen ? t('valve_irrigate', 'Irrigate') : t('valve_status_off', 'Off')}
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked="${isOpen}"
+                        data-valve-id="${escapeHtml(valve.id)}"
+                        data-gate-id="${escapeHtml(valve.gateIdentifier)}"
+                        data-action="${escapeHtml(targetAction)}"
+                        title="${isOpen ? t('valve_close', 'Close') : t('valve_irrigate', 'Irrigate')}"
+                        class="valve-actuate-btn relative inline-flex items-center h-6 w-11 rounded-full transition-colors shadow-sm active:scale-95 shrink-0 ${
+                          isOpen
+                            ? (mustStayOpen ? 'bg-amber-600' : 'bg-[#0E5431]')
+                            : 'bg-slate-300 dark:bg-slate-700'
+                        }"
+                      >
+                        <span class="inline-block w-5 h-5 rounded-full bg-white shadow-md transform transition-transform flex items-center justify-center ${isOpen ? 'translate-x-5' : 'translate-x-0.5'}">
+                          ${mustStayOpen ? icon('lock', 'w-3 h-3 text-amber-600') : ''}
+                        </span>
+                      </button>
+                    </div>
 
                     <!-- Delete Valve -->
                     <button 
@@ -464,26 +509,30 @@ export function createIrrigationManagementView({
   }
 
   function renderSchedules(valves) {
-    let allSchedules = [];
-    valves.forEach(v => {
-      const list = irrigationControllerAdapter.getSchedules(v.id);
-      list.forEach(s => allSchedules.push({ ...s, valveName: v.name, gate: v.gateIdentifier, valveId: v.id }));
-    });
-
-    if (allSchedules.length === 0) {
+    if (farmSchedules.length === 0) {
       return `<p class="text-xs text-slate-400 py-2 text-center">${t('no_schedules', 'No active schedules configured. Tap + to add one.')}</p>`;
     }
 
-    return allSchedules.map(sch => `
+    const dayLabels = { Sun: 'Su', Mon: 'Mo', Tue: 'Tu', Wed: 'We', Thu: 'Th', Fri: 'Fr', Sat: 'Sa' };
+
+    return farmSchedules.map(sch => {
+      const valve = valves.find(v => v.id === sch.valveId || v.plotId === sch.plotId);
+      const gate = valve?.gateIdentifier || 'G';
+      const endTime = addMinutesToTime(sch.startTime, sch.durationMinutes);
+      const daysText = Array.isArray(sch.daysOfWeek) && sch.daysOfWeek.length > 0 && sch.daysOfWeek.length < 7
+        ? sch.daysOfWeek.map(d => dayLabels[d] || d).join(' ')
+        : t('every_day', 'Every day');
+
+      return `
       <div class="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <div class="w-7 h-7 rounded-lg bg-emerald-100 text-[#0E5431] flex items-center justify-center text-xs font-bold font-mono">
-            ${escapeHtml(sch.gate)}
+            ${escapeHtml(gate)}
           </div>
           <div>
-            <div class="text-xs font-bold text-slate-800 dark:text-white">${escapeHtml(sch.slotName)}</div>
+            <div class="text-xs font-bold text-slate-800 dark:text-white">${escapeHtml(sch.name)}</div>
             <div class="text-[10px] text-slate-500 font-mono">
-              ${escapeHtml(sch.startTime)} - ${escapeHtml(sch.endTime)} • Target: ${Number(sch.targetVolumeLiters) || 0}L • Max: ${Number(sch.flowLimitLpm) || 0} L/min
+              ${escapeHtml(sch.startTime)} - ${escapeHtml(endTime)} • ${escapeHtml(daysText)}
             </div>
           </div>
         </div>
@@ -492,17 +541,17 @@ export function createIrrigationManagementView({
           <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${sch.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}">
             ${sch.enabled ? t('status_active', 'ACTIVE') : t('status_paused', 'PAUSED')}
           </span>
-          <button 
-            type="button" 
+          <button
+            type="button"
             data-delete-schedule-id="${escapeHtml(sch.id)}"
-            data-valve-id="${escapeHtml(sch.valveId)}"
             class="text-slate-400 hover:text-rose-600 p-1"
           >
             ${icon('trash', 'w-3.5 h-3.5')}
           </button>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 
   function attachEvents(scrollParent, prevScroll) {
@@ -649,11 +698,17 @@ export function createIrrigationManagementView({
 
     // Delete Schedule
     container.querySelectorAll('[data-delete-schedule-id]').forEach(btn => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const schId = btn.getAttribute('data-delete-schedule-id');
-        const valveId = btn.getAttribute('data-valve-id');
-        if (schId && valveId) {
-          irrigationControllerAdapter.deleteSchedule(valveId, schId);
+        const farmId = firestoreService.currentFarmId;
+        if (schId && farmId) {
+          btn.disabled = true;
+          const res = await backendSyncService.deleteSchedule({ farmId, scheduleId: schId });
+          if (res.ok) {
+            farmSchedules = farmSchedules.filter(s => s.id !== schId);
+          } else {
+            console.warn('[IrrigationManagementView] Could not delete schedule:', res.error);
+          }
           render();
         }
       });
@@ -816,6 +871,20 @@ export function createIrrigationManagementView({
             <input type="text" id="sch-slot-name" value="Evening Soak" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
           </div>
 
+          <div>
+            <label class="font-bold text-slate-700 dark:text-slate-300">${t('schedule_days_label', 'Repeat On')}</label>
+            <div class="flex gap-1 mt-1" id="sch-days-row">
+              ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => `
+                <button
+                  type="button"
+                  data-day="${d}"
+                  data-selected="true"
+                  class="sch-day-btn flex-1 py-1.5 rounded-lg text-[10px] font-bold border transition bg-[#0E5431] text-white border-[#0E5431]"
+                >${d.slice(0, 1)}</button>
+              `).join('')}
+            </div>
+          </div>
+
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="font-bold text-slate-700 dark:text-slate-300">${t('start_time_label', 'Start Time')}</label>
@@ -826,17 +895,7 @@ export function createIrrigationManagementView({
               <input type="time" id="sch-end" value="18:35" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono" />
             </div>
           </div>
-
-          <div class="grid grid-cols-2 gap-2">
-            <div>
-              <label class="font-bold text-slate-700 dark:text-slate-300">${t('target_volume_label', 'Target Volume (L)')}</label>
-              <input type="number" id="sch-vol" value="300" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
-            </div>
-            <div>
-              <label class="font-bold text-slate-700 dark:text-slate-300">${t('flow_limit_label', 'Flow Limit (L/min)')}</label>
-              <input type="number" id="sch-flow" value="15.0" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
-            </div>
-          </div>
+          <p id="sch-error" class="text-[11px] text-rose-600 font-semibold hidden"></p>
         </div>
 
         <div class="flex items-center gap-2 pt-2">
@@ -853,32 +912,79 @@ export function createIrrigationManagementView({
       modal.classList.add('hidden');
     });
 
-    modal.querySelector('#confirm-add-sch')?.addEventListener('click', () => {
+    modal.querySelectorAll('.sch-day-btn').forEach(dayBtn => {
+      dayBtn.addEventListener('click', () => {
+        const nowSelected = dayBtn.getAttribute('data-selected') !== 'true';
+        dayBtn.setAttribute('data-selected', String(nowSelected));
+        dayBtn.classList.toggle('bg-[#0E5431]', nowSelected);
+        dayBtn.classList.toggle('text-white', nowSelected);
+        dayBtn.classList.toggle('border-[#0E5431]', nowSelected);
+        dayBtn.classList.toggle('bg-slate-50', !nowSelected);
+        dayBtn.classList.toggle('dark:bg-slate-800', !nowSelected);
+        dayBtn.classList.toggle('text-slate-500', !nowSelected);
+        dayBtn.classList.toggle('border-slate-300', !nowSelected);
+        dayBtn.classList.toggle('dark:border-slate-700', !nowSelected);
+      });
+    });
+
+    let isSavingSchedule = false;
+    modal.querySelector('#confirm-add-sch')?.addEventListener('click', async () => {
+      if (isSavingSchedule) return;
+      const errorEl = modal.querySelector('#sch-error');
+      errorEl?.classList.add('hidden');
+
       const vId = modal.querySelector('#sch-valve-select')?.value;
       const slotName = modal.querySelector('#sch-slot-name')?.value;
       const startTime = modal.querySelector('#sch-start')?.value;
       const endTime = modal.querySelector('#sch-end')?.value;
-      const targetVol = parseFloat(modal.querySelector('#sch-vol')?.value) || 300;
-      const flowLimit = parseFloat(modal.querySelector('#sch-flow')?.value) || 15.0;
+      const daysOfWeek = Array.from(modal.querySelectorAll('.sch-day-btn[data-selected="true"]'))
+        .map(btn => btn.getAttribute('data-day'));
 
-      if (vId) {
-        const scheduleData = {
-          slotName: slotName || 'Scheduled Slot',
-          startTime,
-          endTime,
-          activeDays: [0, 1, 2, 3, 4, 5, 6],
-          targetVolumeLiters: targetVol,
-          flowLimitLpm: flowLimit,
-          enabled: true
-        };
-        if (typeof irrigationControllerAdapter.registerSchedule === 'function') {
-          irrigationControllerAdapter.registerSchedule(vId, scheduleData);
-        } else if (typeof irrigationControllerAdapter.addSchedule === 'function') {
-          irrigationControllerAdapter.addSchedule(vId, scheduleData);
+      const farmId = firestoreService.currentFarmId;
+      const targetValve = irrigationControllerAdapter.getAllValves().find(v => v.id === vId);
+      const plotId = targetValve?.plotId || vId;
+
+      if (!vId || !startTime || !farmId || !plotId) {
+        if (errorEl) {
+          errorEl.textContent = t('schedule_missing_fields', 'Select a valve and a start time before saving.');
+          errorEl.classList.remove('hidden');
         }
+        return;
+      }
+      if (daysOfWeek.length === 0) {
+        if (errorEl) {
+          errorEl.textContent = t('schedule_no_days', 'Select at least one day for this schedule to repeat on.');
+          errorEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      isSavingSchedule = true;
+      const durationMinutes = minutesBetweenTimes(startTime, endTime);
+
+      const res = await backendSyncService.createSchedule({
+        farmId,
+        plotId,
+        valveId: vId,
+        name: slotName || 'Scheduled Slot',
+        daysOfWeek,
+        startTime,
+        durationMinutes,
+        enabled: true
+      });
+
+      isSavingSchedule = false;
+
+      if (!res.ok) {
+        if (errorEl) {
+          errorEl.textContent = res.error || t('schedule_save_failed', 'Could not save schedule. Please try again.');
+          errorEl.classList.remove('hidden');
+        }
+        return;
       }
 
       modal.classList.add('hidden');
+      await loadFarmSchedules();
       render();
     });
   }
@@ -900,5 +1006,6 @@ export function createIrrigationManagementView({
   };
 
   render();
+  loadFarmSchedules();
   return container;
 }

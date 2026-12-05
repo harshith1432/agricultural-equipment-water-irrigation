@@ -263,6 +263,61 @@ export class BackendSyncService {
   }
 
   /**
+   * List/create/delete recurring irrigation schedules for a farm. Persists to
+   * the real Firestore 'irrigation_schedules' collection that the backend's
+   * scheduleRunner.js polls every 30s to actually fire valve commands -
+   * unlike the old local-only irrigationControllerAdapter stub, these
+   * schedules really execute.
+   */
+  async listSchedules({ farmId, authToken = null } = {}) {
+    if (!farmId) return { ok: false, error: 'farmId is required', schedules: [] };
+    try {
+      const headers = await this._buildAuthHeaders({ explicitToken: authToken, includeContentType: false });
+      const res = await fetch(`${this.backendUrl}/api/farms/${encodeURIComponent(farmId)}/schedules`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { ok: true, statusCode: res.status, ...data };
+      return { ok: false, statusCode: res.status, error: data.error || `Backend HTTP ${res.status}`, schedules: [] };
+    } catch (err) {
+      return { ok: false, networkOffline: true, error: err.message || 'Backend unreachable', schedules: [] };
+    }
+  }
+
+  async createSchedule({ farmId, plotId, valveId, name, daysOfWeek, startTime, durationMinutes, enabled = true, authToken = null } = {}) {
+    if (!farmId || !plotId || !startTime) {
+      return { ok: false, error: 'farmId, plotId, and startTime are required' };
+    }
+    try {
+      const headers = await this._buildAuthHeaders({ explicitToken: authToken });
+      const res = await fetch(`${this.backendUrl}/api/farms/${encodeURIComponent(farmId)}/schedules`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plotId, valveId, name, daysOfWeek, startTime, durationMinutes, enabled })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { ok: true, statusCode: res.status, ...data };
+      return { ok: false, statusCode: res.status, error: data.error || `Backend HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, networkOffline: true, error: err.message || 'Backend unreachable' };
+    }
+  }
+
+  async deleteSchedule({ farmId, scheduleId, authToken = null } = {}) {
+    if (!farmId || !scheduleId) return { ok: false, error: 'farmId and scheduleId are required' };
+    try {
+      const headers = await this._buildAuthHeaders({ explicitToken: authToken, includeContentType: false });
+      const res = await fetch(`${this.backendUrl}/api/farms/${encodeURIComponent(farmId)}/schedules/${encodeURIComponent(scheduleId)}`, {
+        method: 'DELETE',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return { ok: true, statusCode: res.status, ...data };
+      return { ok: false, statusCode: res.status, error: data.error || `Backend HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, networkOffline: true, error: err.message || 'Backend unreachable' };
+    }
+  }
+
+  /**
    * Subscribe to real-time valve_ack and device_event updates over WebSocket
    * (/ws/client) with exponential backoff + jitter, plus SSE fallback.
    */

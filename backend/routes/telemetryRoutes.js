@@ -149,6 +149,133 @@ router.post('/farms/:farmId/plots/:plotId/valve',
 );
 
 /**
+ * Shared cross-tenant check for the farmer-facing schedule endpoints below -
+ * mirrors the inline authorization logic used by the valve actuation route
+ * above (ownerId / managers / operators / members on the farm doc).
+ */
+async function isAuthorizedForFarm(req, farmId) {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (role === 'superadmin' || role === 'admin') return true;
+  const assigned = Array.isArray(req.user?.assignedFarms) ? req.user.assignedFarms : [];
+  if (assigned.includes('*') || assigned.includes(farmId)) return true;
+  if (req.user?.uid) {
+    const farmDoc = await firestoreClient.getDoc(`farms/${farmId}`).catch(() => null);
+    if (farmDoc) {
+      const uid = req.user.uid;
+      return (
+        farmDoc.ownerId === uid ||
+        (Array.isArray(farmDoc.managers) && farmDoc.managers.includes(uid)) ||
+        (Array.isArray(farmDoc.operators) && farmDoc.operators.includes(uid)) ||
+        (Array.isArray(farmDoc.members) && farmDoc.members.includes(uid))
+      );
+    }
+  }
+  return false;
+}
+
+/**
+ * GET /api/farms/:farmId/schedules
+ * Authenticated mobile/web user irrigation schedule listing, scoped to the caller's farm.
+ * Persists to the same real Firestore 'irrigation_schedules' collection the admin
+ * console and the schedule executor (scheduleRunner.js) read from.
+ */
+router.get('/farms/:farmId/schedules',
+  standardApiLimiter,
+  authenticate,
+  requireRole(['superadmin', 'admin', 'farm_owner', 'field_operator']),
+  async (req, res) => {
+    try {
+      const { farmId } = req.params;
+      if (!(await isAuthorizedForFarm(req, farmId))) {
+        return res.status(403).json({ success: false, error: `Cross-Tenant Access Denied: User is not authorized for farm '${farmId}'.` });
+      }
+      const result = await adminConsoleService.listSchedules({ farmId });
+      return res.status(200).json({ success: true, ...result });
+    } catch (error) {
+      const status = error.statusCode || error.status || 500;
+      return res.status(status).json({ success: false, error: error.message });
+    }
+  }
+);
+
+/**
+ * POST /api/farms/:farmId/schedules
+ * Creates a recurring irrigation schedule (days of week + start time + duration)
+ * for a plot/valve in the caller's farm. farmId is always forced from the URL,
+ * never trusted from the body, to prevent cross-tenant schedule creation.
+ */
+router.post('/farms/:farmId/schedules',
+  standardApiLimiter,
+  authenticate,
+  requireRole(['superadmin', 'admin', 'farm_owner', 'field_operator']),
+  async (req, res) => {
+    try {
+      const { farmId } = req.params;
+      if (!(await isAuthorizedForFarm(req, farmId))) {
+        return res.status(403).json({ success: false, error: `Cross-Tenant Access Denied: User is not authorized for farm '${farmId}'.` });
+      }
+      const result = await adminConsoleService.createSchedule({ ...req.body, farmId }, req.user);
+      return res.status(201).json({ success: true, ...result });
+    } catch (error) {
+      const status = error.statusCode || error.status || 400;
+      return res.status(status).json({ success: false, error: error.message });
+    }
+  }
+);
+
+/**
+ * PATCH /api/farms/:farmId/schedules/:scheduleId
+ */
+router.patch('/farms/:farmId/schedules/:scheduleId',
+  standardApiLimiter,
+  authenticate,
+  requireRole(['superadmin', 'admin', 'farm_owner', 'field_operator']),
+  async (req, res) => {
+    try {
+      const { farmId, scheduleId } = req.params;
+      if (!(await isAuthorizedForFarm(req, farmId))) {
+        return res.status(403).json({ success: false, error: `Cross-Tenant Access Denied: User is not authorized for farm '${farmId}'.` });
+      }
+      const existing = await firestoreClient.getDoc(`irrigation_schedules/${scheduleId}`);
+      if (!existing || existing.farmId !== farmId) {
+        return res.status(404).json({ success: false, error: `Schedule '${scheduleId}' not found for farm '${farmId}'.` });
+      }
+      const result = await adminConsoleService.updateSchedule(scheduleId, req.body, req.user);
+      return res.status(200).json({ success: true, ...result });
+    } catch (error) {
+      const status = error.statusCode || error.status || 400;
+      return res.status(status).json({ success: false, error: error.message });
+    }
+  }
+);
+
+/**
+ * DELETE /api/farms/:farmId/schedules/:scheduleId
+ */
+router.delete('/farms/:farmId/schedules/:scheduleId',
+  standardApiLimiter,
+  authenticate,
+  requireRole(['superadmin', 'admin', 'farm_owner', 'field_operator']),
+  async (req, res) => {
+    try {
+      const { farmId, scheduleId } = req.params;
+      if (!(await isAuthorizedForFarm(req, farmId))) {
+        return res.status(403).json({ success: false, error: `Cross-Tenant Access Denied: User is not authorized for farm '${farmId}'.` });
+      }
+      const existing = await firestoreClient.getDoc(`irrigation_schedules/${scheduleId}`);
+      if (!existing || existing.farmId !== farmId) {
+        return res.status(404).json({ success: false, error: `Schedule '${scheduleId}' not found for farm '${farmId}'.` });
+      }
+      const result = await adminConsoleService.deleteSchedule(scheduleId, req.user);
+      return res.status(200).json({ success: true, ...result });
+    } catch (error) {
+      const status = error.statusCode || error.status || 500;
+      return res.status(status).json({ success: false, error: error.message });
+    }
+  }
+);
+
+/**
  * GET /api/farms/:farmId/events/stream
  * Real-time authenticated SSE push stream for mobile/web apps (valve_ack, device_event, safety_incident).
  */
