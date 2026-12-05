@@ -39,13 +39,35 @@
 #if TEST_PHASE == 0
   #define RELAY_PIN        2
   #define RELAY_ACTIVE_LOW false
+  #define DUAL_RELAY_LATCH 0
 #elif TEST_PHASE == 1
   #define RELAY_PIN        13
   #define RELAY_ACTIVE_LOW false
+  #define DUAL_RELAY_LATCH 0
 #else
-  #define RELAY_PIN        13
+  // Bi-stable latching solenoid valve: a single relay can only switch power
+  // on/off in one direction, but a latching valve needs a brief reverse-
+  // polarity pulse to CLOSE and a forward pulse to OPEN - it has no
+  // "continuously powered" state at all (that's the whole point of a
+  // latching/impulse valve: near-zero holding current). This needs two
+  // relay channels, each wired so energizing it routes +12V to one
+  // solenoid terminal while the other sits at GND - see the wiring
+  // reference at the bottom of this file for the full diagram.
+  #define RELAY_OPEN_PIN   13   // existing wiring - energize to pulse OPEN
+  #define RELAY_CLOSE_PIN  23   // new second channel - energize to pulse CLOSE
   #define RELAY_ACTIVE_LOW true
+  #define DUAL_RELAY_LATCH 1
 #endif
+
+// How long to energize a relay channel per actuation pulse before dropping
+// back to the zero-current idle state. Tune to whatever your specific
+// solenoid's datasheet calls for; 1.5s is a safe default within the
+// "1-2 seconds" most latching irrigation solenoids are happy with.
+static const unsigned long LATCH_PULSE_MS = 1500UL;
+// Both relays are forced OFF and held for this long before a new pulse
+// starts, guaranteeing break-before-make - the two channels are never
+// energized at the same time, even for a moment during a direction change.
+static const unsigned long LATCH_DEADTIME_MS = 30UL;
 
 #define OLED_SCL_PIN        22
 #define OLED_SDA_PIN        21
@@ -123,6 +145,35 @@ size_t gSeenCmdHead = 0;
 // ----------------------------------------------------------------------------
 // Helpers: Relay, OLED, Clock & Deduplication
 // ----------------------------------------------------------------------------
+#if DUAL_RELAY_LATCH
+void setRelayEnergized(int pin, bool energized) {
+  digitalWrite(pin, (energized == RELAY_ACTIVE_LOW) ? LOW : HIGH);
+}
+
+// Pulses exactly one relay channel for LATCH_PULSE_MS, then returns both
+// channels to the de-energized (zero-current) idle state. This blocks the
+// main loop for the pulse duration - acceptable here since it's a short,
+// infrequent, physically-necessary wait (the solenoid genuinely needs that
+// long to latch), well under the 5s WS heartbeat timeout.
+void applyRelayHardware(bool openValve) {
+  gValveOpen = openValve;
+
+  // Break-before-make: guarantee neither channel is energized before the
+  // new pulse starts, so the two directions are never both live at once.
+  setRelayEnergized(RELAY_OPEN_PIN, false);
+  setRelayEnergized(RELAY_CLOSE_PIN, false);
+  delay(LATCH_DEADTIME_MS);
+
+  int pulsePin = openValve ? RELAY_OPEN_PIN : RELAY_CLOSE_PIN;
+  setRelayEnergized(pulsePin, true);
+  delay(LATCH_PULSE_MS);
+  setRelayEnergized(pulsePin, false);
+
+  if (openValve) {
+    gValveOpenedAtMs = millis();
+  }
+}
+#else
 void applyRelayHardware(bool openValve) {
   gValveOpen = openValve;
   if (RELAY_ACTIVE_LOW) {
@@ -134,6 +185,7 @@ void applyRelayHardware(bool openValve) {
     gValveOpenedAtMs = millis();
   }
 }
+#endif
 
 const char* currentRelayStateStr() {
   return gValveOpen ? "ON" : "OFF";
@@ -624,8 +676,16 @@ void setup() {
   setenv("TZ", "UTC0", 1);
   tzset();
 
+#if DUAL_RELAY_LATCH
+  pinMode(RELAY_OPEN_PIN, OUTPUT);
+  pinMode(RELAY_CLOSE_PIN, OUTPUT);
+  setRelayEnergized(RELAY_OPEN_PIN, false);
+  setRelayEnergized(RELAY_CLOSE_PIN, false);
+  gValveOpen = false; // Fail-safe: assume CLOSED at cold boot, no pulse sent (avoids a surprise actuation on every reboot)
+#else
   pinMode(RELAY_PIN, OUTPUT);
   applyRelayHardware(false); // Fail-safe OFF at cold boot
+#endif
 
   pinMode(BUTTON_FACTORY_PIN, INPUT_PULLUP);
   u8x8.begin();
