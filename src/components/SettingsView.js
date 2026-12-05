@@ -289,7 +289,7 @@ export function createSettingsView({
               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
           }"
         >
-          <span>${glareModeActive ? 'ACTIVE ☀️' : t('valve_on')}</span>
+          <span>${glareModeActive ? t('status_active', 'ACTIVE') : t('status_off', 'OFF')}</span>
         </button>
       </div>
 

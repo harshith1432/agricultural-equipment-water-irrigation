@@ -153,7 +153,7 @@ export function createIrrigationManagementView({
               <span class="text-base sm:text-lg font-black text-white font-mono leading-none">${telemetry.totalLitersDeliveredAllTime.toFixed(0)}</span>
               <span class="text-[8.5px] sm:text-[9px] text-emerald-300 font-bold leading-tight mt-0.5 break-words whitespace-normal">${t('liters', 'L')}</span>
             </div>
-            <span class="text-[8px] sm:text-[8.5px] text-emerald-300/90 mt-1 break-words whitespace-normal leading-none font-mono">${t('latching_12v', '±12V Latch')}</span>
+            <span class="text-[8px] sm:text-[8.5px] text-emerald-300/90 mt-1 break-words whitespace-normal leading-none font-mono">${t('latching_12v', 'Holds Position')}</span>
           </div>
 
           <div class="bg-white/10 rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between min-w-0">
@@ -167,7 +167,7 @@ export function createIrrigationManagementView({
         </div>
       </div>
 
-      <!-- Active ±12V Solenoid Latch Pulse Banner -->
+      <!-- Active valve change banner -->
       ${activePulseAnimation ? `
         <div class="p-3.5 rounded-2xl border flex items-center justify-between shadow-sm animate-fadeIn ${
           activePulseAnimation.action === 'OPEN'
@@ -175,18 +175,18 @@ export function createIrrigationManagementView({
             : 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 text-amber-900 dark:text-amber-200'
         }">
           <div class="flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-xl flex items-center justify-center font-bold text-xs font-mono shadow-sm ${
+            <div class="w-8 h-8 rounded-xl flex items-center justify-center shadow-sm ${
               activePulseAnimation.action === 'OPEN' ? 'bg-[#0E5431] text-white animate-pulse' : 'bg-amber-600 text-white animate-pulse'
             }">
-              ${escapeHtml(activePulseAnimation.voltage)}
+              ${icon(activePulseAnimation.action === 'OPEN' ? 'droplet' : 'pause', 'w-4 h-4')}
             </div>
             <div>
-              <div class="text-xs font-bold font-mono">
-                ${activePulseAnimation.action === 'OPEN' 
-                  ? t('pulse_actuated_gate_open', '+12V Pulse (50ms) Actuated Gate {gate} to OPEN').replace('{gate}', escapeHtml(activePulseAnimation.gateId)) 
-                  : t('pulse_actuated_gate_close', '-12V Reverse Pulse (50ms) De-energized Gate {gate} to CLOSED').replace('{gate}', escapeHtml(activePulseAnimation.gateId))}
+              <div class="text-xs font-bold">
+                ${activePulseAnimation.action === 'OPEN'
+                  ? t('pulse_actuated_gate_open', 'Zone {gate} is now OPEN').replace('{gate}', escapeHtml(activePulseAnimation.gateId))
+                  : t('pulse_actuated_gate_close', 'Zone {gate} is now CLOSED').replace('{gate}', escapeHtml(activePulseAnimation.gateId))}
               </div>
-              <p class="text-[10px] opacity-80">${t('bistable_zero_current', 'Bi-stable latching coil engaged. Zero holding current draw.')}</p>
+              <p class="text-[10px] opacity-80">${t('bistable_zero_current', 'Valve holds its position without using power.')}</p>
             </div>
           </div>
           <span class="w-2.5 h-2.5 rounded-full ${activePulseAnimation.action === 'OPEN' ? 'bg-emerald-500 animate-ping' : 'bg-amber-500 animate-ping'}"></span>
@@ -261,7 +261,7 @@ export function createIrrigationManagementView({
               ${icon('layers', 'w-4 h-4 text-[#0E5431]')}
               <span>${t('dynamic_solenoids', 'Dynamic Hydraulic Solenoids')}</span>
             </h3>
-            <p class="text-[11px] text-slate-500">${t('bistable_latching_desc', 'Bi-stable latching coils with zero holding current')}</p>
+            <p class="text-[11px] text-slate-500">${t('bistable_latching_desc', 'No power needed to hold the valve open')}</p>
           </div>
 
           <button 
@@ -450,7 +450,7 @@ export function createIrrigationManagementView({
             ${icon('droplet', 'w-6 h-6')}
           </div>
           <h3 class="text-sm font-bold text-slate-900 dark:text-white">Drip Irrigation Hub</h3>
-          <p class="text-xs text-slate-500">Telemetry synced with 6 hydraulic latching valves.</p>
+          <p class="text-xs text-slate-500">Something went wrong loading your valves.</p>
           <button type="button" id="btn-irrigation-recovery-retry" class="px-4 py-2 rounded-full bg-[#0E5431] text-white text-xs font-bold">
             Refresh Valves
           </button>
@@ -608,11 +608,10 @@ export function createIrrigationManagementView({
           safetyAlertMessage = null;
         }
 
-        // Trigger visible ±12V pulse animation
+        // Trigger visible valve-change animation
         activePulseAnimation = {
           gateId: gateId || 'G',
-          action,
-          voltage: action === 'OPEN' ? '+12V' : '-12V'
+          action
         };
 
         // Transition to PENDING immediately; wait for real hardware/backend ACK rather than faking confirmation

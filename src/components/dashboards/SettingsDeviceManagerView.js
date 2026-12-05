@@ -8,7 +8,7 @@
  *       3. Drip Irrigation Multi-Valve Controller
  *       4. SHT4x Temperature & Humidity Sensor
  *   - Connectivity Manager: USB Type-C OTG, Bluetooth BLE, Wi-Fi Cloud API endpoint
- *   - Agronomic preferences: Language, Theme, Simulation toggle
+ *   - Agronomic preferences: Language, Theme
  */
 
 import { icon } from '../../utils/icons.js';
@@ -21,7 +21,6 @@ import { tempHumiditySensorUSB } from '../../hardware/tempHumiditySensorUSB.js';
 
 export function createSettingsDeviceManagerView({
   currentUser = null,
-  onOpenSimModal,
   onThemeChange,
   currentTheme = 'creamy-agri'
 }) {
@@ -155,27 +154,6 @@ export function createSettingsDeviceManagerView({
           `).join('')}
         </div>
       </div>
-
-      <!-- 4. Diagnostic Telemetry Simulator -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
-        <div class="flex items-center justify-between">
-          <div>
-            <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              ${icon('refresh', 'w-4 h-4 text-[#0E5431]')}
-              <span>${t('menu_telemetry_sim')}</span>
-            </h3>
-            <p class="text-[10px] text-slate-500">Inject heatwave, rain, and overpressure chaos</p>
-          </div>
-
-          <button 
-            type="button" 
-            id="btn-open-sim"
-            class="px-3.5 py-1.5 rounded-full bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold transition shadow-sm"
-          >
-            ${t('menu_telemetry_sim')}
-          </button>
-        </div>
-      </div>
     `;
 
     attachEvents();
@@ -207,11 +185,6 @@ export function createSettingsDeviceManagerView({
           render();
         }
       });
-    });
-
-    // Open Simulator Modal
-    container.querySelector('#btn-open-sim')?.addEventListener('click', () => {
-      if (onOpenSimModal) onOpenSimModal();
     });
   }
 
