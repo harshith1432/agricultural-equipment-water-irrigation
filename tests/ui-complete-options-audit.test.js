@@ -855,7 +855,7 @@ export function registerUICompleteOptionsAuditTests() {
   });
 
   describe('UI Option Audit - Modal 7: Soil 3-Dots Settings Modal', () => {
-    it('opens 3-dots settings modal, inspects RS485 specs, switches mode, and closes cleanly', () => {
+    it('opens 3-dots settings modal, shows auto-detection banner and Connect USB-C, and closes cleanly', () => {
       const soilView = createSoilAnalysisView({ plot: mockPlots[0] });
       const modal = soilView.querySelector('#soil-settings-modal');
       expect(Boolean(modal)).toBe(true);
@@ -870,17 +870,12 @@ export function registerUICompleteOptionsAuditTests() {
       expect(openedModal.classList.contains('hidden')).toBe(false);
       assertNoCorruptText(openedModal, 'Soil 3-Dots Settings Modal');
 
-      // 2. Verify specifications text
-      expect(openedModal.textContent).toContain('Modbus RTU RS485');
-      expect(openedModal.textContent).toContain('9600 bps');
+      // 2. Verify the plain-language auto-detection banner and connect action
+      expect(openedModal.textContent).toContain('Auto-Detection Active');
+      const connectBtn = openedModal.querySelector('#btn-connect-usb-real');
+      expect(Boolean(connectBtn)).toBe(true);
 
-      // 3. Switch connection mode override via buttons
-      const modeBtns = openedModal.querySelectorAll('.soil-mode-btn');
-      expect(modeBtns.length).toBe(3);
-      modeBtns[1].click(); // Bluetooth
-      expect(labartSoilSensorUSB.connectionMode).toBe(SOIL_MODES.BLUETOOTH_BLE);
-
-      // 4. Close via Confirm/Done button
+      // 3. Close via Close button
       const confirmBtn = openedModal.querySelector('#confirm-settings-btn');
       expect(Boolean(confirmBtn)).toBe(true);
       confirmBtn.click();

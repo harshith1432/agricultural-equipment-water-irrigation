@@ -209,22 +209,6 @@ export function createSoilAnalysisView({
     }
   }
 
-  function handleModeChange(mode) {
-    connectionMode = mode;
-    labartSoilSensorUSB.setConnectionMode(mode);
-
-    if (mode === CONNECTION_MODES.WIFI_CLOUD) {
-      if (pollingIntervalId) clearInterval(pollingIntervalId);
-      pollingIntervalId = setInterval(loadReading, 4000);
-    } else {
-      if (pollingIntervalId) {
-        clearInterval(pollingIntervalId);
-        pollingIntervalId = null;
-      }
-    }
-    loadReading();
-  }
-
   // Listen to auto-connected hardware events (USB plug-in or Bluetooth connection)
   const unsubs = [];
   if (typeof labartSoilSensorUSB.on === 'function') {
@@ -561,11 +545,11 @@ export function createSoilAnalysisView({
 
         <!-- 5. Subtle Settings Modal (Opened via 3-dots in header) -->
         <div id="soil-settings-modal" class="${isSettingsOpen ? '' : 'hidden'} fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+          <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full max-h-[85vh] overflow-y-auto shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
             <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
               <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                 ${icon('settings', 'w-4 h-4 text-[#0E5431]')}
-                <span>${t('soil_hardware_settings', 'Soil Sensor Hardware Settings')}</span>
+                <span>${t('soil_hardware_settings', 'Soil Sensor Settings')}</span>
               </h3>
               <button type="button" id="close-settings-modal" class="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
                 ${icon('x', 'w-4 h-4')}
@@ -599,85 +583,12 @@ export function createSoilAnalysisView({
               <span>${t('connect_usb_c_btn', 'Connect USB-C')}</span>
             </button>
 
-            <!-- Manual Override Interface (Compact options if needed) -->
-            <div class="space-y-1.5">
-              <span class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('manual_interface_override', 'Manual Interface Override:')}</span>
-              <div class="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl">
-                <button 
-                  type="button" 
-                  data-mode="${CONNECTION_MODES.USB_TYPE_C}"
-                  class="soil-mode-btn py-1.5 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition ${
-                    connectionMode === CONNECTION_MODES.USB_TYPE_C 
-                      ? 'bg-[#0E5431] text-white shadow-sm' 
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                  }"
-                >
-                  ${icon('usb', 'w-3.5 h-3.5')}
-                  <span class="text-[10px]">${t('mode_usb')}</span>
-                </button>
-
-                <button 
-                  type="button" 
-                  data-mode="${CONNECTION_MODES.BLUETOOTH_BLE}"
-                  class="soil-mode-btn py-1.5 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition ${
-                    connectionMode === CONNECTION_MODES.BLUETOOTH_BLE 
-                      ? 'bg-[#0E5431] text-white shadow-sm' 
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                  }"
-                >
-                  ${icon('bluetooth', 'w-3.5 h-3.5')}
-                  <span class="text-[10px]">${t('bluetooth')}</span>
-                </button>
-
-                <button 
-                  type="button" 
-                  data-mode="${CONNECTION_MODES.WIFI_CLOUD}"
-                  class="soil-mode-btn py-1.5 px-1 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 transition ${
-                    connectionMode === CONNECTION_MODES.WIFI_CLOUD 
-                      ? 'bg-[#0E5431] text-white shadow-sm' 
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                  }"
-                >
-                  ${icon('wifi', 'w-3.5 h-3.5')}
-                  <span class="text-[10px]">${t('cloud_ingest', 'Cloud Ingest')}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Hardware Specifications -->
-            <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 text-xs space-y-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-              <div class="flex justify-between">
-                <span>${t('protocol_label', 'Protocol:')}</span>
-                <span class="font-bold text-slate-800 dark:text-white">Modbus RTU RS485</span>
-              </div>
-              <div class="flex justify-between items-center">
-                <span>${t('baud_rate_label', 'Baud Rate:')}</span>
-                <select id="soil-baud-select" class="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-[11px] font-bold text-slate-800 dark:text-white px-1.5 py-0.5">
-                  <option value="auto" ${!labartSoilSensorUSB.preferredBaud ? 'selected' : ''}>${t('baud_auto', 'Auto (9600/4800)')}</option>
-                  <option value="9600" ${labartSoilSensorUSB.preferredBaud === 9600 ? 'selected' : ''}>9600 bps</option>
-                  <option value="4800" ${labartSoilSensorUSB.preferredBaud === 4800 ? 'selected' : ''}>4800 bps</option>
-                </select>
-              </div>
-              <div class="flex justify-between">
-                <span>${t('probe_label', 'Probe:')}</span>
-                <span class="font-bold text-slate-800 dark:text-white">${t('probe_material', '5-Prong 316L Steel')}</span>
-              </div>
-            </div>
-
-            <!-- Raw Modbus Frame Diagnostic -->
-            <div class="space-y-1">
-              <span class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('raw_modbus_frame_label', 'Raw Modbus Frame (RX Hex):')}</span>
-              <div class="p-2.5 rounded-xl bg-slate-900 text-emerald-300 font-mono text-[10px] break-all min-h-[2.5rem]">
-                ${currentReading?.modbusFrameHex ? currentReading.modbusFrameHex : t('no_frame_yet', 'No frame captured yet - take a reading first.')}
-              </div>
-            </div>
-
-            <button 
-              type="button" 
+            <button
+              type="button"
               id="confirm-settings-btn"
-              class="w-full py-2.5 rounded-full bg-[#0E5431] text-white text-xs font-bold hover:bg-[#083820] transition active:scale-95 shadow-sm"
+              class="w-full py-2.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold hover:bg-slate-200 transition active:scale-95"
             >
-              ${t('apply_and_close', 'Apply & Close')}
+              ${t('dialog_close', 'Close')}
             </button>
           </div>
         </div>
@@ -731,20 +642,6 @@ export function createSoilAnalysisView({
     container.querySelector('#confirm-settings-btn')?.addEventListener('click', () => {
       isSettingsOpen = false;
       render();
-    });
-
-    // Mode Switcher Buttons inside Settings Modal
-    container.querySelectorAll('.soil-mode-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-mode');
-        if (mode) handleModeChange(mode);
-      });
-    });
-
-    // Baud Rate Override (auto-probe vs manual 9600/4800)
-    container.querySelector('#soil-baud-select')?.addEventListener('change', (e) => {
-      const val = e.target.value;
-      labartSoilSensorUSB.preferredBaud = val === 'auto' ? null : Number(val);
     });
 
     // Explicit "Connect USB-C" - fails honestly instead of silently simulating
