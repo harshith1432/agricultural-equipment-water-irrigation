@@ -1137,7 +1137,7 @@ export function createSpectroscopyAnalysisView({
              renderHardwareDiagnosticsScreen() for a future entry point, but
              there is currently no UI control to reach it. -->
         <!-- SYNC STATUS: compact single-line bar (was a large multi-metric card) -->
-        <div id="spectral-sync-metrics-widget" class="bg-white dark:bg-slate-900 rounded-2xl px-4 py-2.5 shadow-sm border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+        <div id="spectral-sync-metrics-widget" class="bg-white dark:bg-slate-900 rounded-2xl px-4 py-2.5 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-xs">
           <div class="flex items-center gap-2 min-w-0">
             <span id="sync-network-status-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${spectralSyncEngine.isOnline() ? 'bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788]' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'}">
               <span class="w-1.5 h-1.5 rounded-full ${spectralSyncEngine.isOnline() ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
@@ -1152,36 +1152,36 @@ export function createSpectroscopyAnalysisView({
             <span id="metric-sync-failed" class="hidden">${syncMetrics.syncFailed}</span>
             <span id="metric-last-sync" class="hidden">${syncMetrics.lastSyncTimestamp || ''}</span>
           </div>
-          <div class="flex items-center gap-1.5 shrink-0">
+          <div class="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               id="btn-view-all-scans"
-              class="min-h-[32px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              class="min-h-[32px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
               title="View every scan on this phone in a spreadsheet-style table"
             >
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
               <span>View All</span>
             </button>
             <button
               type="button"
               id="btn-export-all-scans-csv"
-              class="min-h-[32px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              class="min-h-[32px] px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
               title="Download every scan on this phone as a spreadsheet (CSV)"
             >
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>Export All (CSV)</span>
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Export CSV</span>
             </button>
             <button
               type="button"
               id="btn-sync-now"
-              class="min-h-[32px] px-3 py-1.5 rounded-lg ${isSyncing ? 'bg-slate-100 dark:bg-slate-800 cursor-wait' : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer'} text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95"
+              class="min-h-[32px] px-3 py-1.5 rounded-lg ${isSyncing ? 'bg-slate-100 dark:bg-slate-800 cursor-wait' : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer'} text-slate-700 dark:text-slate-200 font-bold text-[11px] flex items-center gap-1.5 transition active:scale-95 whitespace-nowrap"
               ${isSyncing ? 'disabled' : ''}
             >
               ${isSyncing ? `
-                <svg class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
+                <svg class="animate-spin w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
                 <span>Syncing...</span>
               ` : `
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
+                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
                 <span>Sync</span>
               `}
             </button>

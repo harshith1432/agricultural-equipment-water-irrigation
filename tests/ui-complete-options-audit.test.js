@@ -464,12 +464,6 @@ export function registerUICompleteOptionsAuditTests() {
       expect(Boolean(settingsView)).toBe(true);
       assertNoCorruptText(settingsView, 'Settings');
 
-      // 1. Sunlight Glare Mode Toggle
-      const glareBtn = settingsView.querySelector('#toggle-glare-mode-btn');
-      expect(Boolean(glareBtn)).toBe(true);
-      glareBtn.click();
-      expect(themeChanged).toBe('sunlight');
-
       // 2. Plot target range sliders
       const vwcRange = settingsView.querySelector('#target-vwc-range');
       expect(Boolean(vwcRange)).toBe(true);
@@ -484,12 +478,6 @@ export function registerUICompleteOptionsAuditTests() {
       budgetRange.dispatchEvent({ type: 'input', target: budgetRange });
       const budgetDisplay = settingsView.querySelector('#budget-val-display');
       expect(budgetDisplay.textContent).toBe('3500 L');
-
-      // 3. Bi-Stable Solenoid pulse timing (50ms, 100ms, 250ms)
-      const pulseBtns = settingsView.querySelectorAll('.pulse-timing-btn');
-      expect(pulseBtns.length).toBe(3);
-      pulseBtns[1].click(); // 100ms
-      expect(localStorage.getItem('agrispectra_solenoid_pulse_ms')).toBe('100');
 
       // 4. Regional Audio Language select
       const langSelect = settingsView.querySelector('#settings-language-select');
@@ -946,8 +934,6 @@ export function registerUICompleteOptionsAuditTests() {
     it('interacts with 3-dot overflow drawer, tools, emergency safety dialog, and zone picker', async () => {
       let emergencyStopped = false;
       let calibrationOpened = false;
-      let simModalOpened = false;
-      let governanceOpened = false;
       let cropZoneManagerOpened = false;
       let selectedPlot = null;
       let changedTheme = null;
@@ -958,8 +944,6 @@ export function registerUICompleteOptionsAuditTests() {
         onSelectPlot: (pId) => { selectedPlot = pId; },
         onEmergencyStop: () => { emergencyStopped = true; },
         onOpenCalibration: () => { calibrationOpened = true; },
-        onOpenSimModal: () => { simModalOpened = true; },
-        onOpenEnterpriseAdmin: () => { governanceOpened = true; },
         onOpenCropZoneManager: () => { cropZoneManagerOpened = true; },
         onThemeChange: (t) => { changedTheme = t; },
         currentTheme: 'creamy-agri',
@@ -1020,12 +1004,6 @@ export function registerUICompleteOptionsAuditTests() {
 
       drawer.querySelector('#menu-btn-calibration')?.click();
       expect(calibrationOpened).toBe(true);
-
-      drawer.querySelector('#menu-btn-telemetry-sim')?.click();
-      expect(simModalOpened).toBe(true);
-
-      drawer.querySelector('#menu-btn-governance')?.click();
-      expect(governanceOpened).toBe(true);
 
       // 6. Test Dedicated Emergency Hydraulic Shutoff & Safety Confirmation Dialog
       const shutoffBtn = drawer.querySelector('#header-emergency-kill-btn');

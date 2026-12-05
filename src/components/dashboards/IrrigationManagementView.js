@@ -409,21 +409,21 @@ export function createIrrigationManagementView({
 
       <!-- 4. Multi-Slot Schedule Builder -->
       <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
-        <div class="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-          <div>
+        <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+          <div class="min-w-0 flex-1">
             <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              ${icon('calendar', 'w-4 h-4 text-[#0E5431]')}
+              ${icon('calendar', 'w-4 h-4 text-[#0E5431] shrink-0')}
               <span>${t('schedules_title')}</span>
             </h3>
-            <p class="text-[11px] text-slate-500">${t('watchdog_desc', 'Autonomous hardware watchdog closes valves on timer expiry')}</p>
+            <p class="text-[11px] text-slate-500">${t('watchdog_desc', 'Automatically closes the valve when its scheduled time is up')}</p>
           </div>
 
-          <button 
-            type="button" 
+          <button
+            type="button"
             id="btn-add-schedule"
-            class="px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-[#0E5431] dark:text-emerald-300 text-xs font-bold flex items-center gap-1 transition border border-emerald-600/20"
+            class="px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-[#0E5431] dark:text-emerald-300 text-xs font-bold flex items-center gap-1 transition border border-emerald-600/20 shrink-0 whitespace-nowrap"
           >
-            ${icon('plus', 'w-3.5 h-3.5')}
+            ${icon('plus', 'w-3.5 h-3.5 shrink-0')}
             <span>${t('schedule_add')}</span>
           </button>
         </div>

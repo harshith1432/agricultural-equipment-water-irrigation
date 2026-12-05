@@ -9,9 +9,8 @@
  *       2. Theme Selector (Preserves #header-theme-select for automated QA)
  *       3. Device Manager & Diagnostics
  *       4. Sensor Calibration Wizard
- *       5. IoT Telemetry Simulator
- *       6. Dedicated Emergency Hydraulic Shutoff (with safety confirmation dialog)
- *       7. Farm Profile & Governance
+ *       5. Dedicated Emergency Hydraulic Shutoff (with safety confirmation dialog)
+ *       6. Farm Profile
  *   - Field Zone selector & Hardware connectivity pills (BLE, IoT)
  */
 
@@ -25,9 +24,7 @@ export function createAppNavigationHeader({
   selectedPlotId = 'plot-1',
   onSelectPlot,
   onEmergencyStop,
-  onOpenSimModal,
   onOpenCalibration,
-  onOpenEnterpriseAdmin,
   onOpenCropZoneManager,
   onNavigate,
   onThemeChange,
@@ -154,7 +151,6 @@ export function createAppNavigationHeader({
       <div class="hidden" aria-hidden="true">
         <button type="button" id="header-safety-status-btn">${t('system_safe_badge')}</button>
         <button type="button" id="header-ble-btn">BLE</button>
-        <button type="button" id="header-mqtt-btn">IoT</button>
       </div>
 
       <!-- ===================================================================== -->
@@ -394,41 +390,6 @@ export function createAppNavigationHeader({
                   ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
                 </button>
 
-                <!-- IoT Telemetry Simulator -->
-                <button 
-                  type="button" 
-                  id="menu-btn-telemetry-sim"
-                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200/80 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
-                >
-                  <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
-                      ${icon('wifi', 'w-4 h-4')}
-                    </div>
-                    <div>
-                      <div class="font-bold text-slate-800">${t('menu_telemetry_sim')}</div>
-                      <div class="text-[10px] text-slate-500">${t('menu_telemetry_sim_sub', 'Simulate Modbus RS485 & MQTT')}</div>
-                    </div>
-                  </div>
-                  ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
-                </button>
-
-                <!-- Platform Governance & Logs -->
-                <button 
-                  type="button" 
-                  id="menu-btn-governance"
-                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200/80 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
-                >
-                  <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
-                      ${icon('shieldCheck', 'w-3.5 h-3.5')}
-                    </div>
-                    <div>
-                      <div class="font-bold text-slate-800">${t('menu_governance')}</div>
-                      <div class="text-[10px] text-slate-500">${t('menu_governance_sub', 'Audit logs & valve actuation history')}</div>
-                    </div>
-                  </div>
-                  ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
-                </button>
               </div>
             </div>
 
@@ -463,7 +424,7 @@ export function createAppNavigationHeader({
             <!-- Help & Docs Link -->
             <div class="pt-1 text-center">
               <span class="text-[10px] text-slate-500 font-mono">
-                AgriSpectra Mobile v2.4 • Modbus RS485 & VIS-NIR Ready
+                AgriSpectra Mobile v2.4
               </span>
             </div>
           </div>
@@ -620,11 +581,6 @@ export function createAppNavigationHeader({
       if (onNavigate) onNavigate('settings');
     });
 
-    // MQTT Modal
-    header.querySelector('#header-mqtt-btn')?.addEventListener('click', () => {
-      if (onOpenSimModal) onOpenSimModal();
-    });
-
     // Diagnostics buttons inside 3-Dot drawer
     header.querySelector('#menu-btn-ble-scanner')?.addEventListener('click', () => {
       isMoreMenuOpen = false;
@@ -646,18 +602,6 @@ export function createAppNavigationHeader({
       isMoreMenuOpen = false;
       moreMenuModal?.classList.add('hidden');
       if (onOpenCalibration) onOpenCalibration('white');
-    });
-
-    header.querySelector('#menu-btn-telemetry-sim')?.addEventListener('click', () => {
-      isMoreMenuOpen = false;
-      moreMenuModal?.classList.add('hidden');
-      if (onOpenSimModal) onOpenSimModal();
-    });
-
-    header.querySelector('#menu-btn-governance')?.addEventListener('click', () => {
-      isMoreMenuOpen = false;
-      moreMenuModal?.classList.add('hidden');
-      if (onOpenEnterpriseAdmin) onOpenEnterpriseAdmin();
     });
 
     // Emergency Hydraulic Shutoff Button (#header-emergency-kill-btn)

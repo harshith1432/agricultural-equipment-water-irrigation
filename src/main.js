@@ -378,9 +378,7 @@ class AgriSpectraApp {
         onActuateValve: (params) => this.handleActuateValve(params),
         onOpenCalibration: (type) => this.openCalibrationModal(type),
         onEmergencyStop: () => this.handleEmergencyStop(),
-        onOpenSimModal: () => this.openTelemetrySimModal(),
         onOpenCropZoneManager: (tab) => this.openCropZoneManagerModal(tab),
-        onOpenEnterpriseAdmin: () => this.openEnterpriseAdminModal(),
         onOpenAuthModal: () => this.openAuthModal(),
         onReplayOnboarding: () => this.showOnboarding(),
         onSignOut: () => {

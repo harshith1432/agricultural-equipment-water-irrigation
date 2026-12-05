@@ -266,8 +266,8 @@ export function registerMobileLifecycleTests() {
     });
   });
 
-  describe('SettingsView: Agronomic Preferences & Glare Mode', () => {
-    it('instantiates SettingsView with pulse timing, targets, and glare toggle', () => {
+  describe('SettingsView: Agronomic Preferences', () => {
+    it('instantiates SettingsView with farm targets and offline cache controls', () => {
       const view = createSettingsView({
         currentUser: { displayName: 'Carlos Mendoza', role: 'Farm Owner', email: 'carlos@valleyfarms.com' },
         currentTheme: 'creamy-agri'
@@ -277,9 +277,7 @@ export function registerMobileLifecycleTests() {
       const text = view.textContent;
       expect(text).toContain('Carlos Mendoza');
       expect(text).toContain('Farm Owner');
-      expect(text).toContain('Glare Mode');
       expect(text).toContain('Farm Plot Agronomic Targets');
-      expect(text).toContain('Solenoid');
       expect(text).toContain('Cache');
     });
   });

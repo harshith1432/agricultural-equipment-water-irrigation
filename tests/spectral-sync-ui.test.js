@@ -434,11 +434,11 @@ export function registerSpectralSyncUITests() {
       expect(ttsBtns.length).toBe(5);
     });
 
-    it('exposes a single "Export All (CSV)" button for downloading every locally stored scan', () => {
+    it('exposes a single "Export CSV" button for downloading every locally stored scan', () => {
       const view = createSpectroscopyAnalysisView();
       const exportBtn = view.querySelector('#btn-export-all-scans-csv');
       expect(exportBtn).toBeDefined();
-      expect(exportBtn.textContent).toContain('Export All');
+      expect(exportBtn.textContent).toContain('Export CSV');
     });
 
     it('shows a plain-language "leaf scan pending" message when no scan has been captured yet', () => {

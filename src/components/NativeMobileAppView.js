@@ -36,8 +36,6 @@ export function createNativeMobileAppView({
   onActuateValve,
   onOpenCalibration,
   onEmergencyStop,
-  onOpenSimModal,
-  onOpenEnterpriseAdmin,
   onOpenCropZoneManager,
   currentUser = null,
   initialTab = 'dashboard',
@@ -87,9 +85,7 @@ export function createNativeMobileAppView({
       renderActiveScreen({ resetScroll: false });
     },
     onEmergencyStop,
-    onOpenSimModal,
     onOpenCalibration,
-    onOpenEnterpriseAdmin,
     onOpenCropZoneManager,
     onNavigate: (targetView) => {
       activeTab = TAB_ALIASES[targetView] || targetView;
@@ -303,7 +299,6 @@ export function createNativeMobileAppView({
           onSignOut,
           onOpenAuthModal,
           onReplayOnboarding,
-          onOpenSimModal,
           onOpenCalibration
         });
 
