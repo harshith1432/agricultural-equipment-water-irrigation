@@ -267,7 +267,7 @@ export function registerMobileLifecycleTests() {
   });
 
   describe('SettingsView: Agronomic Preferences', () => {
-    it('instantiates SettingsView with farm targets and offline cache controls', () => {
+    it('instantiates SettingsView with location toggle and offline cache controls', () => {
       const view = createSettingsView({
         currentUser: { displayName: 'Carlos Mendoza', role: 'Farm Owner', email: 'carlos@valleyfarms.com' },
         currentTheme: 'creamy-agri'
@@ -277,7 +277,7 @@ export function registerMobileLifecycleTests() {
       const text = view.textContent;
       expect(text).toContain('Carlos Mendoza');
       expect(text).toContain('Farm Owner');
-      expect(text).toContain('Farm Plot Agronomic Targets');
+      expect(Boolean(view.querySelector('#btn-toggle-location'))).toBe(true);
       expect(text).toContain('Cache');
     });
   });

@@ -6,29 +6,23 @@
  *   - Reassuring "System Safe" status badge (replaces alarming red KILL button)
  *   - 3-Dot Overflow Menu button (#header-more-menu-btn) opening the Feature Center:
  *       1. Language Selector (English, ಕನ್ನಡ, हिन्दी, తెలుగు, தமிழ், മലയാളം, मराठी, Español)
- *       2. Theme Selector (Preserves #header-theme-select for automated QA)
- *       3. Device Manager & Diagnostics
- *       4. Sensor Calibration Wizard
- *       5. Dedicated Emergency Hydraulic Shutoff (with safety confirmation dialog)
- *       6. Farm Profile
- *   - Field Zone selector & Hardware connectivity pills (BLE, IoT)
+ *       2. Device Manager & Diagnostics
+ *       3. Sensor Calibration Wizard
+ *       4. Dedicated Emergency Hydraulic Shutoff (with safety confirmation dialog)
+ *       5. Farm Profile
  */
 
 import { icon } from '../utils/icons.js';
-import { t, getLocale, setLocale, SUPPORTED_LOCALES, onLocaleChange, getCropName } from '../utils/i18n.js';
+import { t, getLocale, setLocale, SUPPORTED_LOCALES, onLocaleChange } from '../utils/i18n.js';
 import { createBluetoothDevicePickerModal } from './BluetoothDevicePickerModal.js';
 import { leafClipDevice } from '../hardware/webBluetoothLeafClip.js';
 
 export function createAppNavigationHeader({
   plots = [],
-  selectedPlotId = 'plot-1',
-  onSelectPlot,
   onEmergencyStop,
   onOpenCalibration,
   onOpenCropZoneManager,
   onNavigate,
-  onThemeChange,
-  currentTheme = 'creamy-agri',
   bleState = { connected: false },
   mqttState = { running: true },
   currentUser = null,
@@ -42,20 +36,6 @@ export function createAppNavigationHeader({
   }
 
   let activePlots = Array.isArray(plots) ? plots : [];
-  let currentSelectedPlotId = selectedPlotId;
-
-  function resolveCurrentPlot() {
-    // No fabricated placeholder zone - a farmer with zero real plots sees an
-    // honest "no zones yet" label instead of an invented crop/zone name.
-    return activePlots.find(p => p.id === currentSelectedPlotId) || activePlots[0] || {
-      id: null,
-      plotNumber: null,
-      name: '',
-      crop: null
-    };
-  }
-
-  let currentPlot = resolveCurrentPlot();
 
   let isMoreMenuOpen = false;
   let isConfirmShutoffOpen = false;
@@ -83,7 +63,6 @@ export function createAppNavigationHeader({
   }
 
   function render() {
-    currentPlot = resolveCurrentPlot();
     const locale = getLocale();
     const activeLocale = SUPPORTED_LOCALES.find(l => l.code === locale) || SUPPORTED_LOCALES[0];
 
@@ -238,88 +217,6 @@ export function createAppNavigationHeader({
                     ${l.code === locale ? icon('check', 'w-3.5 h-3.5 text-[#0E5431] flex-shrink-0') : ''}
                   </button>
                 `).join('')}
-              </div>
-            </div>
-
-            <!-- Section 3: Theme Selector (Preserves #header-theme-select for automated QA) -->
-            <div class="space-y-1.5 pt-1 border-t border-slate-200/80">
-              <label for="header-theme-select" class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                ${icon('sparkles', 'w-3.5 h-3.5 text-[#0E5431]')}
-                <span>${t('menu_theme')}</span>
-              </label>
-              <div class="relative">
-                <select 
-                  id="header-theme-select" 
-                  class="w-full min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-800 shadow-sm pr-8 focus:outline-none focus:ring-2 focus:ring-[#0E5431] cursor-pointer"
-                  title="Select Theme"
-                >
-                  <option value="creamy-agri" class="text-slate-900" ${currentTheme === 'creamy-agri' ? 'selected' : ''}>${t('theme_creamy_agri', 'Forest Cream (Agricultural Default)')}</option>
-                  <option value="lush-emerald" class="text-slate-900" ${currentTheme === 'lush-emerald' ? 'selected' : ''}>${t('theme_lush_emerald', 'Lush Emerald (High Contrast Green)')}</option>
-                  <option value="sunlight" class="text-slate-900" ${currentTheme === 'sunlight' ? 'selected' : ''}>${t('theme_sunlight', 'Sunlight Gold (Outdoor High Ambient)')}</option>
-                  <option value="dark-soil" class="text-slate-900" ${currentTheme === 'dark-soil' ? 'selected' : ''}>${t('theme_dark_soil', 'Dark Soil (Night Low-Luminance)')}</option>
-                </select>
-                <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-slate-400">
-                  ${icon('chevronDown', 'w-3.5 h-3.5')}
-                </div>
-              </div>
-            </div>
-
-            <!-- Section 3b: Active Field Zone Selector (Relocated from Top Header to Drawer) -->
-            <div class="space-y-1.5 pt-1 border-t border-slate-200/80">
-              <div class="flex items-center justify-between">
-                <label class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  ${icon('mapPin', 'w-3.5 h-3.5 text-[#0E5431]')}
-                  <span>${(t('field_zones_active') || 'Field Zones ({count} Active)').replace('{count}', activePlots.length)}</span>
-                </label>
-                <span class="text-[10px] text-emerald-700 font-mono font-semibold">${t('live_db', 'Live DB')}</span>
-              </div>
-
-              <div class="relative" id="zone-picker-wrapper">
-                <button 
-                  type="button" 
-                  id="header-zone-btn"
-                  class="w-full min-h-[40px] px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 shadow-sm flex items-center justify-between transition cursor-pointer"
-                >
-                  <div class="flex items-center gap-2 min-w-0">
-                    ${icon('sprout', 'w-4 h-4 text-[#0E5431] flex-shrink-0')}
-                    <span class="truncate">${currentPlot.id ? `${t('zone_label')} ${currentPlot.plotNumber}: ${currentPlot.crop ? getCropName(currentPlot.crop) : (currentPlot.name || '')}` : t('no_zones_yet', 'No zones yet')}</span>
-                  </div>
-                  ${icon('chevronDown', 'w-3.5 h-3.5 text-slate-400 flex-shrink-0')}
-                </button>
-
-                <!-- Zone Dropdown Menu -->
-                <div id="header-zone-dropdown" class="hidden mt-1.5 w-full rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-50 text-xs">
-                  <div class="max-h-48 overflow-y-auto space-y-0.5 no-scrollbar">
-                    ${activePlots.map(p => `
-                      <button 
-                        type="button" 
-                        data-plot-id="${p.id}"
-                        class="zone-select-option w-full text-left px-2.5 py-2 rounded-xl flex items-center justify-between transition cursor-pointer ${
-                          p.id === currentPlot.id 
-                            ? 'bg-emerald-50 text-[#0E5431] font-bold' 
-                            : 'text-slate-700 hover:bg-slate-50'
-                        }"
-                      >
-                        <div class="flex flex-col min-w-0">
-                          <span class="font-medium truncate">${t('zone_label')} ${p.plotNumber}: ${p.crop ? getCropName(p.crop) : (p.name || '')}</span>
-                          <span class="text-[10px] ${p.id === currentPlot.id ? 'text-emerald-700/80' : 'text-slate-400'} font-mono truncate">${p.name || ''}</span>
-                        </div>
-                        ${p.id === currentPlot.id ? icon('check', 'w-3.5 h-3.5 text-[#0E5431] flex-shrink-0') : ''}
-                      </button>
-                    `).join('')}
-                  </div>
-                  <!-- Manage Zones & Crops Button -->
-                  <div class="pt-1 mt-1 border-t border-slate-200">
-                    <button 
-                      type="button" 
-                      id="header-manage-zones-btn"
-                      class="w-full text-left px-2.5 py-2 rounded-xl flex items-center gap-2 text-[#0E5431] hover:bg-emerald-50 font-semibold transition active:scale-98 cursor-pointer"
-                    >
-                      ${icon('sprout', 'w-3.5 h-3.5 text-[#0E5431] flex-shrink-0')}
-                      <span class="truncate">${t('manage_zones_and_crops', 'Manage Zones & Crops')}</span>
-                    </button>
-                  </div>
-                </div>
               </div>
             </div>
 
@@ -536,46 +433,6 @@ export function createAppNavigationHeader({
       });
     });
 
-    // Theme Select
-    const themeSelect = header.querySelector('#header-theme-select');
-    themeSelect?.addEventListener('change', (e) => {
-      if (onThemeChange) onThemeChange(e.target.value);
-    });
-
-    // Zone Dropdown Toggle
-    const zoneBtn = header.querySelector('#header-zone-btn');
-    const zoneDropdown = header.querySelector('#header-zone-dropdown');
-    zoneBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      zoneDropdown?.classList.toggle('hidden');
-    });
-
-    header.querySelectorAll('.zone-select-option').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const plotId = btn.getAttribute('data-plot-id');
-        if (plotId && onSelectPlot) {
-          currentSelectedPlotId = plotId;
-          onSelectPlot(plotId);
-          currentPlot = activePlots.find(p => p.id === plotId) || currentPlot;
-          zoneDropdown?.classList.add('hidden');
-          render();
-        }
-      });
-    });
-
-    // Manage Zones Button in Dropdown
-    header.querySelector('#header-manage-zones-btn')?.addEventListener('click', () => {
-      zoneDropdown?.classList.add('hidden');
-      if (typeof onOpenCropZoneManager === 'function') onOpenCropZoneManager();
-    });
-
-    // Close dropdown on document click
-    document.addEventListener('click', (e) => {
-      if (!header.querySelector('#zone-picker-wrapper')?.contains(e.target)) {
-        zoneDropdown?.classList.add('hidden');
-      }
-    });
-
     // BLE button -> Device Manager or indicator
     header.querySelector('#header-ble-btn')?.addEventListener('click', () => {
       if (onNavigate) onNavigate('settings');
@@ -640,11 +497,8 @@ export function createAppNavigationHeader({
     render();
   });
 
-  header.updatePlots = function(nextPlots = [], nextSelectedPlotId = currentSelectedPlotId) {
+  header.updatePlots = function(nextPlots = []) {
     activePlots = Array.isArray(nextPlots) ? nextPlots : [];
-    if (nextSelectedPlotId !== undefined) {
-      currentSelectedPlotId = nextSelectedPlotId;
-    }
     if (!isMoreMenuOpen && !isConfirmShutoffOpen) {
       render();
     }

@@ -21,7 +21,7 @@
  *     - Modal 6: Crop Zone Manager Modal (Field Zones vs Crop Catalog tabs, Add Zone form, Edit Zone form, Delete Zone with confirmation alert, Add Custom Crop, Close)
  *     - Modal 7: Soil 3-Dots Settings Modal (Open via 3-dots in Soil tab, auto-detection status, Modbus RS485 specs, manual override USB/BLE/Cloud, Confirm / Done, Close)
  *     - Modal 8: Soil Data History Modal (Open via Data History button in Soil tab, scrollable historical log with temp/pH/EC/NPK, Close)
- *     - Modal 9: AppNavigationHeader 3-Dot Drawer & Zone Dropdown (Open drawer, profile card, 7 language pills, theme selector, Crop Zone Manager launcher, Calibration launcher, Telemetry sim launcher, Governance launcher, Emergency killswitch with safety confirmation dialog, Zone picker dropdown)
+ *     - Modal 9: AppNavigationHeader 3-Dot Drawer (Open drawer, profile card, 7 language pills, Crop Zone Manager launcher, Calibration launcher, Emergency killswitch with safety confirmation dialog)
  *  3. DOM, Layout Bounds & Text Integrity:
  *     - Zero NaN, undefined, or [object Object] corruptions across all elements
  *     - Zero awkward ellipsis truncations like "Leaf S..." or "AI Insi..."
@@ -448,15 +448,13 @@ export function registerUICompleteOptionsAuditTests() {
   });
 
   describe('UI Option Audit - Tab 7: Settings (Settings View & Farm Diagnostics)', () => {
-    it('configures Glare mode, plot sliders, pulse timing, language and logout', async () => {
-      let themeChanged = null;
+    it('configures location toggle, language and logout', async () => {
       let loggedOut = false;
       let replayed = false;
 
       const settingsView = createSettingsView({
         currentUser: { displayName: 'Dave Miller', email: 'dave@agrispectra.io', role: 'Farm Owner' },
         currentTheme: 'creamy-agri',
-        onThemeChange: (t) => { themeChanged = t; },
         onSignOut: () => { loggedOut = true; },
         onReplayOnboarding: () => { replayed = true; }
       });
@@ -464,20 +462,9 @@ export function registerUICompleteOptionsAuditTests() {
       expect(Boolean(settingsView)).toBe(true);
       assertNoCorruptText(settingsView, 'Settings');
 
-      // 2. Plot target range sliders
-      const vwcRange = settingsView.querySelector('#target-vwc-range');
-      expect(Boolean(vwcRange)).toBe(true);
-      vwcRange.value = 26.5;
-      vwcRange.dispatchEvent({ type: 'input', target: vwcRange });
-      const vwcDisplay = settingsView.querySelector('#vwc-val-display');
-      expect(vwcDisplay.textContent).toBe('26.5%');
-
-      const budgetRange = settingsView.querySelector('#water-budget-range');
-      expect(Boolean(budgetRange)).toBe(true);
-      budgetRange.value = 3500;
-      budgetRange.dispatchEvent({ type: 'input', target: budgetRange });
-      const budgetDisplay = settingsView.querySelector('#budget-val-display');
-      expect(budgetDisplay.textContent).toBe('3500 L');
+      // 2. Location on/off toggle
+      const locationBtn = settingsView.querySelector('#btn-toggle-location');
+      expect(Boolean(locationBtn)).toBe(true);
 
       // 4. Regional Audio Language select
       const langSelect = settingsView.querySelector('#settings-language-select');
@@ -931,50 +918,23 @@ export function registerUICompleteOptionsAuditTests() {
   });
 
   describe('UI Option Audit - Modal 9: AppNavigationHeader 3-Dot Drawer & Zone Dropdown', () => {
-    it('interacts with 3-dot overflow drawer, tools, emergency safety dialog, and zone picker', async () => {
+    it('interacts with 3-dot overflow drawer, tools, and emergency safety dialog', async () => {
       let emergencyStopped = false;
       let calibrationOpened = false;
       let cropZoneManagerOpened = false;
-      let selectedPlot = null;
-      let changedTheme = null;
 
       const header = createAppNavigationHeader({
         plots: mockPlots,
-        selectedPlotId: 'plot-1',
-        onSelectPlot: (pId) => { selectedPlot = pId; },
         onEmergencyStop: () => { emergencyStopped = true; },
         onOpenCalibration: () => { calibrationOpened = true; },
         onOpenCropZoneManager: () => { cropZoneManagerOpened = true; },
-        onThemeChange: (t) => { changedTheme = t; },
-        currentTheme: 'creamy-agri',
         currentUser: { displayName: 'Carlos Mendoza', role: 'Farm Owner' }
       });
 
       expect(Boolean(header)).toBe(true);
       assertNoCorruptText(header, 'AppNavigationHeader');
 
-      // 1. Zone Dropdown Picker
-      const zoneBtn = header.querySelector('#header-zone-btn');
-      expect(Boolean(zoneBtn)).toBe(true);
-      zoneBtn.click();
-
-      const zoneDropdown = header.querySelector('#header-zone-dropdown');
-      expect(Boolean(zoneDropdown)).toBe(true);
-      expect(zoneDropdown.classList.contains('hidden')).toBe(false);
-
-      // Select plot 2
-      const plotOptions = header.querySelectorAll('.zone-select-option');
-      expect(plotOptions.length).toBeGreaterThan(1);
-      plotOptions[1].click();
-      expect(selectedPlot).toBe('plot-2');
-
-      // Click Manage Zones & Crops from dropdown
-      const manageZonesBtn = header.querySelector('#header-manage-zones-btn');
-      expect(Boolean(manageZonesBtn)).toBe(true);
-      manageZonesBtn.click();
-      expect(cropZoneManagerOpened).toBe(true);
-
-      // 2. Open 3-Dot Feature Drawer
+      // 1. Open 3-Dot Feature Drawer
       const moreMenuBtn = header.querySelector('#header-more-menu-btn');
       expect(Boolean(moreMenuBtn)).toBe(true);
       moreMenuBtn.click();
@@ -984,21 +944,14 @@ export function registerUICompleteOptionsAuditTests() {
       expect(drawer.classList.contains('hidden')).toBe(false);
       assertNoCorruptText(drawer, 'AppNavigationHeader 3-Dot Drawer');
 
-      // 3. Test Language Pills
+      // 2. Test Language Pills
       const langPills = drawer.querySelectorAll('.menu-lang-pill-btn');
       expect(langPills.length).toBe(SUPPORTED_LOCALES.length);
       langPills.find(p => p.getAttribute('data-lang-code') === 'kn')?.click();
       expect(getLocale()).toBe('kn');
       setLocale('en'); // Restore English
 
-      // 4. Test Theme Select
-      const themeSelect = drawer.querySelector('#header-theme-select');
-      expect(Boolean(themeSelect)).toBe(true);
-      themeSelect.value = 'lush-emerald';
-      themeSelect.dispatchEvent({ type: 'change', target: themeSelect });
-      expect(changedTheme).toBe('lush-emerald');
-
-      // 5. Test Tools Launchers
+      // 3. Test Tools Launchers
       drawer.querySelector('#menu-btn-crop-zone-manager')?.click();
       expect(cropZoneManagerOpened).toBe(true);
 

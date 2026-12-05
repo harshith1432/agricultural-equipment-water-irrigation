@@ -208,23 +208,6 @@ export function registerCropZoneManagerTests() {
   });
 
   describe('UI Entrypoints - AppNavigationHeader & FieldOverviewDashboard Integration', () => {
-    it('renders Manage Zones & Crops button in AppNavigationHeader zone dropdown', () => {
-      const plots = Object.values(mockFirestore.data.plots || {});
-      let openedManager = false;
-
-      const header = createAppNavigationHeader({
-        plots,
-        selectedPlotId: 'plot-1',
-        onOpenCropZoneManager: () => { openedManager = true; }
-      });
-
-      expect(header.innerHTML).toContain('Manage Zones & Crops');
-      const manageBtn = header.querySelector('#header-manage-zones-btn');
-      expect(manageBtn).toBeDefined();
-      manageBtn.click();
-      expect(openedManager).toBe(true);
-    });
-
     it('renders Crops & Field Zones Manager in AppNavigationHeader 3-Dot drawer', () => {
       const plots = Object.values(mockFirestore.data.plots || {});
       let openedManager = false;

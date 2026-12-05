@@ -3,12 +3,12 @@
  * Comprehensive Farm Configuration, Profile Management & Field Preferences
  * Covers:
  *   1. Profile Details & Active Role (Farm Owner / Agronomist / Field Tech)
- *   2. Farm Plot Targets (Moisture VWC % threshold & daily allocation)
+ *   2. Location On/Off Toggle
  *   3. Hydraulic Pipe Burst Safety (Minimum open valves interlock)
  *   4. Offline Cache Flush (Local telemetry buffer reset with safeguard)
  *   5. Audio Language Selector (Voice Readout TTS & UI Localization)
  *   6. Replay Onboarding Guide
- *   7. Log Out & Switch Account
+ *   7. Log Out
  */
 import { icon } from '../utils/icons.js';
 import { authService } from '../firebase/authService.js';
@@ -17,7 +17,6 @@ import { t, onLocaleChange, getLocale, setLocale, SUPPORTED_LOCALES } from '../u
 import { setOnboardingCompleted } from './OnboardingCarousel.js';
 import { irrigationControllerAdapter } from '../hardware/irrigationControllerAdapter.js';
 import { locationService } from '../services/locationService.js';
-import { openGPSPermissionModal } from './GPSPermissionModal.js';
 
 export function createSettingsView({
   currentUser = null,
@@ -32,12 +31,6 @@ export function createSettingsView({
   container.className = "settings-view w-full space-y-4 pb-36 sm:pb-40 text-slate-800 dark:text-slate-100 select-none overflow-x-hidden";
 
   // Persistent settings state
-  let farmTargets = {
-    targetVwcPercent: 24.0,
-    dailyWaterBudgetLiters: 2400,
-    ...getStoredTargets()
-  };
-
   let minOpenValves = irrigationControllerAdapter.getMinOpenValves();
   let bannerMessage = null;
   let isUpdatingGPS = false;
@@ -49,26 +42,17 @@ export function createSettingsView({
     return val;
   }
 
-  function getStoredTargets() {
+  function getLocationOptOut() {
     try {
-      const data = localStorage.getItem('agrispectra_farm_targets');
-      return data ? JSON.parse(data) : {};
+      return localStorage.getItem('agrispectra_location_opt_out') === 'true';
     } catch (e) {
-      return {};
+      return false;
     }
   }
 
-  function saveFarmTargets() {
+  function setLocationOptOut(value) {
     try {
-      localStorage.setItem('agrispectra_farm_targets', JSON.stringify(farmTargets));
-    } catch (e) {}
-
-    // Immediate non-blocking sync to firestoreService & multi-tenant preferences (0ms)
-    try {
-      const user = currentUser || authService.getCurrentUser();
-      const uid = user?.uid || 'default';
-      firestoreService.saveUserPreferences(uid, { farmTargets }).catch(() => {});
-      firestoreService.updateFarm(firestoreService.currentFarmId, { targets: farmTargets }).catch(() => {});
+      localStorage.setItem('agrispectra_location_opt_out', value ? 'true' : 'false');
     } catch (e) {}
   }
 
@@ -86,6 +70,7 @@ export function createSettingsView({
     const activeLocaleCode = getLocale();
     const location = locationService.getLocation();
     const isGPS = locationService.isGPSVerified();
+    const isLocationOn = (location.permissionState === 'granted' || isGPS) && !getLocationOptOut();
 
     // Auto-sync user profile to Cloud Database seamlessly upon viewing
     if (user && user.email && !user.isAnonymous && user.uid !== 'guest-offline-farmer' && !hasAutoSyncedOnView) {
@@ -207,128 +192,35 @@ export function createSettingsView({
         </div>
       </div>
 
-      <!-- Dedicated Location & Microclimate GPS Section -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-4">
-        <div class="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-          <div class="flex items-center gap-2">
-            <div class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center">
-              ${icon('satellite', 'w-4 h-4')}
-            </div>
-            <div>
-              <h3 class="text-xs font-bold text-slate-900 dark:text-white">
-                ${t('gps_location_section_title', 'Location & Microclimate GPS')}
-              </h3>
-              <p class="text-[10px] text-slate-500">
-                ${t('gps_location_section_desc', 'Precision farm coordinates for real-time evapotranspiration and Open-Meteo atmospheric synchronization.')}
-              </p>
-            </div>
+      <!-- Location -->
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center">
+            ${icon('satellite', 'w-4 h-4')}
           </div>
-
-          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-            (location.permissionState === 'granted' || isGPS)
-              ? 'bg-emerald-50 text-[#0E5431] border border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
-              : location.permissionState === 'denied'
-                ? 'bg-rose-50 text-rose-700 border border-rose-300 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
-                : 'bg-amber-50 text-amber-700 border border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
-          }">
-            ${(location.permissionState === 'granted' || isGPS) ? t('gps_status_granted', 'Granted & Active') : location.permissionState === 'denied' ? t('gps_status_denied', 'Denied') : t('gps_status_prompt', 'Pending Verification')}
-          </span>
-        </div>
-
-        <!-- Coordinates, Accuracy, and Region Stats Grid -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-          <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-700/80 flex flex-col">
-            <span class="text-[10px] text-slate-500 font-medium">${t('gps_coordinates', 'Coordinates')}</span>
-            <span class="text-xs font-mono font-bold text-slate-900 dark:text-white mt-1">
-              ${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}
-            </span>
-            <span class="text-[9px] text-slate-400 mt-0.5">${(location.isGpsExact || isGPS) ? 'Live GPS Sensor' : 'Standard Farm Grid'}</span>
-          </div>
-
-          <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-700/80 flex flex-col">
-            <span class="text-[10px] text-slate-500 font-medium">${t('gps_accuracy', 'Accuracy')}</span>
-            <span class="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 mt-1">
-              ±${Math.round(location.accuracy || 10)} meters
-            </span>
-            <span class="text-[9px] text-slate-400 mt-0.5">High-Precision Fix</span>
-          </div>
-
-          <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-700/80 flex flex-col sm:col-span-1">
-            <span class="text-[10px] text-slate-500 font-medium">Parcel / District</span>
-            <span class="text-xs font-bold text-slate-900 dark:text-white mt-1 truncate">
-              ${location.displayName || t('farm_not_set', 'My Farm')}
-            </span>
-            <span class="text-[9px] text-slate-400 mt-0.5">${location.region || ''}</span>
+          <div>
+            <h3 class="text-xs font-bold text-slate-900 dark:text-white">${t('location_title', 'Location')}</h3>
+            <p class="text-[10px] text-slate-500">${t('location_desc', 'Used for local weather and watering recommendations')}</p>
           </div>
         </div>
 
-        <!-- Verify / Update Button -->
-        <button 
-          type="button" 
-          id="btn-settings-verify-gps"
-          class="w-full py-2.5 px-4 rounded-xl bg-[#0E5431] hover:bg-[#083820] active:bg-[#062917] text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-98 disabled:opacity-60"
+        <button
+          type="button"
+          id="btn-toggle-location"
+          class="min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+            isLocationOn
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+          }"
           ${isUpdatingGPS ? 'disabled' : ''}
         >
           ${isUpdatingGPS ? `
-            <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
+            <svg class="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
             </svg>
-            <span>${t('detecting_location', 'Detecting GPS...')}</span>
-          ` : `
-            ${icon('navigation', 'w-4 h-4 text-emerald-300')}
-            <span>${t('btn_verify_update_gps', 'Verify / Update GPS Location')}</span>
-          `}
+          ` : `<span>${isLocationOn ? t('status_active', 'ON') : t('status_off', 'OFF')}</span>`}
         </button>
-      </div>
-
-      <!-- 3. Farm Plot Targets (Agronomic Moisture & Water Budget) -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
-        <div class="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-          <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-            ${icon('sprout', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400')}
-            <span>${t('farm_plot_targets')}</span>
-          </h3>
-          <span class="text-[10px] text-emerald-700 font-mono font-bold">${t('gates_cumulative')}</span>
-        </div>
-
-        <div class="space-y-3 text-xs">
-          <!-- Target VWC % Threshold -->
-          <div>
-            <div class="flex items-center justify-between mb-1">
-              <label class="text-slate-600 dark:text-slate-400 font-medium">${t('root_zone_vwc')}</label>
-              <span id="vwc-val-display" class="font-mono font-bold text-[#0E5431] dark:text-emerald-300">${farmTargets.targetVwcPercent}%</span>
-            </div>
-            <input 
-              type="range" 
-              id="target-vwc-range" 
-              min="15" 
-              max="35" 
-              step="0.5" 
-              value="${farmTargets.targetVwcPercent}" 
-              class="w-full accent-[#0E5431] cursor-pointer"
-            />
-            <span class="text-[10px] text-slate-400">${t('target_vwc_range')}</span>
-          </div>
-
-          <!-- Daily Water Budget -->
-          <div>
-            <div class="flex items-center justify-between mb-1">
-              <label class="text-slate-600 dark:text-slate-400 font-medium">${t('daily_water_budget')}</label>
-              <span id="budget-val-display" class="font-mono font-bold text-blue-600">${farmTargets.dailyWaterBudgetLiters} L</span>
-            </div>
-            <input 
-              type="range" 
-              id="water-budget-range" 
-              min="1000" 
-              max="5000" 
-              step="100" 
-              value="${farmTargets.dailyWaterBudgetLiters}" 
-              class="w-full accent-blue-600 cursor-pointer"
-            />
-            <span class="text-[10px] text-slate-400">${t('daily_water_budget')}</span>
-          </div>
-        </div>
       </div>
 
       <!-- 4b. Hydraulic Pipe Burst Safety & Always Open Valves Interlock -->
@@ -386,27 +278,27 @@ export function createSettingsView({
       </div>
 
       <!-- 7. Offline Cache Flush & Guide Replay -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-2.5">
-        <h3 class="text-xs font-bold text-slate-900 dark:text-white">${t('offline_telemetry_cache')}</h3>
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-2">
+        <h3 class="text-[11px] font-bold text-slate-500 dark:text-slate-400">${t('offline_telemetry_cache')}</h3>
 
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-2 gap-1.5">
           <!-- Replay Onboarding Guide -->
-          <button 
-            type="button" 
+          <button
+            type="button"
             id="replay-onboard-btn"
-            class="min-h-[44px] p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+            class="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
           >
-            ${icon('helpCircle', 'w-4 h-4 text-emerald-600')}
+            ${icon('helpCircle', 'w-3.5 h-3.5 text-slate-400')}
             <span>${t('replay_onboarding')}</span>
           </button>
 
           <!-- Flush Offline Cache -->
-          <button 
-            type="button" 
+          <button
+            type="button"
             id="flush-cache-btn"
-            class="min-h-[44px] p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+            class="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
           >
-            ${icon('trash', 'w-4 h-4')}
+            ${icon('trash', 'w-3.5 h-3.5 text-slate-400')}
             <span>${t('clear_cache')}</span>
           </button>
         </div>
@@ -505,27 +397,6 @@ export function createSettingsView({
       render();
     });
 
-    // Farm target range inputs
-    const vwcRange = container.querySelector('#target-vwc-range');
-    const vwcDisplay = container.querySelector('#vwc-val-display');
-    if (vwcRange && vwcDisplay) {
-      vwcRange.addEventListener('input', (e) => {
-        farmTargets.targetVwcPercent = Number(e.target.value);
-        vwcDisplay.textContent = `${farmTargets.targetVwcPercent}%`;
-        saveFarmTargets();
-      });
-    }
-
-    const budgetRange = container.querySelector('#water-budget-range');
-    const budgetDisplay = container.querySelector('#budget-val-display');
-    if (budgetRange && budgetDisplay) {
-      budgetRange.addEventListener('input', (e) => {
-        farmTargets.dailyWaterBudgetLiters = Number(e.target.value);
-        budgetDisplay.textContent = `${farmTargets.dailyWaterBudgetLiters} L`;
-        saveFarmTargets();
-      });
-    }
-
     // Hydraulic pipe burst safety minimum open valves buttons
     container.querySelectorAll('.min-valves-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -565,19 +436,25 @@ export function createSettingsView({
       }
     });
 
-    // GPS Location Verification & Update
-    container.querySelector('#btn-settings-verify-gps')?.addEventListener('click', async () => {
+    // Location Toggle
+    container.querySelector('#btn-toggle-location')?.addEventListener('click', async () => {
+      const currentlyOn = (locationService.getLocation().permissionState === 'granted' || locationService.isGPSVerified()) && !getLocationOptOut();
+
+      if (currentlyOn) {
+        setLocationOptOut(true);
+        bannerMessage = "Location turned off.";
+        render();
+        return;
+      }
+
+      setLocationOptOut(false);
       isUpdatingGPS = true;
       render();
       try {
         const res = await locationService.requestLocationPermission({ silent: false });
-        if (res.success) {
-          bannerMessage = `GPS verified: ${res.location.displayName} (±${res.location.accuracy}m)`;
-        } else {
-          bannerMessage = `GPS: ${res.error || 'Permission denied'}`;
-        }
+        bannerMessage = res.success ? "Location turned on." : `Location: ${res.error || 'Permission denied'}`;
       } catch (err) {
-        bannerMessage = `GPS Error: ${err.message}`;
+        bannerMessage = `Location error: ${err.message}`;
       } finally {
         isUpdatingGPS = false;
         render();
