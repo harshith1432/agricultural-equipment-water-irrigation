@@ -365,7 +365,6 @@ void ensureDeviceCredentials() {
     } else {
       beginOk = http.begin(regUrl);
     }
-
     if (beginOk) {
       http.addHeader("Content-Type", "application/json");
       http.addHeader("X-Enrollment-Key", ENROLLMENT_KEY);
@@ -387,6 +386,12 @@ void ensureDeviceCredentials() {
             gDeviceToken = String(tok);
             prefs.putString("device_token", gDeviceToken);
             Serial.printf("[ENROLL] Provisioned unique token for %s\n", gDeviceId.c_str());
+          } else {
+            // Backend already has a record for this deviceId but can't return
+            // its token (only a hash is ever stored server-side, by design) -
+            // retrying this specific response forever would never succeed.
+            // Surface it clearly instead of looping silently.
+            Serial.println("[ENROLL] Backend has no token to give (already registered under this ID). An admin needs to delete this device's backend record so it can re-enroll fresh.");
           }
         }
       } else {
