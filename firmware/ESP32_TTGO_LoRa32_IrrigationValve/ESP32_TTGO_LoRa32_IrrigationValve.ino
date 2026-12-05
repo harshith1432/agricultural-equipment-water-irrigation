@@ -54,17 +54,15 @@
   // solenoid terminal while the other sits at GND - see the wiring
   // reference at the bottom of this file for the full diagram.
   //
-  // Moved off GPIO13/GPIO23 after a multimeter probe accidentally bridged
-  // them together mid-test, briefly shorting one driven HIGH into one
-  // driven LOW/GND - that's a direct short through the output buffers, well
-  // past the ~40mA absolute max per pin, and the board browning out and
-  // rebooting at that exact moment is the classic signature of it. Software
-  // behavior afterward was unaffected (digitalWrite() has no way to detect
-  // a fried output stage - it just writes and reports success), which is
-  // why everything *except* actual voltage on those two pins kept working.
-  // GPIO4 and GPIO32 were never touched, so they're a clean swap.
-  #define RELAY_OPEN_PIN   4    // moved from GPIO13 - energize to pulse OPEN
-  #define RELAY_CLOSE_PIN  32   // moved from GPIO23 - energize to pulse CLOSE
+  // Briefly moved to GPIO4/GPIO32 on suspicion of GPIO13/23 damage from a
+  // multimeter mishap, but that turned out to be a GND-to-5V short (a
+  // power-rail event, not pin-to-pin) and the "no voltage" readings on
+  // every pin tested - including the always-on 3V3 rail itself - traced
+  // back to the multimeter/test setup, not the ESP32. relayPinSelfTest()
+  // below gives an independent, multimeter-free readback check of whichever
+  // pins are selected here, so moving back is safe to verify.
+  #define RELAY_OPEN_PIN   13   // energize to pulse OPEN
+  #define RELAY_CLOSE_PIN  23   // energize to pulse CLOSE
   #define RELAY_ACTIVE_LOW true
   #define DUAL_RELAY_LATCH 1
 #endif
