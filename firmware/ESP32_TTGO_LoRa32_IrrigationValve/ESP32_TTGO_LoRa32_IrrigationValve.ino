@@ -145,6 +145,19 @@ size_t gSeenCmdHead = 0;
 // ----------------------------------------------------------------------------
 // Helpers: Relay, OLED, Clock & Deduplication
 // ----------------------------------------------------------------------------
+// Persists the valve's last known position in NVS so a power cut never
+// makes the device (or the app, which mirrors whatever the device reports)
+// forget a valve was left OPEN. A latching solenoid holds its mechanical
+// position with zero current, so a power cut never actually moves it - only
+// this device's own bookkeeping of "what state am I in" was ever at risk of
+// being wrong on reboot. Call this anytime gValveOpen actually changes,
+// whether from a real pulse or from cloud reconciliation.
+void persistValveState(bool open) {
+  prefs.begin("agrispectra", false);
+  prefs.putBool("valve_open", open);
+  prefs.end();
+}
+
 #if DUAL_RELAY_LATCH
 void setRelayEnergized(int pin, bool energized) {
   digitalWrite(pin, (energized == RELAY_ACTIVE_LOW) ? LOW : HIGH);
@@ -157,6 +170,7 @@ void setRelayEnergized(int pin, bool energized) {
 // long to latch), well under the 5s WS heartbeat timeout.
 void applyRelayHardware(bool openValve) {
   gValveOpen = openValve;
+  persistValveState(openValve);
 
   // Break-before-make: guarantee neither channel is energized before the
   // new pulse starts, so the two directions are never both live at once.
@@ -176,6 +190,7 @@ void applyRelayHardware(bool openValve) {
 #else
 void applyRelayHardware(bool openValve) {
   gValveOpen = openValve;
+  persistValveState(openValve);
   if (RELAY_ACTIVE_LOW) {
     digitalWrite(RELAY_PIN, openValve ? LOW : HIGH);
   } else {
@@ -568,11 +583,25 @@ void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
             gServerAnchorMillis = millis();
           }
 
-          // Reconnect reconciliation: never auto-open; obey OFF safety if desired_state == CLOSED while relay ON
+          // Reconnect reconciliation against the cloud's desired_state - this
+          // is a safety net on top of the NVS restore above, for the case
+          // where NVS was never written (e.g. first boot on new firmware) or
+          // got cleared. Direction 1: cloud wants CLOSED but we still think
+          // we're open - this really does need a pulse, since the farmer (or
+          // a schedule) may have told it to close while it was powered off.
+          // Direction 2: cloud still says OPEN but our own bookkeeping reset
+          // to false - just correct the variable/NVS and report back ON,
+          // with NO relay pulse, since a latching solenoid never physically
+          // moved just because power was cut.
           const char* desiredStr = doc["desired_state"] | "";
-          if (String(desiredStr) == "CLOSED" && gValveOpen) {
+          String desired = String(desiredStr);
+          if (desired == "CLOSED" && gValveOpen) {
             applyRelayHardware(false);
             sendStateReport("RECONCILE_SAFETY_OFF");
+          } else if (desired == "OPEN" && !gValveOpen) {
+            gValveOpen = true;
+            persistValveState(true);
+            sendStateReport("RECONCILE_RESTORE_OPEN");
           }
 
           gDeviceAssigned = doc["assigned"] | false;
@@ -676,15 +705,30 @@ void setup() {
   setenv("TZ", "UTC0", 1);
   tzset();
 
+  // Restore the valve's last known position from NVS instead of assuming
+  // CLOSED. A latching solenoid physically stays wherever it was left when
+  // power was cut - only this device's own idea of "what state am I in" was
+  // ever wrong, which previously made both the OLED and the mobile app
+  // (which mirrors whatever this device reports) show OFF for a valve that
+  // was actually still physically open. No relay pulse is sent either way -
+  // restoring the bookkeeping variable never re-actuates the hardware.
+  prefs.begin("agrispectra", true);
+  bool restoredValveOpen = prefs.getBool("valve_open", false);
+  prefs.end();
+  gValveOpen = restoredValveOpen;
+
 #if DUAL_RELAY_LATCH
   pinMode(RELAY_OPEN_PIN, OUTPUT);
   pinMode(RELAY_CLOSE_PIN, OUTPUT);
   setRelayEnergized(RELAY_OPEN_PIN, false);
   setRelayEnergized(RELAY_CLOSE_PIN, false);
-  gValveOpen = false; // Fail-safe: assume CLOSED at cold boot, no pulse sent (avoids a surprise actuation on every reboot)
 #else
   pinMode(RELAY_PIN, OUTPUT);
-  applyRelayHardware(false); // Fail-safe OFF at cold boot
+  if (RELAY_ACTIVE_LOW) {
+    digitalWrite(RELAY_PIN, gValveOpen ? LOW : HIGH);
+  } else {
+    digitalWrite(RELAY_PIN, gValveOpen ? HIGH : LOW);
+  }
 #endif
 
   pinMode(BUTTON_FACTORY_PIN, INPUT_PULLUP);
