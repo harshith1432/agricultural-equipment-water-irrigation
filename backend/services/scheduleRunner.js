@@ -15,6 +15,15 @@ import { adminConsoleService } from './adminConsoleService.js';
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const TICK_MS = 30 * 1000;
 
+// Farmers enter schedule times as their own local wall-clock time (IST) in
+// the app. Render's containers run with the OS/Node process clock in UTC,
+// so comparing against now.getHours()/getMinutes() (process-local time)
+// silently compared "17:32" against the server's UTC clock instead of IST -
+// the schedule would only fire 5.5 hours late. Shifting the epoch by the
+// fixed IST offset and reading UTC getters off the shifted instant gives
+// the correct IST wall-clock regardless of the process's own timezone.
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
 class ScheduleRunner {
   constructor() {
     this.timer = null;
@@ -52,10 +61,10 @@ class ScheduleRunner {
   }
 
   async tick() {
-    const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10);
-    const dayName = DAY_NAMES[now.getDay()];
-    const nowMinuteKey = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const istNow = new Date(Date.now() + IST_OFFSET_MS);
+    const dateStr = istNow.toISOString().slice(0, 10);
+    const dayName = DAY_NAMES[istNow.getUTCDay()];
+    const nowMinuteKey = `${String(istNow.getUTCHours()).padStart(2, '0')}:${String(istNow.getUTCMinutes()).padStart(2, '0')}`;
 
     this._purgeStaleGuards(dateStr);
 
