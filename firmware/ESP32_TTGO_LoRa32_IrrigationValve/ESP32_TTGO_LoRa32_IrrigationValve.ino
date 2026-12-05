@@ -212,6 +212,51 @@ void applyRelayHardware(bool openValve) {
 }
 #endif
 
+#if DUAL_RELAY_LATCH
+// Reads back each relay pin's own output buffer right after driving it, to
+// tell a genuinely fried GPIO output stage apart from a wiring/relay-module
+// problem downstream - digitalRead() on an ESP32 output pin reflects what
+// the chip itself thinks it's driving, independent of whatever is (or
+// isn't) actually connected to it, so this needs no multimeter and no
+// external hardware at all. Runs once at boot, before anything else touches
+// these pins, and always leaves them back at the normal idle (de-energized)
+// level afterward.
+void relayPinSelfTest() {
+  int pins[2] = { RELAY_OPEN_PIN, RELAY_CLOSE_PIN };
+  const char* names[2] = { "RELAY_OPEN_PIN", "RELAY_CLOSE_PIN" };
+  bool anyFault = false;
+  for (int i = 0; i < 2; i++) {
+    digitalWrite(pins[i], HIGH);
+    delay(5);
+    bool readHigh = digitalRead(pins[i]) == HIGH;
+    digitalWrite(pins[i], LOW);
+    delay(5);
+    bool readLow = digitalRead(pins[i]) == LOW;
+    digitalWrite(pins[i], HIGH); // restore idle (de-energized, since RELAY_ACTIVE_LOW)
+    bool ok = readHigh && readLow;
+    if (!ok) anyFault = true;
+    Serial.printf(
+      "[PIN-SELFTEST] GPIO%d (%s): drove HIGH->readback %s, drove LOW->readback %s -> %s\n",
+      pins[i], names[i],
+      readHigh ? "HIGH (ok)" : "LOW (FAULT - stuck low)",
+      readLow ? "LOW (ok)" : "HIGH (FAULT - stuck high)",
+      ok ? "PASS" : "FAIL"
+    );
+  }
+  if (anyFault) {
+    Serial.println("[PIN-SELFTEST] At least one relay pin failed its own readback test - "
+                    "this points to actual GPIO-level chip damage, not wiring, since the "
+                    "chip disagrees with what it was just told to output.");
+  } else {
+    Serial.println("[PIN-SELFTEST] Both relay pins pass internal readback - the chip itself "
+                    "is driving them correctly. If a multimeter still shows no voltage "
+                    "change during an actual OPEN/CLOSE, suspect the wiring between the "
+                    "ESP32 and the relay module (loose jumper, wrong terminal) or the relay "
+                    "module's input side, rather than the ESP32.");
+  }
+}
+#endif
+
 const char* currentRelayStateStr() {
   return gValveOpen ? "ON" : "OFF";
 }
@@ -735,6 +780,7 @@ void setup() {
 #if DUAL_RELAY_LATCH
   pinMode(RELAY_OPEN_PIN, OUTPUT);
   pinMode(RELAY_CLOSE_PIN, OUTPUT);
+  relayPinSelfTest();
   setRelayEnergized(RELAY_OPEN_PIN, false);
   setRelayEnergized(RELAY_CLOSE_PIN, false);
 #else
