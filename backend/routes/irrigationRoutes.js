@@ -23,8 +23,19 @@ import { centralStorage } from '../services/centralStorage.js';
 import { enterpriseStore } from '../services/enterpriseStore.js';
 import { schemaManager } from '../services/schemaManager.js';
 import { deviceWsManager } from '../services/deviceWsManager.js';
+import { authenticate } from '../middleware/authMiddleware.js';
+import { standardApiLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
+
+// Security audit (2026-12-07): every route below -- including the physical
+// valve on/off/emergency-stop actuation endpoints -- previously had zero
+// authentication, so any unauthenticated internet client could control real
+// hardware. Require a valid credential (Firebase ID token, admin session, or
+// the enterprise/device secret already used by the ESP32 fleet) on every
+// route in this router, matching the pattern already used by
+// spectroRoutes.js/adminRoutes.js.
+router.use(standardApiLimiter, authenticate);
 
 // ===========================================================================
 // 1. VALVES DIRECTORY & MANAGEMENT

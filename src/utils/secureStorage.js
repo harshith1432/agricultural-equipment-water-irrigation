@@ -61,8 +61,36 @@ function getSubtle() {
 
 let cachedAesKey = null;
 
+const DEVICE_SECRET_STORAGE_KEY = '__agri_device_vault_secret_v1';
+
 /**
- * Derive 256-bit AES-GCM Key deterministically from master salt
+ * Security audit (2026-12-07): the AES key used to be derived from
+ * MASTER_SALT alone -- a public constant shipped in this repo's source, so
+ * anyone reading the source could derive the exact same key with no need to
+ * ever touch a victim's device, making the "encryption" provide zero real
+ * confidentiality. This mixes in a 256-bit secret that is randomly generated
+ * on first use and persisted locally (never shipped in source), so deriving
+ * the key now additionally requires access to that specific device's
+ * localStorage, not just the public repo.
+ */
+function getOrCreateDeviceSecret() {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const existing = localStorage.getItem(DEVICE_SECRET_STORAGE_KEY);
+    if (existing) return existing;
+    const c = getCrypto();
+    if (!c?.getRandomValues) return null;
+    const bytes = c.getRandomValues(new Uint8Array(32));
+    const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(DEVICE_SECRET_STORAGE_KEY, hex);
+    return hex;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Derive 256-bit AES-GCM Key from master salt + a per-device random secret
  */
 async function getAesGcmKey() {
   if (cachedAesKey) return cachedAesKey;
@@ -70,8 +98,9 @@ async function getAesGcmKey() {
   if (!subtle) return null;
 
   try {
+    const deviceSecret = getOrCreateDeviceSecret() || '';
     const enc = new TextEncoder();
-    const saltBytes = enc.encode(MASTER_SALT);
+    const saltBytes = enc.encode(`${MASTER_SALT}:${deviceSecret}`);
     const keyDigest = await subtle.digest('SHA-256', saltBytes);
     cachedAesKey = await subtle.importKey(
       'raw',

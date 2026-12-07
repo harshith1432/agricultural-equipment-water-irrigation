@@ -23,7 +23,12 @@ export function safeCompare(a, b) {
  * upgrades so Firebase ID tokens, admin sessions, and enterprise secrets follow one path.
  */
 export async function resolveAuthenticatedUser({ token = null, secret = null } = {}) {
-  const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || "agrispectra_enterprise_sec_2026_99x";
+  // Security audit (2026-12-07): this used to fall back to a hardcoded
+  // literal ("agrispectra_enterprise_sec_2026_99x") committed to this public
+  // repo, so an unset env var granted full superadmin to anyone who sent
+  // that known string. safeCompare() already returns false for a non-string
+  // argument, so falling back to null fails closed instead.
+  const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || null;
   const apiSecret = process.env.API_SECRET || process.env.SPECTRO_API_SECRET || enterpriseSecret;
 
   if (secret) {

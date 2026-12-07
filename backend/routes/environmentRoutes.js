@@ -10,8 +10,15 @@
 import { Router } from 'express';
 import { centralStorage } from '../services/centralStorage.js';
 import { weatherService } from '../services/weatherService.js';
+import { authenticate } from '../middleware/authMiddleware.js';
+import { standardApiLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
+
+// Security audit (2026-12-07): this router had zero authentication, so any
+// unauthenticated client could inject fake environment readings or read any
+// farm's environment history. Require a valid credential on every route.
+router.use(standardApiLimiter, authenticate);
 
 // ===========================================================================
 // 1. INGESTION ENDPOINTS

@@ -21,10 +21,26 @@ const { getDb } = require("./db");
 
 const DEVICE_OFFLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes without an ack => considered offline
 
+// Security audit (2026-12-07): deviceId used to be accepted with no
+// character-set restriction before being handed to Firestore .doc() calls.
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{3,80}$/;
+
+function safeCompare(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function checkEnrollmentKey(req, res) {
   const providedKey = req.headers["x-enrollment-key"];
-  const expectedKey = process.env.ENROLLMENT_KEY || "agrispectra-esp32-fleet-enroll-2026";
-  if (!providedKey || providedKey !== expectedKey) {
+  // Security audit (2026-12-07): this used to fall back to a hardcoded
+  // literal committed to this public repo, and compared with `!==` instead
+  // of a constant-time check. A missing env var now fails closed instead of
+  // accepting a known-public key.
+  const expectedKey = process.env.ENROLLMENT_KEY || null;
+  if (!providedKey || !safeCompare(providedKey, expectedKey)) {
     res.status(401).json({ error: "Unauthorized: invalid or missing enrollment key." });
     return false;
   }
@@ -54,7 +70,7 @@ async function resolveDevice(req, res) {
                         req.headers["x-api-key"] ||
                         req.headers["authorization"]?.replace(/^Bearer\s+/i, "");
 
-  if (!deviceId || !providedToken) {
+  if (!deviceId || !providedToken || !DEVICE_ID_RE.test(String(deviceId))) {
     res.status(400).json({ error: "deviceId (query/body) and X-Device-Api-Key header are required." });
     return null;
   }
@@ -63,7 +79,7 @@ async function resolveDevice(req, res) {
   const deviceRef = db.collection("devices").doc(String(deviceId).slice(0, 80));
   const deviceSnap = await deviceRef.get();
 
-  if (!deviceSnap.exists || deviceSnap.data().authToken !== providedToken) {
+  if (!deviceSnap.exists || !safeCompare(deviceSnap.data().authToken, providedToken)) {
     res.status(401).json({ error: "Unauthorized: unknown device or invalid token." });
     return null;
   }
@@ -89,6 +105,10 @@ exports.registerDevice = onRequest(async (req, res) => {
     res.status(400).json({ error: "deviceId is required." });
     return;
   }
+  if (!DEVICE_ID_RE.test(String(deviceId))) {
+    res.status(400).json({ error: "deviceId must match ^[A-Za-z0-9_-]{3,80}$." });
+    return;
+  }
 
   try {
     const db = getDb();
@@ -101,13 +121,29 @@ exports.registerDevice = onRequest(async (req, res) => {
         lastSeenAt: admin.firestore.FieldValue.serverTimestamp(),
         firmwareVersion: firmwareVersion || data.firmwareVersion || null
       });
-      res.status(200).json({
-        success: true,
-        status: data.status,
-        authToken: data.authToken,
-        farmId: data.farmId || null,
-        plotId: data.plotId || null
-      });
+      // Security audit (2026-12-07): this used to return the device's live
+      // authToken + farmId/plotId to anyone holding only the shared,
+      // low-privilege fleet enrollment key, for ANY already-known deviceId
+      // (ASSIGNED or BLOCKED, not just a fresh UNASSIGNED one) -- a full
+      // credential/location disclosure for any production device whose ID
+      // was guessed or leaked. Only a still-dormant UNASSIGNED device gets
+      // its token back here now; an already-provisioned device must be
+      // re-authorized by an admin (verifyAdmin, see assignDevice) to
+      // recover its token, not by re-presenting the fleet-wide enrollment
+      // key. If real field firmware relies on re-registering to recover a
+      // lost token after flash corruption, that recovery path needs an
+      // explicit admin-gated endpoint instead of this one.
+      if (data.status === "UNASSIGNED") {
+        res.status(200).json({
+          success: true,
+          status: data.status,
+          authToken: data.authToken,
+          farmId: data.farmId || null,
+          plotId: data.plotId || null
+        });
+      } else {
+        res.status(200).json({ success: true, status: data.status });
+      }
       return;
     }
 

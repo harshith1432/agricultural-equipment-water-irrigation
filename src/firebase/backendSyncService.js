@@ -34,9 +34,13 @@ export class BackendSyncService {
 
     this.backendUrl = resolvedBackend;
 
+    // Security audit (2026-12-07): this used to fall back to a hardcoded
+    // literal committed to this public repo. A missing build-time env var
+    // now yields null (calls relying on it will fail closed) instead of a
+    // known-public bypass secret.
     this.apiSecret = (typeof import.meta !== 'undefined' && (import.meta.env?.VITE_ENTERPRISE_API_SECRET || import.meta.env?.ENTERPRISE_API_SECRET)) ||
       (typeof process !== 'undefined' && (process.env?.VITE_ENTERPRISE_API_SECRET || process.env?.ENTERPRISE_API_SECRET)) ||
-      "agrispectra_enterprise_sec_2026_99x";
+      null;
 
     this.isOnline = true;
     console.log(`[BackendSyncService] Enterprise Backend Target: ${this.backendUrl}`);

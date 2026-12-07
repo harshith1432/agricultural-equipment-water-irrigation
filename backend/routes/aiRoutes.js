@@ -9,8 +9,15 @@
 
 import { Router } from 'express';
 import { aiIntelligenceEngine } from '../services/aiIntelligenceEngine.js';
+import { authenticate } from '../middleware/authMiddleware.js';
+import { standardApiLimiter } from '../middleware/rateLimiter.js';
 
 const router = Router();
+
+// Security audit (2026-12-07): this router had zero authentication, so any
+// unauthenticated client could read cross-tenant farm analytics/AI
+// recommendations. Require a valid credential on every route.
+router.use(standardApiLimiter, authenticate);
 
 // ===========================================================================
 // 1. EXECUTIVE ANALYTICS

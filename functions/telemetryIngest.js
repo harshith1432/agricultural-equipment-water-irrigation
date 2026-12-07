@@ -4,7 +4,22 @@
  */
 const { onRequest } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
+const crypto = require("crypto");
 const { getDb } = require("./db");
+
+// Security audit (2026-12-07): farmId/plotId used to be accepted with no
+// character-set restriction before being handed to Firestore .doc() calls,
+// allowing an embedded "/" to redirect the write to an unexpected nested
+// document within the same root collection.
+const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+
+function safeCompare(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 exports.ingestMqttTelemetry = onRequest(async (req, res) => {
   // Enforce HTTP POST
@@ -14,12 +29,16 @@ exports.ingestMqttTelemetry = onRequest(async (req, res) => {
   }
 
   // Security Check 1: Ingestion API Key / Gateway Token Authentication
-  const providedKey = req.headers["x-telemetry-api-key"] || 
-                      req.headers["x-api-key"] || 
+  const providedKey = req.headers["x-telemetry-api-key"] ||
+                      req.headers["x-api-key"] ||
                       req.headers["authorization"]?.replace(/^Bearer\s+/i, "");
-  const expectedKey = process.env.TELEMETRY_API_KEY || "agrispectra-iot-telemetry-secure-key-2026";
+  // Security audit (2026-12-07): this used to fall back to a hardcoded
+  // literal committed to this public repo, and compared with `!==` instead
+  // of a constant-time check. A missing env var now fails closed instead of
+  // accepting a known-public key.
+  const expectedKey = process.env.TELEMETRY_API_KEY || null;
 
-  if (!providedKey || providedKey !== expectedKey) {
+  if (!providedKey || !safeCompare(providedKey, expectedKey)) {
     res.status(401).json({ error: "Unauthorized: Invalid or missing telemetry gateway API key." });
     return;
   }
@@ -28,6 +47,10 @@ exports.ingestMqttTelemetry = onRequest(async (req, res) => {
 
   if (!farmId || !plotId) {
     res.status(400).json({ error: "farmId and plotId are required parameters." });
+    return;
+  }
+  if (!ID_RE.test(String(farmId)) || !ID_RE.test(String(plotId))) {
+    res.status(400).json({ error: "farmId and plotId must match ^[A-Za-z0-9_-]{1,100}$." });
     return;
   }
 

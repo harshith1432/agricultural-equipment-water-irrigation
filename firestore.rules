@@ -753,12 +753,14 @@ service cloud.firestore {
     // User Profiles: users/{userId}
     // -------------------------------------------------------------
     match /users/{userId} {
-      // 1. User can read their own document (request.auth.uid == userId)
-      // 2. Authenticated users in the platform can read basic user profiles
-      // 3. Document owner or matching userId can retrieve/verify profile
-      allow read: if isAuthenticated() ||
-                     isOwner(userId) ||
-                     (resource != null && resource.data.get('uid', '') == userId);
+      // Security audit (2026-12-07): the prior `isAuthenticated() || ...`
+      // first clause made every other clause dead code, so ANY signed-in
+      // user (including a fresh self-registered account with no farm
+      // membership) could read any other user's full PII profile
+      // (email, phone, role, farmId). Scope reads to the document owner
+      // or a platform admin, matching the pattern already used below in
+      // `allow create`.
+      allow read: if isOwner(userId) || isAdmin();
 
       // User profile creation:
       // Allowed if schema is valid, UID matches userId path, AND either:
