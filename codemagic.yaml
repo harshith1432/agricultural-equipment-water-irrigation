@@ -1,25 +1,14 @@
 workflows:
-  ios-testflight:
-    name: iOS - Build & TestFlight
+  ios-debug-unsigned:
+    name: iOS - Unsigned Debug Build (free, no Apple Developer account)
     max_build_duration: 60
     instance_type: mac_mini_m2
-    integrations:
-      # Created in Codemagic UI: Teams > Integrations > App Store Connect.
-      # Name it exactly "appstore_connect" (or update this reference) once
-      # you've generated an App Store Connect API key at
-      # https://appstoreconnect.apple.com/access/api (requires an active
-      # Apple Developer Program membership).
-      app_store_connect: appstore_connect
     environment:
-      ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.agrispectra.flowfield
       vars:
         XCODE_PROJECT: "ios/App/App.xcodeproj"
         XCODE_SCHEME: "App"
       node: 20
       xcode: latest
-      cocoapods: default
     triggering:
       events:
         - push
@@ -37,30 +26,35 @@ workflows:
       - name: Sync Capacitor iOS platform
         script: npx cap sync ios
 
-      - name: Set up automatic code signing
+      - name: Build an unsigned .app for a real iOS device
         script: |
-          xcode-project use-profiles
+          set -e
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            clean build
 
-      - name: Build .ipa for TestFlight
+      - name: Package as a sideloadable .ipa
         script: |
-          xcode-project build-ipa \
-            --project "$XCODE_PROJECT" \
-            --scheme "$XCODE_SCHEME"
+          set -e
+          APP_PATH="build/ios/Build/Products/Release-iphoneos/App.app"
+          OUT_DIR="build/ios/ipa"
+          mkdir -p "$OUT_DIR/Payload"
+          cp -r "$APP_PATH" "$OUT_DIR/Payload/"
+          cd "$OUT_DIR" && zip -r AgriSpectra-unsigned.ipa Payload
 
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
 
     publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: true
-        # Add your own Apple ID email below once you have one, so you (and
-        # anyone else testing) automatically get added as an internal
-        # TestFlight tester on every successful build.
-        # beta_groups:
-        #   - "App Store Connect Users"
-
       email:
         recipients:
           - research.csit.ju@gmail.com
