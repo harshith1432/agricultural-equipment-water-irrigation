@@ -1,0 +1,69 @@
+workflows:
+  ios-testflight:
+    name: iOS - Build & TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      # Created in Codemagic UI: Teams > Integrations > App Store Connect.
+      # Name it exactly "appstore_connect" (or update this reference) once
+      # you've generated an App Store Connect API key at
+      # https://appstoreconnect.apple.com/access/api (requires an active
+      # Apple Developer Program membership).
+      app_store_connect: appstore_connect
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.agrispectra.flowfield
+      vars:
+        XCODE_PROJECT: "ios/App/App.xcodeproj"
+        XCODE_SCHEME: "App"
+      node: 20
+      xcode: latest
+      cocoapods: default
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Install npm dependencies
+        script: npm install
+
+      - name: Build web assets
+        script: npm run build
+
+      - name: Sync Capacitor iOS platform
+        script: npx cap sync ios
+
+      - name: Set up automatic code signing
+        script: |
+          xcode-project use-profiles
+
+      - name: Build .ipa for TestFlight
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        # Add your own Apple ID email below once you have one, so you (and
+        # anyone else testing) automatically get added as an internal
+        # TestFlight tester on every successful build.
+        # beta_groups:
+        #   - "App Store Connect Users"
+
+      email:
+        recipients:
+          - research.csit.ju@gmail.com
+        notify:
+          success: true
+          failure: true
