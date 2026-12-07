@@ -396,6 +396,7 @@ This repository enforces strict security protocols:
 - **Zero Committed Secrets**: Verified through automated pre-commit secret scanners. No private keys, Firebase service account credentials, or production tokens exist in this repository.
 - **Git Push Protection**: Pre-push hooks and GitHub Secret Scanning reject commits containing API tokens.
 - **Input Sanitization**: All REST routes and Firestore documents are validated against strict whitelist schemas to eliminate injection vectors and prototype pollution.
+- **Dependency Vulnerability Patching (last swept 2026-12-07)**: `websocket-driver` (0.8.0 → 0.8.3, resolving 5 high-severity memory-exhaustion advisories), `minimatch` (11.0.9 → 11.0.10), and `node-forge` (1.4.3 → 1.4.4, `/functions`) patched across the root, `backend/`, and `functions/` lockfiles — all transitive, non-breaking bumps verified clean via `npm audit`. One item is deliberately deferred: `tar` (pulled in by `@capacitor/cli@8.6.2`) only resolves via a Capacitor **v9** major upgrade, which also touches `@capacitor/core`/`@capacitor/android` and the native build chain — tracked separately rather than forced silently.
 
 ---
 
