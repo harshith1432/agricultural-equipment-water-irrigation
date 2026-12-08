@@ -41,4 +41,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         config.delegateClass = SceneDelegate.self
         return config
     }
+
+    // Required by @capacitor-firebase/authentication's native Google Sign-In: the
+    // GoogleSignIn SDK redirects back into the app via the REVERSED_CLIENT_ID URL
+    // scheme after the user grants permissions on Google's side. Without forwarding
+    // that callback to ApplicationDelegateProxy, the SDK's pending sign-in call never
+    // resolves and the app hangs on "Authorising" forever.
+    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+    }
 }
