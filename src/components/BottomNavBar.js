@@ -27,7 +27,12 @@ export function createBottomNavBar({
   badges = {} // e.g. { synergy: 2, irrigation: 1 }
 }) {
   const container = document.createElement('nav');
-  container.className = "fixed bottom-0 inset-x-0 z-50 px-1 sm:px-3 pb-2.5 pt-1 select-none flex justify-center";
+  // pb-[env(safe-area-inset-bottom)]: keeps the nav bar clear of the iPhone
+  // home-indicator gesture strip on edge-to-edge iOS builds. Resolves to 0
+  // on Android/web, so the existing pb-2.5 still applies there via the
+  // CSS max() below.
+  container.className = "fixed bottom-0 inset-x-0 z-50 px-1 sm:px-3 pt-1 select-none flex justify-center";
+  container.style.paddingBottom = 'max(0.625rem, env(safe-area-inset-bottom))';
   container.setAttribute('role', 'navigation');
   container.setAttribute('aria-label', 'Mobile Main Navigation');
 

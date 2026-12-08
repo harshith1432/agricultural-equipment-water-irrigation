@@ -30,7 +30,12 @@ export function createAppNavigationHeader({
   onSignOut
 }) {
   const header = document.createElement('header');
-  header.className = "w-full bg-[#0E5431] text-white select-none z-50 shadow-md";
+  // pt-[env(safe-area-inset-top)]: on iOS the WKWebView draws edge-to-edge
+  // behind the status bar/notch (viewport-fit=cover in index.html), so
+  // without this the greeting/avatar/menu row rendered right under the
+  // status bar and was almost entirely hidden behind it. Resolves to 0 on
+  // Android/web, so it's a no-op there.
+  header.className = "w-full bg-[#0E5431] text-white select-none z-50 shadow-md pt-[env(safe-area-inset-top)]";
   if (typeof header.setAttribute === 'function') {
     header.setAttribute('style', 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transform: none !important; filter: none !important;');
   }
