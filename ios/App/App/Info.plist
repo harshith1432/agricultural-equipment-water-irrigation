@@ -72,5 +72,14 @@
 	<string>AgriSpectra connects to your handheld leaf spectrometer and soil sensors over Bluetooth to read crop and field data.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>AgriSpectra uses your location to map farm plots and position field sensors accurately.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.400834347024-o9ighpsj3jm01au3bdfkdb3p995s6hh0</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

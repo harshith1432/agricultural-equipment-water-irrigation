@@ -7,6 +7,20 @@ workflows:
       vars:
         XCODE_PROJECT: "ios/App/App.xcodeproj"
         XCODE_SCHEME: "App"
+        # Real Firebase web-app config for water-temo (same project the native
+        # Google Sign-In config in GoogleService-Info.plist/google-services.json
+        # points at). .env is gitignored, so Codemagic never sees it without
+        # these -- without them the build fell back to config.js's safe-default
+        # (unconfigured) values and native Google Sign-In had nothing to hand
+        # the ID token to. Not secrets: Firebase web config is meant to ship
+        # inside the client bundle.
+        VITE_FIREBASE_API_KEY: "AIzaSyAiFIN_pU0DWQmV27eGYQ6QfzQBy2NqYhY"
+        VITE_FIREBASE_AUTH_DOMAIN: "water-temo.firebaseapp.com"
+        VITE_FIREBASE_PROJECT_ID: "water-temo"
+        VITE_FIREBASE_STORAGE_BUCKET: "water-temo.firebasestorage.app"
+        VITE_FIREBASE_MESSAGING_SENDER_ID: "400834347024"
+        VITE_FIREBASE_APP_ID: "1:400834347024:web:c256b4df9d01e59f140a95"
+        VITE_FIREBASE_MEASUREMENT_ID: "G-KD02QZ83QP"
       node: 22
       xcode: latest
     triggering:

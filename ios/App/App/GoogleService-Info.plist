@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CLIENT_ID</key>
+	<string>400834347024-o9ighpsj3jm01au3bdfkdb3p995s6hh0.apps.googleusercontent.com</string>
+	<key>REVERSED_CLIENT_ID</key>
+	<string>com.googleusercontent.apps.400834347024-o9ighpsj3jm01au3bdfkdb3p995s6hh0</string>
+	<key>ANDROID_CLIENT_ID</key>
+	<string>400834347024-nqomghmtteik067nqj5bq4ue33gjbggp.apps.googleusercontent.com</string>
+	<key>API_KEY</key>
+	<string>AIzaSyDotyX6nxSS1UDgC9uWhZZHO7z16XB2Zp0</string>
+	<key>GCM_SENDER_ID</key>
+	<string>400834347024</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.agrispectra.flowfield</string>
+	<key>PROJECT_ID</key>
+	<string>water-temo</string>
+	<key>STORAGE_BUCKET</key>
+	<string>water-temo.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false></false>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false></false>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true></true>
+	<key>IS_GCM_ENABLED</key>
+	<true></true>
+	<key>IS_SIGNIN_ENABLED</key>
+	<true></true>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:400834347024:ios:704c1b31a6b030b7140a95</string>
+</dict>
+</plist>
