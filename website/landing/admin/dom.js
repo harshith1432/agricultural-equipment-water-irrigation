@@ -232,6 +232,13 @@ export function statusBadge(label, explicitTone = null) {
   );
 }
 
+export function kv(label, val, mono = false) {
+  return el('div', { className: 'kv-item' },
+    el('span', { className: 'kv-label' }, label),
+    el('span', { className: mono ? 'kv-val mono' : 'kv-val' }, String(val ?? '—'))
+  );
+}
+
 export function emptyBox(title, description, actionBtn = null) {
   return el('div', { className: 'empty-state' },
     el('p', { className: 'empty-state-title' }, title),

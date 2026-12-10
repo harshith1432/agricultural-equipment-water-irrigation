@@ -33,7 +33,7 @@ router.use(standardApiLimiter, authenticate);
  * Ingest LABART 8-in-1 raw or converted soil measurements
  * Source modes: 'WIFI_CLOUD' | 'USB_TYPE_C' | 'BLUETOOTH_BLE'
  */
-router.post('/soil/scans', (req, res) => {
+router.post('/scans', (req, res) => {
   try {
     const payload = req.body;
     if (!payload || Object.keys(payload).length === 0) {
@@ -89,7 +89,7 @@ router.post('/soil/scans', (req, res) => {
  * Direct Wi-Fi IoT gateway / sensor node packet ingestion
  * connectionMode: 'WIFI_DIRECT', source: 'WIFI_CLOUD'
  */
-router.post('/telemetry/soil/raw', (req, res) => {
+router.post('/telemetry/raw', (req, res) => {
   try {
     const rawPacket = req.body;
     if (!rawPacket || (!rawPacket.rawModbus && !rawPacket.measurements && rawPacket.moisture === undefined)) {
@@ -127,7 +127,7 @@ router.post('/telemetry/soil/raw', (req, res) => {
  * Fast query endpoint for mobile app: returns latest reading
  * Supports ?deviceId=..., ?plotId=..., ?farmId=...
  */
-router.get('/soil/latest', (req, res) => {
+router.get('/latest', (req, res) => {
   try {
     const { deviceId, plotId, fieldId, farmId } = req.query;
     const latest = centralStorage.getLatestSoilScan({
@@ -156,7 +156,7 @@ router.get('/soil/latest', (req, res) => {
  * GET /api/soil/scans
  * List all soil scans with optional filtering
  */
-router.get('/soil/scans', (req, res) => {
+router.get('/scans', (req, res) => {
   try {
     const { farmId, fieldId, plotId, deviceId, source, limit } = req.query;
     const scans = centralStorage.getSoilScans({
@@ -185,7 +185,7 @@ router.get('/soil/scans', (req, res) => {
  * GET /api/soil/scans/:id
  * Fetch single soil scan record
  */
-router.get('/soil/scans/:id', (req, res) => {
+router.get('/scans/:id', (req, res) => {
   try {
     const { id } = req.params;
     const scan = centralStorage.getSoilScanById(id);
@@ -206,7 +206,7 @@ router.get('/soil/scans/:id', (req, res) => {
  * GET /api/soil/scans/:id/results
  * Farmer-friendly agronomic interpretations with crop profile thresholds
  */
-router.get('/soil/scans/:id/results', (req, res) => {
+router.get('/scans/:id/results', (req, res) => {
   try {
     const { id } = req.params;
     const scan = centralStorage.getSoilScanById(id);
@@ -242,7 +242,7 @@ router.get('/soil/scans/:id/results', (req, res) => {
  * GET /api/soil/history
  * Historical time-series with depth, crop stage, and sensor metadata
  */
-router.get('/soil/history', (req, res) => {
+router.get('/history', (req, res) => {
   try {
     const { fieldId, plotId, farmId, depth, limit } = req.query;
     const history = centralStorage.getSoilHistory({

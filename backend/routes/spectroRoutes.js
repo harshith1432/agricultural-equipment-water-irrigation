@@ -22,8 +22,7 @@ const router = Router();
 // Protect all spectroscopy endpoints with enterprise authentication / ID token verification
 // and a standard rate limiter (mobile handhelds sync scans in bursts, but should
 // never be able to flood the ingestion endpoint).
-router.use('/spectroscopy', standardApiLimiter, authenticate);
-router.use('/spectral', standardApiLimiter, authenticate);
+router.use(standardApiLimiter, authenticate);
 
 // ===========================================================================
 // 1. INGESTION & SYNCHRONIZATION ENDPOINTS
@@ -43,7 +42,7 @@ router.use('/spectral', standardApiLimiter, authenticate);
  *   - Permanently writes to Cloud Firestore.
  *   - Returns explicit verification confirmation: { success: true, scanId, cloudDocumentId, syncedAt }.
  */
-router.post(['/spectroscopy/sync', '/spectral/sync'], async (req, res) => {
+router.post('/sync', async (req, res) => {
   try {
     const payload = req.body;
     if (!payload || (typeof payload === 'object' && Object.keys(payload).length === 0)) {
@@ -97,7 +96,7 @@ router.post(['/spectroscopy/sync', '/spectral/sync'], async (req, res) => {
  * Supports single scan ingestion or batch upload.
  * Returns explicit verification confirmation with cloudDocumentId and syncedAt.
  */
-router.post(['/spectroscopy/scans', '/spectral/scans'], async (req, res) => {
+router.post('/scans', async (req, res) => {
   try {
     const payload = req.body;
     if (!payload || (typeof payload === 'object' && Object.keys(payload).length === 0)) {
@@ -153,7 +152,7 @@ router.post(['/spectroscopy/scans', '/spectral/scans'], async (req, res) => {
  * Fast query endpoint for mobile app: returns latest spectral scan
  * Supports ?deviceId=..., ?plotId=..., ?farmId=...
  */
-router.get('/spectroscopy/latest', (req, res) => {
+router.get('/latest', (req, res) => {
   try {
     const { deviceId, plotId, farmId } = req.query;
     const latest = centralStorage.getLatestSpectroScan({ deviceId, plotId, farmId });
@@ -179,7 +178,7 @@ router.get('/spectroscopy/latest', (req, res) => {
  * List spectroscopy scans with pagination (?limit=..., ?offset=..., ?since=...)
  * and multi-tenant filters (?farmId=..., ?plotId=..., ?deviceId=..., ?source=...)
  */
-router.get(['/spectroscopy/scans', '/spectral/scans'], (req, res) => {
+router.get('/scans', (req, res) => {
   try {
     const { farmId, plotId, deviceId, source, limit, offset, since } = req.query;
     let scans = centralStorage.getSpectroScans({ farmId, plotId, deviceId, source });
@@ -224,7 +223,7 @@ router.get(['/spectroscopy/scans', '/spectral/scans'], (req, res) => {
  * GET /api/spectroscopy/scans/:scanId
  * Retrieve specific scan by scanId returning both raw and processed data.
  */
-router.get(['/spectroscopy/scans/:scanId', '/spectral/scans/:scanId'], async (req, res) => {
+router.get('/scans/:scanId', async (req, res) => {
   try {
     const { scanId } = req.params;
     let scan = centralStorage.getSpectroScanById(scanId);
@@ -291,7 +290,7 @@ router.get(['/spectroscopy/scans/:scanId', '/spectral/scans/:scanId'], async (re
  * GET /api/spectroscopy/scans/:id/results
  * Returns chemometrics indices, nitrogen prescriptions, and pathogen diagnosis
  */
-router.get(['/spectroscopy/scans/:id/results', '/spectral/scans/:id/results'], (req, res) => {
+router.get('/scans/:id/results', (req, res) => {
   try {
     const { id } = req.params;
     const scan = centralStorage.getSpectroScanById(id);

@@ -2381,6 +2381,165 @@ export class AdminConsoleService {
     return { ok: true, device: updated };
   }
 
+  // ===== NODE (LoRa) MANAGEMENT =====
+
+  /**
+   * Assign a NODE device to a GATEWAY
+   * Called via POST /api/devices/:gatewayId/nodes/assign
+   */
+  async assignNodeToGateway(gatewayId, nodeId, actor = 'superadmin_console') {
+    const gateway = await firestoreClient.getDoc(`devices/${gatewayId}`);
+    if (!gateway || gateway.deviceType !== 'GATEWAY') {
+      throw createHttpError(`Gateway '${gatewayId}' not found or not a GATEWAY type.`, 404);
+    }
+
+    const node = await firestoreClient.getDoc(`devices/${nodeId}`);
+    if (!node) throw createHttpError(`Node '${nodeId}' not found.`, 404);
+    if (node.deviceType !== 'NODE') throw createHttpError(`Device '${nodeId}' is not a NODE type.`, 400);
+    if (node.gatewayId && node.gatewayId !== gatewayId) {
+      throw createHttpError(`Node already assigned to gateway ${node.gatewayId}`, 400);
+    }
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    await firestoreClient.setDocument(`devices/${nodeId}`, {
+      gatewayId,
+      status: 'UNASSIGNED', // Node starts unassigned to farm/plot
+      updatedAt: now
+    }, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'INFO',
+      action: `Assigned LoRa node '${nodeId}' to gateway '${gatewayId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: gateway.farmId || null,
+      targetId: nodeId,
+      oldState: { gatewayId: node.gatewayId || null },
+      newState: { gatewayId }
+    });
+
+    this.emitEvent('device_event', { 
+      deviceId: nodeId, 
+      gatewayId, 
+      action: 'NODE_ASSIGNED', 
+      status: 'UNASSIGNED' 
+    });
+    this.emitInvalidation('devices', gateway.farmId, 'node_assigned');
+    
+    // Notify gateway via WebSocket
+    deviceWsManager.notifyNodeAssignment(gatewayId, {
+      nodeId,
+      action: 'assign',
+      nodeInfo: {
+        valveId: node.valveId,
+        farmId: node.farmId,
+        plotId: node.plotId
+      }
+    });
+
+    return { ok: true, gatewayId, nodeId, message: 'Node assigned to gateway' };
+  }
+
+  /**
+   * Unassign a NODE device from its GATEWAY
+   * Called via POST /api/devices/:gatewayId/nodes/unassign
+   */
+  async unassignNodeFromGateway(gatewayId, nodeId, actor = 'superadmin_console') {
+    const gateway = await firestoreClient.getDoc(`devices/${gatewayId}`);
+    if (!gateway || gateway.deviceType !== 'GATEWAY') {
+      throw createHttpError(`Gateway '${gatewayId}' not found or not a GATEWAY type.`, 404);
+    }
+
+    const node = await firestoreClient.getDoc(`devices/${nodeId}`);
+    if (!node) throw createHttpError(`Node '${nodeId}' not found.`, 404);
+    if (node.gatewayId !== gatewayId) {
+      throw createHttpError(`Node not assigned to this gateway`, 400);
+    }
+
+    const now = new Date().toISOString();
+    const actorInfo = normalizeActor(actor);
+
+    await firestoreClient.setDocument(`devices/${nodeId}`, {
+      gatewayId: null,
+      updatedAt: now
+    }, { merge: true });
+
+    await this.writeAuditLog({
+      category: 'DEVICE_FLEET',
+      severity: 'INFO',
+      action: `Unassigned LoRa node '${nodeId}' from gateway '${gatewayId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: gateway.farmId || null,
+      targetId: nodeId,
+      oldState: { gatewayId },
+      newState: { gatewayId: null }
+    });
+
+    this.emitEvent('device_event', { 
+      deviceId: nodeId, 
+      gatewayId, 
+      action: 'NODE_UNASSIGNED', 
+      status: 'UNASSIGNED' 
+    });
+    this.emitInvalidation('devices', gateway.farmId, 'node_unassigned');
+    
+    // Notify gateway via WebSocket
+    deviceWsManager.notifyNodeAssignment(gatewayId, {
+      nodeId,
+      action: 'unassign'
+    });
+
+    return { ok: true, gatewayId, nodeId, message: 'Node unassigned from gateway' };
+  }
+
+  /**
+   * List all gateways with their assigned nodes
+   */
+  async listGatewaysWithNodes() {
+    const allDevices = await firestoreClient.getCollection('devices', {
+      orderBy: { field: 'registeredAt', direction: 'DESCENDING' }
+    });
+    
+    const gateways = allDevices.filter(d => d.deviceType === 'GATEWAY');
+    const nodes = allDevices.filter(d => d.deviceType === 'NODE');
+    
+    const result = gateways.map(gw => ({
+      ...sanitizeDeviceRecord(gw),
+      nodes: nodes
+        .filter(n => n.gatewayId === gw.deviceId)
+        .map(n => sanitizeDeviceRecord(n))
+    }));
+    
+    return { ok: true, count: result.length, data: result };
+  }
+
+  /**
+   * Get nodes assigned to a specific gateway
+   */
+  async getGatewayNodes(gatewayId) {
+    const gateway = await firestoreClient.getDoc(`devices/${gatewayId}`);
+    if (!gateway || gateway.deviceType !== 'GATEWAY') {
+      throw createHttpError(`Gateway '${gatewayId}' not found or not a GATEWAY type.`, 404);
+    }
+    
+    const nodes = await firestoreClient.getCollection('devices', {
+      where: [{ field: 'gatewayId', operator: '==', value: gatewayId }],
+      orderBy: { field: 'registeredAt', direction: 'DESCENDING' }
+    });
+    
+    return { 
+      ok: true, 
+      gatewayId, 
+      gateway: sanitizeDeviceRecord(gateway),
+      count: nodes.length, 
+      data: nodes.map(n => sanitizeDeviceRecord(n)) 
+    };
+  }
+
   async blockDevice(deviceId, { reason = 'Blocked by administrator' } = {}, actor = 'superadmin_console') {
     const device = await firestoreClient.getDoc(`devices/${deviceId}`);
     if (!device) throw createHttpError(`Device '${deviceId}' not found.`, 404);
@@ -2485,6 +2644,21 @@ export class AdminConsoleService {
     });
 
     this.emitEvent('device_event', { deviceId, action: 'KEY_ROTATED', farmId: device.farmId || null, plotId: device.plotId || null, status: device.status });
+    
+    // If rotating a GATEWAY, also notify it to distribute new tokens to its nodes
+    if (device.deviceType === 'GATEWAY') {
+      // Get assigned nodes
+      const nodes = await firestoreClient.getCollection('devices', {
+        where: [{ field: 'gatewayId', operator: '==', value: deviceId }]
+      }).catch(() => []);
+      const nodeIds = nodes.map(n => n.deviceId);
+      
+      deviceWsManager.notifyTokenRotated(deviceId, {
+        newToken: newAuthToken,
+        rotatedNodeIds: nodeIds
+      });
+    }
+    
     deviceWsManager.disconnectDevice(deviceId, 'KEY_ROTATED');
     return { ok: true, deviceId, newAuthToken, deviceToken: newAuthToken, rotatedAt: now };
   }

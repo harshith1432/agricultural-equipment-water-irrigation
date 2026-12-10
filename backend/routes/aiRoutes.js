@@ -27,7 +27,7 @@ router.use(standardApiLimiter, authenticate);
  * GET /api/analytics/farm-overview
  * Executive entrepreneur & farm owner macro-overview
  */
-router.get('/analytics/farm-overview', (req, res) => {
+router.get('/farm-overview', (req, res) => {
   try {
     const farmId = req.query.farmId || req.headers['x-farm-id'] || "farm-valley-1";
     const overview = aiIntelligenceEngine.getFarmOverview(farmId);
@@ -45,7 +45,7 @@ router.get('/analytics/farm-overview', (req, res) => {
  * GET /api/analytics/field-comparison
  * Comparative analysis across all farming parcels (soil, canopy, water, state)
  */
-router.get('/analytics/field-comparison', (req, res) => {
+router.get('/field-comparison', (req, res) => {
   try {
     const farmId = req.query.farmId || req.headers['x-farm-id'] || "farm-valley-1";
     const comparison = aiIntelligenceEngine.getFieldComparison(farmId);
@@ -68,7 +68,7 @@ router.get('/analytics/field-comparison', (req, res) => {
  * Cross-correlates multi-modal data:
  *   Soil NPK/Moisture + Spectroscopy Vitality/LWI + Ambient Temp/Humidity + Irrigation Flow
  */
-router.post('/ai/analyze', async (req, res) => {
+router.post('/analyze', async (req, res) => {
   try {
     const params = req.body || {};
     const prediction = await aiIntelligenceEngine.analyzeField(params);
@@ -87,7 +87,7 @@ router.post('/ai/analyze', async (req, res) => {
  * GET /api/ai/recommendations
  * Closed-loop actionable farmer advice with calibrated confidence & model version
  */
-router.get('/ai/recommendations', async (req, res) => {
+router.get('/recommendations', async (req, res) => {
   try {
     const farmId = req.query.farmId || req.headers['x-farm-id'] || "farm-valley-1";
     const recommendations = await aiIntelligenceEngine.getRecommendations({ farmId });

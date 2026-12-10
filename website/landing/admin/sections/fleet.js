@@ -7,6 +7,7 @@ import {
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
   openFormModal, closeDialog, openDrawer, showToast, errorBox
 } from '../dom.js';
+import { kv } from '../dom.js';
 import { renderDeviceTelemetryChart } from '../charts.js';
 import { createIcon } from '../icons.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -21,6 +22,7 @@ export async function renderFleetSection(container) {
     tabs: [
       { id: 'matrix', label: '4-Line Fleet Matrix' },
       { id: 'twins', label: 'ESP32 Provisioning & Twins' },
+      { id: 'gateways', label: 'LoRa Gateways & Nodes' },
       { id: 'peripherals', label: 'Spectrometers & Probes' }
     ],
     onChange: (id) => {
@@ -35,6 +37,7 @@ export async function renderFleetSection(container) {
     if (!panel) return;
     if (id === 'matrix') await renderMatrixTab(panel, () => tabs.selectTab('twins'));
     if (id === 'twins') await renderTwinsTab(panel);
+    if (id === 'gateways') await renderGatewaysTab(panel);
     if (id === 'peripherals') await renderPeripheralsTab(panel);
   }
 
@@ -301,6 +304,245 @@ async function renderTwinsTab(panel) {
   farmSelect.addEventListener('change', () => reload(true));
 
   await reload(true);
+}
+
+/* --------------------------------------------------------------------------
+   Sub-tab 3: LoRa Gateways & Nodes
+   -------------------------------------------------------------------------- */
+async function renderGatewaysTab(panel) {
+  clear(panel);
+  
+  const summaryStrip = el('div', { className: 'stat-summary-row' });
+  const tableMount = el('div');
+  const footerMount = el('div', { className: 'table-footer' });
+
+  const wrap = el('div', { className: 'panel' },
+    summaryStrip,
+    el('div', { className: 'filter-bar' },
+      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: () => loadGateways() }, 'Refresh Gateways')
+    ),
+    tableMount,
+    footerMount
+  );
+  panel.appendChild(wrap);
+
+  const tableObj = createSortableTable({
+    caption: 'LoRa Gateways & Assigned Nodes',
+    columns: [
+      { label: 'Gateway ID', type: 'text' },
+      { label: 'Type', type: 'text' },
+      { label: 'Status', type: 'text' },
+      { label: 'Assigned Nodes', type: 'number', numeric: true },
+      { label: 'Farm / Plot', type: 'text' },
+      { label: 'Last Seen', type: 'date' },
+      { label: 'Actions', sortable: false }
+    ],
+    emptyTitle: '0 LoRa Gateways registered',
+    emptyDesc: 'Register ESP32 devices with deviceType: "GATEWAY" to appear here.'
+  });
+  tableMount.appendChild(tableObj.region);
+
+  async function loadGateways() {
+    try {
+      const res = await apiRequest('/api/admin/gateways');
+      if (tableObj.region.parentElement !== tableMount) {
+        tableMount.replaceChildren(tableObj.region);
+      }
+      const gateways = res.data || [];
+      
+      const totalNodes = gateways.reduce((sum, gw) => sum + (gw.nodes?.length || 0), 0);
+      const onlineGws = gateways.filter(gw => gw.connectivity === 'online').length;
+      
+      clear(summaryStrip);
+      [
+        ['Gateways', gateways.length],
+        ['Online', onlineGws],
+        ['Offline', gateways.length - onlineGws],
+        ['Total Nodes', totalNodes]
+      ].forEach(([lbl, val]) => {
+        summaryStrip.appendChild(el('span', { className: 'stat-summary-item' }, `${lbl}: `, el('strong', null, fmtInt(val))));
+      });
+
+      tableObj.setRows(gateways.map((gw) => {
+        const nodes = gw.nodes || [];
+        const nodeCount = nodes.length;
+        const onlineNodes = nodes.filter(n => n.connectivity === 'online').length;
+        
+        return el('tr', null,
+          el('th', { scope: 'row' },
+            el('div', { className: 'mono' }, gw.deviceId),
+            gw.macAddress ? el('div', { className: 'mono-meta' }, gw.macAddress) : null
+          ),
+          el('td', { className: 'mono' }, gw.deviceType || 'GATEWAY'),
+          el('td', null, statusBadge(gw.connectivity || gw.status || 'unassigned')),
+          el('td', { className: 'num', dataset: { value: String(nodeCount) } },
+            el('div', null, 
+              el('strong', null, String(nodeCount)),
+              el('span', { className: 'mono-meta' }, ` (${onlineNodes} online)`)
+            )
+          ),
+          el('td', { className: 'mono' }, 
+            gw.farmId ? `${gw.farmId} / ${gw.plotId || '—'}` : 'Unassigned'
+          ),
+          el('td', { className: 'mono', dataset: { value: String(gw.lastSeenAt ? new Date(gw.lastSeenAt).getTime() : 0) } }, fmtRelativeAge(gw.lastSeenAt)),
+          el('td', null,
+            el('div', { className: 'cell-actions' },
+              createActionMenu([
+                { label: 'View Nodes', onClick: () => openGatewayNodesDrawer(gw) },
+                { label: 'Assign Node', onClick: () => openAssignNodeModal(gw, loadGateways) },
+                { label: 'Rotate Key', onClick: () => handleRotateKey(gw) },
+                { label: 'Decommission', danger: true, onClick: () => openDecommissionModal(gw, loadGateways) }
+              ])
+            )
+          )
+        );
+      }));
+      
+      clear(footerMount);
+      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${gateways.length} gateway(s)`));
+    } catch (err) {
+      clear(footerMount);
+      clear(tableMount);
+      tableMount.appendChild(errorBox(`Failed to load gateways: ${err.message}`, loadGateways));
+    }
+  }
+
+  await loadGateways();
+}
+
+async function openGatewayNodesDrawer(gateway) {
+  const nodes = gateway.nodes || [];
+  
+  const tableObj = createSortableTable({
+    caption: `Nodes assigned to gateway ${gateway.deviceId}`,
+    columns: [
+      { label: 'Node ID', type: 'text' },
+      { label: 'Valve ID', type: 'text' },
+      { label: 'Status', type: 'text' },
+      { label: 'Farm / Plot', type: 'text' },
+      { label: 'Battery / RSSI', type: 'text' },
+      { label: 'Last Seen', type: 'date' },
+      { label: 'Actions', sortable: false }
+    ],
+    emptyTitle: 'No nodes assigned to this gateway',
+    emptyDesc: 'Use "Assign Node" from the gateway row to add LoRa nodes.'
+  });
+
+  const bodyNode = el('div', { className: 'stack-form' },
+    el('div', { className: 'kv-grid' },
+      kv('Gateway ID', gateway.deviceId, true),
+      kv('Gateway Status', gateway.connectivity || gateway.status),
+      kv('Farm / Plot', gateway.farmId ? `${gateway.farmId} / ${gateway.plotId || '—'}` : 'Unassigned'),
+      kv('Total Nodes', String(nodes.length)),
+      kv('Online Nodes', String(nodes.filter(n => n.connectivity === 'online').length))
+    ),
+    tableObj.region
+  );
+
+  openDrawer({
+    eyebrow: 'LoRa Gateway Nodes',
+    title: gateway.deviceId,
+    bodyNode
+  });
+
+  tableObj.setRows(nodes.map((node) => {
+    const battery = node.batteryMv ? `${node.batteryMv} mV` : '—';
+    const rssi = node.rssiDbm ? `${node.rssiDbm} dBm` : '—';
+    
+    return el('tr', null,
+      el('th', { scope: 'row' },
+        el('div', { className: 'mono' }, node.deviceId),
+        node.macAddress ? el('div', { className: 'mono-meta' }, node.macAddress) : null
+      ),
+      el('td', { className: 'mono' }, node.valveId || '—'),
+      el('td', null, statusBadge(node.connectivity || node.status || 'unassigned')),
+      el('td', { className: 'mono' }, node.farmId ? `${node.farmId} / ${node.plotId || '—'}` : 'Unassigned'),
+      el('td', { className: 'mono' }, `${battery} / ${rssi}`),
+      el('td', { className: 'mono', dataset: { value: String(node.lastSeenAt ? new Date(node.lastSeenAt).getTime() : 0) } }, fmtRelativeAge(node.lastSeenAt)),
+      el('td', null,
+        el('div', { className: 'cell-actions' },
+          createActionMenu([
+            { label: 'Unassign', danger: true, onClick: () => unassignNode(gateway.deviceId, node.deviceId, loadGateways) }
+          ])
+        )
+      )
+    );
+  }));
+}
+
+async function openAssignNodeModal(gateway, onDone) {
+  // Fetch available unassigned NODE-type devices
+  try {
+    const res = await apiRequest('/api/admin/devices', { query: { status: 'unassigned', limit: 100 } });
+    const allDevices = res.devices || [];
+    const availableNodes = allDevices.filter(d => d.deviceType === 'NODE' && !d.gatewayId);
+    
+    const errBox = el('div', { className: 'inline-alert', role: 'alert', hidden: true });
+    
+    const nodeIn = el('select', { id: 'assignNodeSelect', required: true },
+      el('option', { value: '' }, 'Select a node device…'),
+      ...availableNodes.map(n => el('option', { value: n.deviceId }, `${n.deviceId} (${n.macAddress || 'no MAC'})`))
+    );
+    
+    if (availableNodes.length === 0) {
+      nodeIn.disabled = true;
+      nodeIn.replaceChildren(el('option', { value: '' }, 'No unassigned NODE devices available. Register devices with deviceType: NODE first.'));
+    }
+    
+    const btn = el('button', { type: 'submit', className: 'btn btn-primary', disabled: availableNodes.length === 0 }, 'Assign node to gateway');
+    
+    const form = el('form', { className: 'stack-form' },
+      el('p', null, `Assign a LoRa node to gateway ${gateway.deviceId}. The node must be registered with deviceType: NODE and not already assigned.`),
+      el('div', { className: 'field' }, el('label', { for: 'assignNodeSelect' }, 'Node Device'), nodeIn),
+      errBox,
+      el('div', { className: 'modal-footer' },
+        el('button', { type: 'button', className: 'btn btn-outline', onClick: () => closeDialog('formModalDialog') }, 'Cancel'),
+        btn
+      )
+    );
+    
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errBox.hidden = true;
+      if (!nodeIn.value) {
+        errBox.textContent = 'Select a node device.';
+        errBox.hidden = false;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await apiRequest(`/api/admin/devices/${encodeURIComponent(gateway.deviceId)}/nodes/assign`, {
+          method: 'POST',
+          body: { nodeId: nodeIn.value }
+        });
+        closeDialog('formModalDialog');
+        showToast(`Node ${nodeIn.value} assigned to gateway ${gateway.deviceId}`, 'ok');
+        onDone();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    
+    openFormModal({ title: `Assign Node to Gateway ${gateway.deviceId}`, bodyNode: form });
+  } catch (err) {
+    showToast(`Failed to load available nodes: ${err.message}`, 'critical');
+  }
+}
+
+async function unassignNode(gatewayId, nodeId, onDone) {
+  try {
+    await apiRequest(`/api/admin/devices/${encodeURIComponent(gatewayId)}/nodes/unassign`, {
+      method: 'POST',
+      body: { nodeId }
+    });
+    showToast(`Node ${nodeId} unassigned from gateway ${gatewayId}`, 'warn');
+    onDone();
+  } catch (err) {
+    showToast(`Unassign failed: ${err.message}`, 'critical');
+  }
 }
 
 export async function openDeviceInspector(device) {
@@ -736,9 +978,4 @@ async function renderPeripheralsTab(panel) {
   await loadPeripherals();
 }
 
-function kv(label, val, mono = false) {
-  return el('div', { className: 'kv-item' },
-    el('span', { className: 'kv-label' }, label),
-    el('span', { className: mono ? 'kv-val mono' : 'kv-val' }, String(val ?? '—'))
-  );
-}
+

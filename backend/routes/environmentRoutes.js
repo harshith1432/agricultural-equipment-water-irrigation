@@ -28,7 +28,7 @@ router.use(standardApiLimiter, authenticate);
  * POST /api/environment/readings
  * Ingest ambient temperature & humidity from physical USB-C, Wi-Fi IoT node, or BLE
  */
-router.post('/environment/readings', (req, res) => {
+router.post('/readings', (req, res) => {
   try {
     const payload = req.body;
     if (!payload || (payload.temperature === undefined && payload.temp === undefined)) {
@@ -65,7 +65,7 @@ router.post('/environment/readings', (req, res) => {
  *   - USB_TYPE_C
  *   - BLUETOOTH_BLE
  */
-router.get('/environment/latest', (req, res) => {
+router.get('/latest', (req, res) => {
   try {
     const { farmId, plotId, source } = req.query;
 
@@ -129,7 +129,7 @@ router.all('/environment/weather', async (req, res) => {
  * GET /api/environment/history
  * Historical environmental trends (daily min/max, VPD, solar radiation)
  */
-router.get('/environment/history', (req, res) => {
+router.get('/history', (req, res) => {
   try {
     const { farmId, plotId, source, limit } = req.query;
     const history = centralStorage.getEnvHistory({ farmId, plotId, source, limit });

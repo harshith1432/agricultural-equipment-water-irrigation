@@ -219,11 +219,13 @@ app.use('/api', healthRoutes);
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api', adminRoutes);
 app.use('/api', telemetryRoutes);
-app.use('/api', irrigationRoutes);
-app.use('/api', soilRoutes);
-app.use('/api', spectroRoutes);
-app.use('/api', environmentRoutes);
-app.use('/api', aiRoutes);
+app.use('/api/irrigation', irrigationRoutes);
+app.use('/api/soil', soilRoutes);
+app.use('/api/spectroscopy', spectroRoutes);
+app.use('/api/spectral', spectroRoutes);
+app.use('/api/environment', environmentRoutes);
+app.use('/api/analytics', aiRoutes);
+app.use('/api/ai', aiRoutes);
 app.use('/api', platformRoutes);
 app.use('/api', valveDeviceRoutes);
 

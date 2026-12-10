@@ -1,0 +1,226 @@
+%PDF-1.4
+%“Œ‹ž ReportLab Generated PDF document (opensource)
+1 0 obj
+<<
+/F1 2 0 R /F2 3 0 R /F3 4 0 R /F4 10 0 R /F5 12 0 R
+>>
+endobj
+2 0 obj
+<<
+/BaseFont /Helvetica /Encoding /WinAnsiEncoding /Name /F1 /Subtype /Type1 /Type /Font
+>>
+endobj
+3 0 obj
+<<
+/BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding /Name /F2 /Subtype /Type1 /Type /Font
+>>
+endobj
+4 0 obj
+<<
+/BaseFont /Courier /Encoding /WinAnsiEncoding /Name /F3 /Subtype /Type1 /Type /Font
+>>
+endobj
+5 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/tree/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve)
+>> /Border [ 0 0 0 ] /Rect [ 166.008 601.1 554.8096 611.66 ] /Subtype /Link /Type /Annot
+>>
+endobj
+6 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/tree/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve)
+>> /Border [ 0 0 0 ] /Rect [ 56.8 588.6 172.7136 599.16 ] /Subtype /Link /Type /Annot
+>>
+endobj
+7 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/ESP32_TTGO_LoRa32_IrrigationValve.ino)
+>> /Border [ 0 0 0 ] /Rect [ 172.8456 576.1 552.8472 586.66 ] /Subtype /Link /Type /Annot
+>>
+endobj
+8 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/ESP32_TTGO_LoRa32_IrrigationValve.ino)
+>> /Border [ 0 0 0 ] /Rect [ 56.8 563.6 353.1928 574.16 ] /Subtype /Link /Type /Annot
+>>
+endobj
+9 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation)
+>> /Border [ 0 0 0 ] /Rect [ 154.2424 551.1 427.632 561.66 ] /Subtype /Link /Type /Annot
+>>
+endobj
+10 0 obj
+<<
+/BaseFont /Symbol /Name /F4 /Subtype /Type1 /Type /Font
+>>
+endobj
+11 0 obj
+<<
+/Annots [ 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R ] /Contents 25 0 R /MediaBox [ 0 0 612 792 ] /Parent 24 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 
+  /Trans <<
+
+>> /Type /Page
+>>
+endobj
+12 0 obj
+<<
+/BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding /Name /F5 /Subtype /Type1 /Type /Font
+>>
+endobj
+13 0 obj
+<<
+/Contents 26 0 R /MediaBox [ 0 0 612 792 ] /Parent 24 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 /Trans <<
+
+>> 
+  /Type /Page
+>>
+endobj
+14 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/tree/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 645.4225 532.1682 656.9225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+15 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/ESP32_TTGO_LoRa32_IrrigationValve.ino)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 623.9225 520.6312 635.4225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+16 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/README.md)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 590.9225 471.2379 602.4225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+17 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/platformio.ini)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 569.4225 432.0536 580.9225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+18 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/secrets.h.example)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 536.4225 452.3554 547.9225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+19 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/root_ca_certs.h)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 503.4225 442.2128 514.9225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+20 0 obj
+<<
+/A <<
+/S /URI /Type /Action /URI (https://github.com/harshith1432/agricultural-equipment-water-irrigation/blob/main/firmware/ESP32_TTGO_LoRa32_IrrigationValve/LED_Smoke_Test_Standalone/LED_Smoke_Test_Standalone.ino)
+>> /Border [ 0 0 0 ] /Rect [ 362.4 470.4225 489.7303 481.9225 ] /Subtype /Link /Type /Annot
+>>
+endobj
+21 0 obj
+<<
+/Annots [ 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R ] /Contents 27 0 R /MediaBox [ 0 0 612 792 ] /Parent 24 0 R /Resources <<
+/Font 1 0 R /ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>> /Rotate 0 
+  /Trans <<
+
+>> /Type /Page
+>>
+endobj
+22 0 obj
+<<
+/PageMode /UseNone /Pages 24 0 R /Type /Catalog
+>>
+endobj
+23 0 obj
+<<
+/Author (AgriSpectra Flow & Field) /CreationDate (D:20261202114526+05'00') /Creator (\(unspecified\)) /Keywords () /ModDate (D:20261202114526+05'00') /Producer (ReportLab PDF Library - \(opensource\)) 
+  /Subject (\(unspecified\)) /Title (AgriSpectra ESP32 Irrigation Valve Firmware & Wiring Guide) /Trapped /False
+>>
+endobj
+24 0 obj
+<<
+/Count 3 /Kids [ 11 0 R 13 0 R 21 0 R ] /Type /Pages
+>>
+endobj
+25 0 obj
+<<
+/Filter [ /ASCII85Decode /FlateDecode ] /Length 3321
+>>
+stream
+Gau`VD/\/g')nJ00t7`!B=F0qlGZX:4WlE'bJB1ofL`P;!(413>?b8$8oh3tglK2n.8dAsa%73)[V-kAjNMT<bVMVl"EaQ7`6[*Li+*7eErq$3p]62MR5"%rDg_';J_"s\^$C42(`%6gr9[=u1>q<S5dTD5+9L$C*&(XBL*]s1V,@%$_WW*YlYrj$RhVmMY%&@Q1dh0Abp9*#>EI))!0Wfu`6tf#i34N7DV-F6K.KchO'j#>MtL&=`QQQD9@=!X'%<KoDk7*<FdT9E05RsZf>24DU9+=SALqO#8J97\/;PO\DbUluROsP-kloK5i?=0[JFP;J[Yb)$:;\fe2@R8Z"&eC^'cjYiYAI0sf]Z6$3SbfI(T0b0\e%"qW+EPfQ4XUG.9OMS8%8";@IWd0JM&3>08S0*`G/5W(545IJuMBh'mk(r-9%.RHpHkb!a<GELqh%O>0#j!d>H2S`.RY8IY*'dH,)`gmO@NiD_s:!gj.j'K1dlfT0+rgpILVJZ']_#@NG5[_[0[/D*s6I[LjJ;K%:N$>"9,8(,o$1Eqd)(DP/X>7m%'0a'LN6)4\WYc4L>QHsZWi<r]3"rF,ce1&gCW2]an"rK$8;1co'qMP_.IkaH;e"%K%A@d#]YqRs646]dI8s-:>!^;N2C)tXTBHb#J,"+U;n4RV#R^YBk(ms9,IgVO>J2TUA)1gSSb:MJ(c?am[a;%>LZ!*]nfQ:X[g\cR)ElV_27nMcMA;rNfd*0N8@:rgr.Z&U;U>W`*K!deZM.RTMXYa_[j>[]IXF+id=R]a92I-3?&m4`Zf3.qOA1m_U_M0IWD&3II;ffTnD!<1iOo">Tb"1\DhN<gb!^<9!TX-k:=LX^6aFX/aMZm;U`VRDK^`F2C7R`I1'1dPM/8)ujE5i's&Z8bA/llq6F:bRFeE]o-:fo2aVoRl?tMI8LTK@pdV@Ml1K"K.&*5k[2Mgf(;g;2B.1/lIcZ52IA&.7iRX"PE-6[gTV#&tB-Bi&hKtQIH&EjM5&:`oj\LZ;l5#l22gUG-Ze+%\Hkd+ZHDGCn-H<$">A$]b;9sP:JLgcqn050"8URM(be`O4DVgQD)(^>?VTW%K?8i\mlYudjB:'cBsQ7];'?$mN-b15N0!@FVmH5B]1:uZbOmn%6<S.q!X91fS53F7*sXC-T7;>NmQ<HIH-f'Ft/ri7Q1saAQTBE/=Z:7,2`o^&Lj1$.RhgV>';rjBQ,]=)Scp9G+F&5]/\#Z*R\S]/5.cahltIS7WsWo,S#%\AW[a%'<<gP(@o>fj`MSE@pPLPo=SHC,euMuM!)81L2KqHib7.lnE\VF'doCcASV(>TpGlm_+YuJ!Mn`ZbN"'ib`[2th%R'sP'*"0*j3?:d#:$lj*<>ZMt8,7r0X>R;,Nk6]AlMceeud(%f@HcMCX(/LEp3#SEI2>ilen?+q:\!aO"73Q3CB<Xch=DcU=Tj>mJ#)CXnTe\2P=%L6orU*dmqqZt@/QiMX8d>TkhF=dt#P_^?JOmrIIBrP:G6SI'!aO1_\L%l9fTU:8,@_Q_%/L`d2W,u-('TAXDq+=j?c!Ko88eVc\8XBEC<G]m7l[#1Jp6.>LAL&ONC/7Q^`p^\%p9]M4'ESuK-'mLDq\XQM;96W*/9H4">Q)%?mh\"T_2s1ke"pHZ9Qi4Qpl*ehfWi;+b9W[1=k2MEdPpkM2*5VtrW,2_jb.D+I+?L-7s-]aAEm="62.KsV]40An$mN,cP!`g5L1EW9C>@j_9!74B'.U`Jqn/A_Y_F]2=ioL\-b2m4i"K*N3XDRhL-\a%b,'9dBRI!k<NU]>OJd9jX1F+BG:OPf86+a(_<k,dF%ser=8ilUeE69*,B1-@J@Kt1$Q/?jr_8r<XNmY;6gBnmUe5Mdf8)CUe(3$mEtTpBP#4c".4<sDqT%J@_lN)10,\>P?KH!5%qchABCAuOrmPUSWl:ih<0QV(#oo:jIU>ZqRjE)d7U%aF1g5pjmjd)ZU'Z%cZ8NS*6i16`Tq'X<_qkn'2/9b9]"#tDI8Su!H)&C.ra=5;gB7?)H^VOdb@_,B3L(I2Lur-.k1fe6VOA,t_CTF:ln*s35H/0?dhnT_Bb!=Rn?@jP"%,lH;Ek$`r,LmWJ?C=KWXuT1%h2?-p&sTkobfW8r,?:(3]g@cqEeRm9ugtf]@L0hdM4p!1GA?gQ2s^+9BbQ3UlEpsq]InTVYigkjC&n!c<n#jE@(m(k%/=N%+Xp$FN&gro-kh89<:%qn(.<jRH2dC./\;DS6QT-O2(<6Qes.RRC?X%[lucG:q?mc5G<'5%Suu*_-s><,E[3h`j6bH:d"-[*K%#q2V/Z-[A'Jhbm"e>+Lii"L]T;_)T>B0!ae8fQ[UVroU#+='Dh!53Op/k#M512j4!PVk5-Yo;ege"1Tr9CY-*Ph=JXaGqmXIhIa-&h^^o+:Hr%7E=IM!p04[cN,;X'8RTb#%)%=N-USmE/MfFr/)<4bdQR`Sd;BMqha&^>:!W-S:&FRTXL9nR"F`?=k'3ic#9,W*bg?1aj6C)'Nk(bbEG9a&?S^/@0)4P1,%i3^F]EE'9Hn5frTg?;1ec).\=ate/r:-V(V>P^0Xh7N4@Vs7j%85XiPVk7E<hR:'D,1kZO^j9J2XkTgf8,IanF7.r%HFo0kn:hbc<-P*C6[USK[3/m%$Dl2;H\+!U-N:=>n"_F2&8&aSAunIj&;$kicW8%M'=k<Og+^Bk_0,,]bf#cGb[5niQqDIA'/-4a"c-7r)?(4-ft0/4SU=.jI9nZV(MVUq!PZW1Hqi)0!c`m]Z:kXi1b4d`'\5PYq8?DDidb+M]luSG`-r!=rL2%W,=G^.Z#K?OZHLBi/!b.kT!'/_EX"Xl4*0qYh@gM\_COE:-;D[U@M3h]K_[O4'Z`N<SS_3lJ'!9_k;Ur$CA9fgllW8q,D1JGa.&,rmn0-e2?n+r([pfq+>FRj2+Hk7Oui0\1a\cR"6^@Ue=qL2Flh8q$;FFh>.l^!hV-KcX*'`-V.BW*hif!+[-cRLegL.(\qAS8*,_-.;bt=[U"]LSun307HG"YS6$*(WuNb59l>79^?L_2TtAdG7&fV@5cJIF,YHUdggdA#m1o9,.DK`QEU2PKG7NJEL&F)IY[$43*%MJIF-,nIqUY"OHH0Z*HJ6g)QGW+-`;``/2W7m?bP!b!r&I,gpSmI`UO0sL+*k6u]%&i8=iq9,)58o=DAC_.f8%^G(X12Y7>gt4*dh1H^&F>&@^Ida3P92nas.FN%rWC%Z\=0+,37s$KEFtQG/WJ5S>l[?=i``XJe1ik^K_R]B%]5%;OMaV!tjI7!R"EW<QKb<o9C2\Sa(Ps3;=T%3:=i~>endstream
+endobj
+26 0 obj
+<<
+/Filter [ /ASCII85Decode /FlateDecode ] /Length 4127
+>>
+stream
+GauHND/\.L(B0n4EUJ:SBGHK`JaDbr'MQB0!6%^]Q&q(^"1U3HCR_-I^%];!1GcIZC]i??C9&-:R5o?N]KG@gO?gb!')US>!dq;Hd?d+]_-2Dc$7].F0W^2I08*qA(Rluf>)FZ9<W$[TMPe2]qEiQel,![*(L#28A6cJF:"KM.H1Jb`@"`*);7^U1:WNm;VRAo2"9hBVVLm<`-*7L4RP'[7jq>OIfbS=nFm,8Uil%N"I4ohsGL1Pj[flIZJ721e)$XO5Y3jjNI(6Z!7tMDkm?8P'\DFhj!jgUU,)ChQIu7k,hh1S2X:LPfjS2.rj^q.c,ik-e!C<!HVQLZE<&?ngF*q/7\0g_\$jX\bY/apQptmcmg;r0b/4d<g?R]35;GK[(*\tk:/C0Q^gn]<rNi-D(6uEutcW@>oj3<#r35N&.Z,:7-O-6Na%3)/4m(IWcg0U?J]m"[)ilC^>4!nCl4ii%P>D0HRCp%/]]7*W".0CJ0US[*uR+Q0UEc1Re1qme;9J&PF$'L>2M?>k:,,g`V`$@TbN>qD-'8)`)^^]!n]HN-fF9CDj_hsQQ#IiQ60B'pV-70RY(jI)b-lUinKTR4mo\k?PbeX$LiYUeTnq(L$@pKlS4lKOW2eD%VKQ^!fg+rW&lDCTOEJ5a5c8@_Z$?c%_X`jBr6=f/eqO!1ubXLX;6.>dOTNNEX\Ks)#Ht4Lj8>miA&eQ8lBQdihPhJ0U86;:Tc9u4<bBb/XnUh/r7PV]sN]1&+\BOA#N>gRV$eHWMg$PF5S`SGql&$n)GP+1.9)KtA_>(8C8JJug)l89GB=3DSOqF.A9e-rjX^U\R`l\e#;<'n5A$Gl<A*4"M510u<pdcF<`6R^4h6fY`7ikrk4@HZeO*2;):Jnr)j!e^oft,YEAFcgAA'3P_BkBm#H7lq3g=[C5YRA;b<)kqFq0Fe59*bsEZ_,DdW`D[]4d`/N5B)r/$r<ueS@Uer^$Uc)o1o%$jT7hL&g:3coSB3!&:6@7E.L7Dhm\gEf&Qgtf_m_5I.fhQc"@6N^(t(g'D']$#pfpc$NA+#7+]r,+3R$7QFUbUK-V0GOZH<EU+`SoTH9IB8^KZa75Lpr4K+!/YF.,u+l/P;2pkJVI!l?R)#C],eP1BZ`S.dAMT)O]Lr@Zr&Eir,ml6G^hY8m%h!\j_"HINoSA8LBlTOO7\:g>NEP<I0ps,>`=^\"o]%\f>\d7i_1TZ2T+]59*<#@J"U<F@1k8a6n7H-<Tj)8f>f/JCTZhG0(]qt%u)*f!=HlA'J,2'q!N`kGB32'Fu&&[o>4U`_M&JWPHJgYbtnql^'Z35p^i.PWthWig$_uqg+5<(F+IKU8A..T08d[Ka11FJT['Bd&EmpbRL'8.(S6[QDN\mW'Q!p6iXPUu&O.bhsqgNSQPa[ZINXC1L0B!o:)?q:,#3g6:P*69j>X>:EfZWX\co8hX$G<YA\QHC<L-l\,p&gN3pq-]9"(?,<j/Jq;<>p3cb$.)i&d:=AVlBccLTY`BQ<lT"DdC"nQhZ\QYq!h)b_KEsdcl*8?.=6Z-O>!\fa.g5l=G`gqYnC&^F":+tPotZKELiduf*h;qI$R_%+]L%NNJGjJ6-qWjOYb<5RFX7c8VlS]5(kiSrk0];Ctp$>H=q&*rk_9drgdcId8l93M$t?o",UO-MH7%W4dp1$Nm]`O#@1h'kfq0B`cO9*)+?kEJcLXqM>KSY3DTh@EI\?heNt/f&Ma50V9C/R8ZIu9X@Pn['MrkHI!\M\SaDZ'ml-\d8%eisXb:GUi5Wi#7C1u[BjR(Z,VGX*C0V9CbF$TDVShE[i"97P-7M_m%%s9\AHE6a[KD5eon+:85Ek7[a.X%`0j"r@@"gcnq%B%"<@MH#<h:=KcFB+m<.5kWWnaGLE3boTXX;i'R.M(]=,k3-o6rCV2lVfMj/uZr.TjhX:O(SV$/Lk>K,=oo[N#q"pqgIb[uW51Q3'"u0$&'i)@.2nF<W3m!k38bmauSQ/eU'4j11Jg)48lgQr86;V8D:d.*TB59KmUq&#QAgE),fCnHaG)1TVm*fiY*e:GTokeb-+$QX!tDOt%Z",&Z0I"WSH.hEoX]C7'cO+*Jpb\hW)VK0)RBqtmot5a@eQ%c]EaOI\OTLf!L.UAQ$[&R[qnpaCT4W)l3M$u&tPJHmu[hN<)-4;o)CbNP4U<J`aCfVYlNgkI#pnJI?QXh-]-(pCa9dbIjN$CX3-qCF&@YDDNgTlh5UcD)4>WK[adeLXJeW:M`k49hn_Jr1";LB]htgbf/nq4gG^M,eUtR`nW;Ni-kTo5-5Ed$,J:?:_dRC*=^!*Fge7mgLpmG,IgU(g2L:cn'm-Ydin7oQ`9B(sTTGPgP*hCZ.$i8XlPoR#BGC5:\O(BKJ%c&kDs,Tm7@W>8iHgH:+u'(l?D>N78$BTcM,f<>84k6W,;eHRK]EpO(!LQ)=ED!g1e,rW^=T08PU#I)hbI73Z?B_.m!@p06;EA,I.Z[,9D69`lmC`\'Lc&;h";]k"C4YfpicQD%Yp-*hZg#`XYg-s)="2bJ<eOS_gp4=[B&`op*u:I_7H[T'Q.C.4Ekk[iKkCP_mj`rPpd/Fi?I(0hp93"#:'%%',VDl%j4S[XYFdR9>-hU]V^G/.:;LI#,$g_c%GS7/@]8cMRC1)0hRNU<#=deH+u4U(^UTP]AW)7g+LGfFq]*Z@0q&L[;";8u_IZDD+Aee9'Mg4k_ImEhu"g.AJGU?8"@;=sdNXJ'p:%4Y#qMFB0H9C:kmZ6HuBY,(@uMdFh3[%F!AWeX$C>g9N+s&63_YINTBSR<IK<CB<D+u;DhG(jWdGagMu2+C*1FD;IN_ubSnE<E(bNuU"o8JgV3_G>+"brQ-;4,K52"$Vj,rTI]-_*g,n\2h,b*`A:Z><N%T06pCtq7qp*H/VKfRYghrikfQjdq]N59.Z"!Bja)Dr02o8I8](8rD#Yj,\aP4_I@^SSRb`o43cZ&NeIYQ[!%`dc3:@m)Q#A5B!\k,Qr!2"iLOW%WrR4p5]D.\[/.`6#0L;;;Vf*=#1*Y2AVOe;<^%OZX$ljj%SeN>H&VmFUU&esAW_s"7`@dP"QPKg=k^##NZVm%J$0uWCQ4q>W]M2i`p7:2b#9<6T^BDo?aT3H;RKCqIP\s?.co9V_">jNOu(7GRUW+6,rN6[b-W\47_;Tbh9p3/F'3mXgYNn@jQ`Kk7<_a<P1:uMYE,pM%C3h@<N^[^7,8?sgQ'gtWGjsnVt3';FMQk`bh#>;<Z^e_R(9g@8dRfM&(&j*3nE-t5&#3YPNV=n?M(cO007e*`Ao4pmC-%MgG16/MbpQI1q2MNe->'FhU4iLFb\rC+SM8d`A-ZnZQXE:kPGjn*369K:$@QrWhdKKdebr_lXV]OE8f8p.Z85B_qlGm=P>IO5^3nG1%/VCe"YK@9.e:9(0WG)qMlLUHd<0FUa=u/^KQal)4H:7RWi\T3pfU%h1>58I)O7)b,Nf]^$Lr,PMr1hZ-Y)+8)jqFYUlDI``VBM;UBUH4kf_*Yu[Qi<r:.IK/(@^kj?9pT/-lqbZF#1@>*>5)?!MM)mWd\jAj?2pBI[/hf?1XQ03#Il^X_"NL06cB.u/(I:I_AQC[&Grq;eqe$+f'pG",/ddOOJ=&35.aqpD$OQOS3TI6LeA);LpJfcn:BPBumlKIM9/Nkq#Ou?*LF)>^ADOZtuPQD&73-\1MWK=1)G<##6L'J;nK3Mi5B2t>fn[_Vr"l-.VTiYB$LGbcghn:#`#e[B(@r0:,,/K(9r35ZqIu/bGYN'>_SKp&U$";!3mpNoW_McVcW(;?[%5b)^O!!=O/p1;DEB!0M-K7JUm!Ln]!)tq-4IT'*qsij,<K.YB-GrTf@`^'gOL-r?cqUho.C^YT9`WWK#rreBe@/-2<Z&h8kduOL;!,Kd-s":D.u6+";[)ONIoH,=L8G<KIt31&iBnJ((A;cCBZ@RVG;_=_b=[jWQ7l;*aC+WI`ZrD3$DnP<?J04r8dsS9p?6Ds,-F.PXNK:Uo0;,(J%``=60XGKps]&rn)WXHJ&(Z=#4EaIA*bW`PF@7=r1:XcrLn=d5@n>NSfWC(`g$C(pes)jg-"%*HV2>#3?,c;l!$U!hVqW9<mjrh#^TPNm;UY!?Rn"g8O)Xd"^LsIQZMD\~>endstream
+endobj
+27 0 obj
+<<
+/Filter [ /ASCII85Decode /FlateDecode ] /Length 2289
+>>
+stream
+Gatm<D/\E'&H88.0iFj*X28>LhpYBq6IK,\,mAU/V5VJ&%ID'dmb1DSWTnEjls^nI6d--o!qs@PcHc%*m-Nr/iC?u,_%P\D(jb@+kS2&2TUWlQnGrFGPJ9nLj4Tm]!c\[-H7&X&e?B>u?CVQ7Sk^I`D;p.W;4OurbI.[.hEi'M.)?U&.G#ef+dQf-l"LifJKf)2U3fkK*"[0O5qeHQ"KQ60ke*Mq5"\q=#p7I1p^)D&F3_W?^qTmJd>^HN;@#J\1EK'UeIN`>%M6f2?SK"2q2E-qkKtCjdCN-<h7IkbrW_DTUcuck?YW.Qf/.U!;Z-VNFks=)QWb:C1$k@#@pdG_Fp<TB_4MOq0HT9++<LBXhcEGBg9Q(ZerZ%fe#JbWZA7]r`DT4k/N"TT,YiV#Mrum`o5'Ob8J!P%$X]\;I+:rDp3a5rOG?skr34BDc?Z^+;:^0d1FB\\D>1Zf<;9=p3.n'RUR,"6'sMWrY$'B8`h,%@C868Gnl<T,A:j4^h+"tb7no3PVA,[R$V7G&8A(F$cnPi3nEcKh$DTQs!J?FfP%2;&LK'EdoPrX5*(DL&P7<Ki3n^Z)S8C=O%Upa71?@mh6045,1W10YeiZ\$Ct-Ze*R.WRocKTH#%VuJ^h.Q36O#Z)Cr$I1hj8_^EIj^3L]L9paep9m_Ir@jJ>F]ei\Z<t"U(bEoZiG:rJh#XBWRH`J=if`6=kj"P7DcfC!9:S+BXqm78j1^93ZO`PT`&K%Xs4;+f4rrM?TLJ$pgCG2`7V2')%C$9L@<pT#Im,CCZuBHX%-M$S:c'Sa?PX3J2#j:^)ra7&L<':rLod$e]2[Qg,][q$En>:GDu\XUi82eKEj3'P.C:>g;c:r08=19lm=+kdoO0Re-TZ<$Nu8?"_?:(9s1Y-<7%t<**"A?Nh]tk\08.U",9(!b2>_j>7$4-$dDQ.!DAPW?XkrU)[I]l(%?s7,&9nO@\4Pr$E3s0R(]!FR)Zl5:PbJA!DpFk_^J0`?0JLm>[LE\ZcOSX&UG%&S3kc0NN1.V1c*O67SaH=9P,b31M_N@a;kmef-,hN+ERAb,?,p;'t9VA-*AUJ!7=?ia3'!FffgIor]o0L)#\f"4RBt`-<-c?!=ZNVsn"S\kZA7g<E#4"HuhP0NfbS.UVGRL90L&F?0K3=*OqNZ_PnMbCW/%^o$^Ob@;UXm'6j;k$:)a(o1n\jS(7pT(>nUno]$][j1g^\@K9'ARGiCkL8^0\K:B-^#B%rl5R0X1[ZZN)Yub0[mEi7'YfA`[>p(>YlF^O<M(gTD,@E;h'T^t=534[8PMX[<$kS3@8-nHa^'9f(4I_hS2:n)+AJ$-!P;d#2Zp+kR!LjN_%'c<XPL+Z]4N)na<^C69Q6:[7fMlm1d/DbbgJYh'?q&m04sn,YaEn]Z?b47@t>oo5#T):aiaUpGGifT[)hEHi[5$=d`7\1PeST[aLJ%c.2$:5d-<D&"e;tUV.T,(nc\!eD;dY>:n$a-(1&3XUG6;+9"g]>G^V_!8]GQq2i[W>/=N6hN[DMGO2_W`CuNF=IrRIepP4siLP%2=rM]:sqQ0[_iUpStec.Crr7_1WKdemS^Qg4M7m+sM%joHuT\3__8)oJ_j(oA'PCSMT2YB]!C`eiirT09gApE"Bl!K!@"?sOq0t^bOL)2P.msjPg$]ISU#+uli3ei9\fpW5sXRoP4*KR]kFUn\#?Rqm)*Y$fM14EUbAne\\Nd'^0bq4u3oM%Q/0uYXU\Z%,35d4XI]Zro"W/RnrKQ01k`USb>^8s=4RW/UnR!VSm8LMr^PP#u@A9"73s4\T+^9X]A/?[0s2lTrUe104\NAbW`>WH9*N)`<@ls%/'I86obWO84;h2]f]].,4.4mK09F6hS"lPc^J6.r#>arXP%=K>a#k\,0Em:c/lhiXUX7GmBEh=o[43h9tf7<tfa755,(YCoF?.H0(sL]-<lI)pRm.k?L-QeEbV-#FEumQ,X9dUmoCCN<D!8hl/4)>n,PI=Ne?qADU`'u%Hdl)Z?']pRp&eB_hK_-`5(KK$i@f$DgNnWlm>EI\'8Ktf$%s(P5D0(un=VfK:UD-Nktrg'2J.mNUfGg49C)UY+q[+7:0@6#'k`%s!i6bcRfLM1rC_GleuCqD5niR<":VQdto<f,C)"\BS8Sq/XEBr0%DB+V"<\]D'%4mVdt=G8+^?eJ!kR)'4)SC]:WbIuJRCJB3)bZiXMYQDC7r;7\<l;/aVVbg1X<&Otc;Rb1>JB&f'#eCo78Jq?ZDHcpm>MH:^Nc"4sBWFEPUMS>_$9E.s56^4li;~>endstream
+endobj
+xref
+0 28
+0000000000 65535 f 
+0000000061 00000 n 
+0000000134 00000 n 
+0000000241 00000 n 
+0000000353 00000 n 
+0000000458 00000 n 
+0000000728 00000 n 
+0000000995 00000 n 
+0000001304 00000 n 
+0000001609 00000 n 
+0000001826 00000 n 
+0000001904 00000 n 
+0000002142 00000 n 
+0000002258 00000 n 
+0000002454 00000 n 
+0000002728 00000 n 
+0000003040 00000 n 
+0000003324 00000 n 
+0000003613 00000 n 
+0000003905 00000 n 
+0000004195 00000 n 
+0000004525 00000 n 
+0000004782 00000 n 
+0000004852 00000 n 
+0000005189 00000 n 
+0000005264 00000 n 
+0000008677 00000 n 
+0000012896 00000 n 
+trailer
+<<
+/ID 
+[<405e30360343bd9bc9a83640fdc356af><405e30360343bd9bc9a83640fdc356af>]
+% ReportLab generated PDF document -- digest (opensource)
+
+/Info 23 0 R
+/Root 22 0 R
+/Size 28
+>>
+startxref
+15277
+%%EOF

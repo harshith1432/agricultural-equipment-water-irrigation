@@ -673,6 +673,56 @@ router.get('/admin/devices/:deviceId/telemetry', requireAdmin, asyncHandler(asyn
   return res.status(200).json({ success: true, ...result });
 }));
 
+// ===========================================================================
+// 5b. LoRa GATEWAY & NODE MANAGEMENT
+// ===========================================================================
+
+/**
+ * GET /admin/gateways
+ * List all gateways with their assigned nodes
+ */
+router.get('/admin/gateways', requireAdmin, asyncHandler(async (req, res) => {
+  const result = await adminConsoleService.listGatewaysWithNodes();
+  return res.status(200).json({ success: true, ...result });
+}));
+
+/**
+ * GET /admin/devices/:gatewayId/nodes
+ * List nodes assigned to a gateway
+ */
+router.get('/admin/devices/:gatewayId/nodes', requireAdmin, asyncHandler(async (req, res) => {
+  const result = await adminConsoleService.getGatewayNodes(req.params.gatewayId);
+  return res.status(200).json({ success: true, ...result });
+}));
+
+/**
+ * POST /admin/devices/:gatewayId/nodes/assign
+ * Assign a node to a gateway
+ * Body: { nodeId: "NODE_123" }
+ */
+router.post('/admin/devices/:gatewayId/nodes/assign', requireAdmin, ensureBodyObject, asyncHandler(async (req, res) => {
+  const result = await adminConsoleService.assignNodeToGateway(
+    req.params.gatewayId,
+    req.body.nodeId,
+    getActor(req)
+  );
+  return res.status(200).json({ success: true, ...result });
+}));
+
+/**
+ * POST /admin/devices/:gatewayId/nodes/unassign
+ * Unassign a node from a gateway
+ * Body: { nodeId: "NODE_123" }
+ */
+router.post('/admin/devices/:gatewayId/nodes/unassign', requireAdmin, ensureBodyObject, asyncHandler(async (req, res) => {
+  const result = await adminConsoleService.unassignNodeFromGateway(
+    req.params.gatewayId,
+    req.body.nodeId,
+    getActor(req)
+  );
+  return res.status(200).json({ success: true, ...result });
+}));
+
 router.get('/admin/peripherals', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listPeripherals({
     type: req.query.type || null,

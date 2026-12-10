@@ -45,7 +45,7 @@ router.use(standardApiLimiter, authenticate);
  * GET /api/irrigation/valves
  * Dynamic list of all physical latching solenoid valves
  */
-router.get('/irrigation/valves', (req, res) => {
+router.get('/valves', (req, res) => {
   try {
     const { farmId, plotId, state } = req.query;
     const valves = centralStorage.getValves({ farmId, plotId, state });
@@ -64,7 +64,7 @@ router.get('/irrigation/valves', (req, res) => {
  * POST /api/irrigation/valves
  * Add a new dynamic valve configuration
  */
-router.post('/irrigation/valves', (req, res) => {
+router.post('/valves', (req, res) => {
   try {
     const valveData = req.body;
     if (!valveData || !valveData.name) {
@@ -89,7 +89,7 @@ router.post('/irrigation/valves', (req, res) => {
  * GET /api/irrigation/valves/:id
  * Fetch specific valve by ID or Code
  */
-router.get('/irrigation/valves/:id', (req, res) => {
+router.get('/valves/:id', (req, res) => {
   try {
     const { id } = req.params;
     const valve = centralStorage.getValveById(id);
@@ -113,7 +113,7 @@ router.get('/irrigation/valves/:id', (req, res) => {
  * PATCH /api/irrigation/valves/:id
  * Update valve configuration
  */
-router.patch('/irrigation/valves/:id', (req, res) => {
+router.patch('/valves/:id', (req, res) => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -139,7 +139,7 @@ router.patch('/irrigation/valves/:id', (req, res) => {
  * DELETE /api/irrigation/valves/:id
  * Remove valve configuration
  */
-router.delete('/irrigation/valves/:id', (req, res) => {
+router.delete('/valves/:id', (req, res) => {
   try {
     const { id } = req.params;
     const deleted = centralStorage.deleteValve(id);
@@ -168,7 +168,7 @@ router.delete('/irrigation/valves/:id', (req, res) => {
  * Actuates bi-stable solenoid to OPEN with +12V pulse
  * Controller acknowledgment status lifecycle: SENT -> ACKNOWLEDGED -> ACTIVE
  */
-router.post('/irrigation/valves/:id/on', (req, res) => {
+router.post('/valves/:id/on', (req, res) => {
   try {
     const { id } = req.params;
     const { durationMinutes, operator, triggeredBy } = req.body || {};
@@ -224,7 +224,7 @@ router.post('/irrigation/valves/:id/on', (req, res) => {
  * Actuates bi-stable solenoid to CLOSED with -12V reverse pulse
  * Controller acknowledgment status: ACKNOWLEDGED
  */
-router.post('/irrigation/valves/:id/off', (req, res) => {
+router.post('/valves/:id/off', (req, res) => {
   try {
     const { id } = req.params;
     const { operator } = req.body || {};
@@ -280,7 +280,7 @@ router.post('/irrigation/valves/:id/off', (req, res) => {
 /**
  * GET /api/irrigation/schedules
  */
-router.get('/irrigation/schedules', (req, res) => {
+router.get('/schedules', (req, res) => {
   try {
     const { farmId, valveId, enabled } = req.query;
     const schedules = centralStorage.getSchedules({ farmId, valveId, enabled });
@@ -298,7 +298,7 @@ router.get('/irrigation/schedules', (req, res) => {
  * POST /api/irrigation/schedules
  * Add multi-slot schedule per valve
  */
-router.post('/irrigation/schedules', (req, res) => {
+router.post('/schedules', (req, res) => {
   try {
     const schedData = req.body;
     if (!schedData || !schedData.valveId) {
@@ -322,7 +322,7 @@ router.post('/irrigation/schedules', (req, res) => {
 /**
  * PATCH /api/irrigation/schedules/:id
  */
-router.patch('/irrigation/schedules/:id', (req, res) => {
+router.patch('/schedules/:id', (req, res) => {
   try {
     const { id } = req.params;
     const updated = centralStorage.updateSchedule(id, req.body);
@@ -343,7 +343,7 @@ router.patch('/irrigation/schedules/:id', (req, res) => {
 /**
  * DELETE /api/irrigation/schedules/:id
  */
-router.delete('/irrigation/schedules/:id', (req, res) => {
+router.delete('/schedules/:id', (req, res) => {
   try {
     const { id } = req.params;
     const deleted = centralStorage.deleteSchedule(id);
@@ -367,7 +367,7 @@ router.delete('/irrigation/schedules/:id', (req, res) => {
 /**
  * GET /api/irrigation/sessions
  */
-router.get('/irrigation/sessions', (req, res) => {
+router.get('/sessions', (req, res) => {
   try {
     const { valveId, plotId, farmId, status } = req.query;
     const sessions = centralStorage.getSessions({ valveId, plotId, farmId, status });
@@ -392,7 +392,7 @@ router.get('/irrigation/sessions', (req, res) => {
  * POST /api/irrigation/sessions
  * Record or manually start an irrigation session
  */
-router.post('/irrigation/sessions', (req, res) => {
+router.post('/sessions', (req, res) => {
   try {
     const sessionData = req.body;
     if (!sessionData || !sessionData.valveId) {
@@ -421,7 +421,7 @@ router.post('/irrigation/sessions', (req, res) => {
  * GET /api/irrigation/flow-readings
  * Live and historical water flow meter telemetry
  */
-router.get('/irrigation/flow-readings', (req, res) => {
+router.get('/flow-readings', (req, res) => {
   try {
     const { valveId, plotId, farmId, since, limit } = req.query;
     const readings = centralStorage.getFlowReadings({ valveId, plotId, farmId, since, limit });
@@ -445,7 +445,7 @@ router.get('/irrigation/flow-readings', (req, res) => {
  * POST /api/irrigation/emergency-stop
  * 1-Tap Killswitch: latches ALL valves CLOSED (-12V) across all zones immediately
  */
-router.post('/irrigation/emergency-stop', (req, res) => {
+router.post('/emergency-stop', (req, res) => {
   try {
     const { operatorId, reason } = req.body || {};
     const op = operatorId || req.headers['x-operator-id'] || "MOBILE_KILLSWITCH_DIRECT";
