@@ -233,7 +233,7 @@ function sanitizeDeviceRecord(d) {
     uptimeSeconds: numOrNull(d.uptimeSeconds),
     rssiDbm: numOrNull(rssiDbm),
     batteryMv: numOrNull(d.batteryMv),
-    hardwareState: d.hardwareState || null,
+    hardwareState: d.hardwareState || d.lastHardwareState || null,
     reportedState,
     desiredState: d.desiredState || null,
     pressureBar: numOrNull(d.pressureBar),
@@ -3104,6 +3104,13 @@ export class AdminConsoleService {
     }
 
     // Write only desiredState + PENDING status BEFORE hardware ACK arrives.
+    // Also mirror desiredState onto devices/{deviceId} so Hardware Fleet digital twins stay aligned.
+    const isLoRaNode =
+      String(deviceDoc?.deviceType || '').toUpperCase() === 'NODE' ||
+      Boolean(deviceWsManager.isNodeUnderGateway?.(deviceId));
+    const effectiveTimeoutMs =
+      timeoutMs || (isLoRaNode ? valveCommandService.LORA_NODE_ACK_TIMEOUT_MS : valveCommandService.ACK_TIMEOUT_MS);
+
     const pendingValvePatch = {
       ...valve,
       deviceId,
@@ -3114,17 +3121,23 @@ export class AdminConsoleService {
       commandNonce,
       durationMinutes: isOpening ? (Number(durationMinutes) || 20) : 0
     };
-    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
-      valve: pendingValvePatch,
-      updatedAt: nowIso
-    }, { merge: true });
+    await Promise.all([
+      firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+        valve: pendingValvePatch,
+        updatedAt: nowIso
+      }, { merge: true }),
+      firestoreClient.setDocument(`devices/${deviceId}`, {
+        desiredState: nextState,
+        updatedAt: nowIso
+      }, { merge: true })
+    ]);
 
     const pendingHandle = valveCommandService.registerPending(
       farmId,
       plotId,
       commandId,
       () => this.handleCommandTimeout({ commandId, farmId, plotId, deviceId, actor: actorInfo.actorLabel }),
-      timeoutMs || valveCommandService.ACK_TIMEOUT_MS
+      effectiveTimeoutMs
     );
 
     const delivered = await valveCommandService.publish(deviceId, {
@@ -3309,15 +3322,17 @@ export class AdminConsoleService {
       );
       return;
     }
-    if (command.status !== 'PENDING') {
-      return; // Already resolved (CONFIRMED, FAILED, or TIMED_OUT) - idempotent ignore
+    const normalizedExec = String(execution_status || '').toUpperCase();
+    const isSuccess = ['SUCCESS', 'CONFIRMED', 'OK', 'DUPLICATE_IGNORED'].includes(normalizedExec);
+    const isLateAfterTimeout = command.status === 'TIMED_OUT' && isSuccess;
+
+    if (command.status !== 'PENDING' && !isLateAfterTimeout) {
+      return; // Already finalized (CONFIRMED, FAILED, or TIMED_OUT rejection) - idempotent ignore
     }
 
     valveCommandService.clearPending(command.farmId, command.plotId, commandId);
 
     const nowIso = new Date().toISOString();
-    const normalizedExec = String(execution_status || '').toUpperCase();
-    const isSuccess = ['SUCCESS', 'CONFIRMED', 'OK', 'DUPLICATE_IGNORED'].includes(normalizedExec);
     const rawReported = reported_state ?? relay_output_state ?? actual_output_state ?? requested_state ?? command.action;
     const reportedRelay = normalizeRelayAction(rawReported) || command.action || 'OFF';
     const outputState = relayActionToValveState(reportedRelay) || 'CLOSED';
@@ -3404,6 +3419,7 @@ export class AdminConsoleService {
       lastHardwareAckAt: nowIso,
       lastDeviceAckAt: nowIso,
       lastActuatedAt: outputState === 'OPEN' ? nowIso : (valve.lastActuatedAt || nowIso),
+      lastError: null,
       pulseVoltage: outputState === 'OPEN' ? 12 : -12,
       timerEnd
     };
@@ -3422,6 +3438,7 @@ export class AdminConsoleService {
         connection_status: 'ONLINE',
         online: true,
         lastHardwareState: outputState,
+        hardwareState: outputState,
         reportedState: reportedRelay,
         desiredState: outputState,
         lastAckAt: nowIso,
@@ -3441,7 +3458,8 @@ export class AdminConsoleService {
       actualOutputState: outputState,
       reportedState: reportedRelay,
       flowVerified: Boolean(flow_detected),
-      duplicateIgnored: Boolean(duplicate_ignored) || normalizedExec === 'DUPLICATE_IGNORED'
+      duplicateIgnored: Boolean(duplicate_ignored) || normalizedExec === 'DUPLICATE_IGNORED',
+      allowLateAfterTimeout: isLateAfterTimeout
     });
     if (!ackRes.updated) {
       // Command expired in the narrow window between the PENDING check at
@@ -3555,16 +3573,28 @@ export class AdminConsoleService {
     const prevReported = valve.reportedState || normalizeRelayAction(prevState) || 'OFF';
 
     // Never falsify confirmed state on timeout; preserve previous hardware state
-    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
-      valve: {
-        ...valve,
-        state: prevState,
-        reportedState: prevReported,
-        executionStatus: 'TIMEOUT',
-        lastTimeoutCommandId: commandId
-      },
-      updatedAt: nowIso
-    }, { merge: true });
+    // while keeping devices/{deviceId}.desiredState aligned with plot.valve.desiredState.
+    const syncedDesired = valve.desiredState || prevState;
+    await Promise.all([
+      firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+        valve: {
+          ...valve,
+          state: prevState,
+          reportedState: prevReported,
+          executionStatus: 'TIMEOUT',
+          lastTimeoutCommandId: commandId
+        },
+        updatedAt: nowIso
+      }, { merge: true }),
+      deviceId
+        ? firestoreClient.setDocument(`devices/${deviceId}`, {
+            desiredState: syncedDesired,
+            executionStatus: 'TIMEOUT',
+            lastTimeoutCommandId: commandId,
+            updatedAt: nowIso
+          }, { merge: true })
+        : Promise.resolve()
+    ]);
 
     await this.writeAuditLog({
       category: 'VALVE_CONTROL',
@@ -3703,25 +3733,43 @@ export class AdminConsoleService {
           }
         }
 
-        // Reconnect safety reconciliation: report truth, NEVER auto-reopen valves!
+        // Reconnect / heartbeat reconciliation: report truth, NEVER auto-reopen valves!
         let reconciledExpiredDesired = false;
+        let promotedConvergence = false;
+        const activePendingId = valveCommandService.getPendingCommandIdForPlot(farmId, plotId);
         if (online && reportedValveState) {
           plotValvePatch.hardwareState = reportedValveState;
           plotValvePatch.reportedState = normalizedReported;
           plotValvePatch.state = reportedValveState;
 
-          // Clear stale desiredState when a timed cycle already ended and hardware is safely CLOSED.
+          // Clear stale desiredState when a timed cycle already ended (or a timed-out OPEN left hardware CLOSED).
           const timerEndMs = toMillis(valve.timerEnd);
-          if (desiredState === 'OPEN' && reportedValveState === 'CLOSED' && timerEndMs > 0 && Date.now() > timerEndMs) {
+          const timedOutOpen = String(valve.executionStatus || '').toUpperCase() === 'TIMEOUT';
+          if (desiredState === 'OPEN' && reportedValveState === 'CLOSED' && ((timerEndMs > 0 && Date.now() > timerEndMs) || timedOutOpen)) {
             plotValvePatch.desiredState = 'CLOSED';
             plotValvePatch.desiredAction = 'OFF';
             plotValvePatch.timerEnd = null;
+            if (timedOutOpen) {
+              plotValvePatch.executionStatus = 'CONFIRMED';
+              promotedConvergence = true;
+            }
             reconciledExpiredDesired = true;
           }
 
+          // When hardware heartbeat confirms the exact desired state after a missed/late ACK, recover cleanly.
+          const effectivePlotDesired = plotValvePatch.desiredState || desiredState;
+          if (
+            !activePendingId &&
+            reportedValveState === effectivePlotDesired &&
+            ['TIMEOUT', 'PENDING'].includes(String(valve.executionStatus || '').toUpperCase())
+          ) {
+            plotValvePatch.executionStatus = 'CONFIRMED';
+            promotedConvergence = true;
+          }
+
           // Fail-safe: if DB says valve should be CLOSED (e.g. killswitch happened offline)
-          // while hardware reports OPEN, immediately issue a fresh OFF safety command.
-          if (desiredState === 'CLOSED' && reportedValveState === 'OPEN') {
+          // while hardware reports OPEN (and no OFF command is already in flight), send a fresh OFF command.
+          if (effectivePlotDesired === 'CLOSED' && reportedValveState === 'OPEN' && !activePendingId) {
             const { commandId, command } = await valveCommandService.createCommand({
               deviceId,
               farmId,
@@ -3743,18 +3791,38 @@ export class AdminConsoleService {
           }
         }
 
+        const effectivePlotDesired = plotValvePatch.desiredState || desiredState;
+        const deviceDesired = deviceDoc?.desiredState ? String(deviceDoc.desiredState).toUpperCase() : null;
+        const needsDeviceDesiredSync = reconciledExpiredDesired || (deviceDesired !== effectivePlotDesired);
+
         const plotWrite = firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
           valve: plotValvePatch,
           ...(online && reportedValveState ? { valveStatus: reportedValveState } : {}),
           updatedAt: nowIso
         }, { merge: true });
-        if (reconciledExpiredDesired) {
+        if (needsDeviceDesiredSync) {
           await Promise.all([
             plotWrite,
-            firestoreClient.setDocument(`devices/${deviceId}`, { desiredState: 'CLOSED' }, { merge: true })
+            firestoreClient.setDocument(`devices/${deviceId}`, {
+              desiredState: effectivePlotDesired,
+              ...(promotedConvergence ? { executionStatus: 'CONFIRMED' } : {})
+            }, { merge: true })
           ]);
         } else {
           await plotWrite;
+        }
+
+        if (promotedConvergence) {
+          this.emitEvent('valve_ack', {
+            farmId,
+            plotId,
+            deviceId,
+            valveId: valve.id || plot.valveId || null,
+            state: plotValvePatch.state || reportedValveState,
+            reportedState: plotValvePatch.reportedState || normalizedReported,
+            desiredState: effectivePlotDesired,
+            executionStatus: 'CONFIRMED'
+          });
         }
       }
     }

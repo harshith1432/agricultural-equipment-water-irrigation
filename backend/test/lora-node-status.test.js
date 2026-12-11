@@ -373,4 +373,148 @@ describe('LoRa Gateway <-> Child Node Online Status & Valve Control E2E', () => 
 
     ws.close();
   });
+
+  it('syncs LoRa node desiredState on CLOSE, recovers late NODE_COMMAND_ACK after timeout, and clears heartbeat mismatch', async () => {
+    const farmId = 'farm_lora_close_recover';
+    const plotId = 'plot-g2-close';
+    const gwId = 'ESP32_GW_CLOSE_01';
+    const nodeId = 'NODE_CLOSE_01';
+
+    const gwReg = await request('POST', '/api/devices/register', {
+      deviceId: gwId,
+      deviceType: 'GATEWAY',
+      firmwareVersion: '3.0.0-gateway'
+    }, { 'X-Enrollment-Key': ENROLLMENT_KEY });
+    assert.equal(gwReg.status, 201);
+
+    const nodeReg = await request('POST', '/api/devices/register', {
+      deviceId: nodeId,
+      deviceType: 'NODE',
+      gatewayId: gwId,
+      firmwareVersion: '3.0.0-node'
+    }, { 'X-Enrollment-Key': ENROLLMENT_KEY });
+    assert.equal(nodeReg.status, 201);
+
+    await firestoreClient.setDocument(`farms/${farmId}`, { id: farmId, name: 'LoRa Recover Farm', ownerId: 'owner_lr' });
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      id: plotId,
+      farmId,
+      name: 'Zone G2',
+      valve: {
+        id: 'G2',
+        state: 'OPEN',
+        desiredState: 'OPEN',
+        hardwareState: 'OPEN',
+        reportedState: 'ON',
+        executionStatus: 'CONFIRMED'
+      }
+    });
+    await firestoreClient.setDocument(`devices/${nodeId}`, {
+      desiredState: 'OPEN',
+      hardwareState: 'OPEN',
+      lastHardwareState: 'OPEN',
+      reportedState: 'ON'
+    }, { merge: true });
+
+    const assignRes = await request('POST', `/api/admin/devices/${nodeId}/assign`, {
+      farmId,
+      plotId,
+      gateId: 'G2'
+    });
+    assert.equal(assignRes.status, 200);
+
+    // Connect a silent gateway initially so CLOSE times out at 320ms
+    const silentWs = new WebSocket(`ws://127.0.0.1:${port}/ws/device`);
+    openSockets.add(silentWs);
+    const forwardedMsgs = [];
+    await new Promise((resolve, reject) => {
+      silentWs.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8'));
+        forwardedMsgs.push(msg);
+        if (msg.type === 'REGISTER_ACK') {
+          if (msg.ok) resolve();
+          else reject(new Error(msg.error));
+        }
+      });
+      silentWs.on('open', () => {
+        silentWs.send(JSON.stringify({
+          type: 'DEVICE_REGISTER',
+          device_id: gwId,
+          device_token: gwReg.body.deviceToken,
+          firmware_version: '3.0.0-gateway',
+          reported_state: 'OFF'
+        }));
+      });
+      silentWs.on('error', reject);
+    });
+
+    silentWs.send(JSON.stringify({
+      type: 'NODE_STATUS_UPDATE',
+      node_id: nodeId,
+      status: 'online',
+      valve_state: 'OPEN',
+      reported_state: 'ON',
+      battery_v: 3.9,
+      rssi: -70
+    }));
+    await new Promise(r => setTimeout(r, 80));
+
+    // Issue CLOSE with short timeout so HTTP returns 504 TIMEOUT
+    const closeTimeoutRes = await request('POST', `/api/admin/farms/${farmId}/plots/${plotId}/valve`, {
+      action: 'CLOSE',
+      timeoutMs: 320
+    });
+    assert.equal(closeTimeoutRes.status, 504);
+
+    // Even immediately after timeout, device digital twin desiredState must reflect CLOSED (not stale OPEN)
+    const devAfterTimeout = await firestoreClient.getDoc(`devices/${nodeId}`);
+    assert.equal(devAfterTimeout.desiredState, 'CLOSED');
+
+    const fwd = forwardedMsgs.find(m => m.type === 'FORWARD_TO_NODE' && m.target_node_id === nodeId);
+    assert.ok(fwd);
+
+    // Simulate delayed LoRa retry ACK arriving AFTER timeout -> backend reconciles plot & device cleanly
+    silentWs.send(JSON.stringify({
+      type: 'NODE_COMMAND_ACK',
+      device_id: gwId,
+      node_id: nodeId,
+      command_id: fwd.gateway_command_id,
+      execution_status: 'SUCCESS',
+      reported_state: 'CLOSED'
+    }));
+    await new Promise(r => setTimeout(r, 120));
+
+    const devAfterLateAck = await firestoreClient.getDoc(`devices/${nodeId}`);
+    const plotAfterLateAck = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    assert.equal(devAfterLateAck.desiredState, 'CLOSED');
+    assert.equal(devAfterLateAck.hardwareState, 'CLOSED');
+    assert.equal(plotAfterLateAck.valve.state, 'CLOSED');
+    assert.equal(plotAfterLateAck.valve.desiredState, 'CLOSED');
+    assert.equal(plotAfterLateAck.valve.executionStatus, 'CONFIRMED');
+
+    // Simulate legacy stale device twin (desiredState: OPEN, hardwareState: CLOSED) while plot already CLOSED + TIMEOUT
+    await firestoreClient.setDocument(`devices/${nodeId}`, { desiredState: 'OPEN' }, { merge: true });
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: { ...plotAfterLateAck.valve, desiredState: 'CLOSED', executionStatus: 'TIMEOUT' }
+    }, { merge: true });
+
+    silentWs.send(JSON.stringify({
+      type: 'NODE_STATUS_UPDATE',
+      node_id: nodeId,
+      status: 'online',
+      valve_state: 'CLOSED',
+      reported_state: 'OFF',
+      battery_v: 3.9,
+      rssi: -72
+    }));
+    await new Promise(r => setTimeout(r, 100));
+
+    const devSynced = await firestoreClient.getDoc(`devices/${nodeId}`);
+    const plotSynced = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    assert.equal(devSynced.desiredState, 'CLOSED');
+    assert.equal(devSynced.hardwareState, 'CLOSED');
+    assert.equal(plotSynced.valve.executionStatus, 'CONFIRMED');
+
+    silentWs.close();
+  });
 });

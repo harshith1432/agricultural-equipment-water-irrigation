@@ -766,9 +766,28 @@ class AgriSpectraApp {
       });
       if (!result.ok) {
         const msg = result.error || "Failed to actuate valve";
+        if (result.timedOut) {
+          // If a LoRa retry or heartbeat finishes slightly after the HTTP deadline, pull latest plot state cleanly.
+          setTimeout(() => {
+            if (typeof firestoreService.refreshPlots === 'function') {
+              firestoreService.refreshPlots(farmId).catch(() => {});
+            } else if (typeof firestoreService.getPlots === 'function') {
+              firestoreService.getPlots(farmId).catch(() => {});
+            }
+          }, 3500);
+        }
         if (typeof this.showToast === 'function') this.showToast(msg, 'error');
         else if (typeof alert === 'function') alert(msg);
         return { success: false, error: msg, deviceOffline: result.deviceOffline, timedOut: result.timedOut };
+      }
+      if (result.plot?.id) {
+        const idx = this.plots.findIndex(p => p.id === result.plot.id);
+        if (idx !== -1) {
+          this.plots[idx] = result.plot;
+          try {
+            irrigationControllerAdapter.reconcileValvesFromPlots(this.plots);
+          } catch (e) {}
+        }
       }
       return { success: true, ...result };
     } catch (err) {
@@ -1005,6 +1024,9 @@ class AgriSpectraApp {
               ...(payload.flowVerified !== undefined ? { flowVerified: payload.flowVerified } : {})
             };
             this.plots[plotIdx] = { ...target, valve: updatedValve };
+            try {
+              irrigationControllerAdapter.reconcileValvesFromPlots(this.plots);
+            } catch (e) {}
             if (this.currentUser) this.render();
           }
         } else if (eventName === 'device_event' && payload.plotId) {

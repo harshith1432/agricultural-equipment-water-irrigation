@@ -52,7 +52,7 @@
   #define DUAL_RELAY_LATCH 1
 #endif
 
-static const unsigned long LATCH_PULSE_MS = 1500UL;
+static const unsigned long LATCH_PULSE_MS = 2000UL;
 static const unsigned long LATCH_DEADTIME_MS = 30UL;
 
 #define OLED_SCL_PIN        22
@@ -93,7 +93,7 @@ static const size_t        SEEN_CMD_CAPACITY          = 24;
 
 // LoRa specific timing
 static const unsigned long LORA_ANNOUNCE_INTERVAL_MS  = 30000UL;  // Gateway announce every 30s
-static const unsigned long NODE_ACK_TIMEOUT_MS        = 8000UL;
+static const unsigned long NODE_ACK_TIMEOUT_MS        = 5500UL;   // Allow >2s latch pulse + round-trip LoRa ACK before retry inside 20s deadline
 static const unsigned long NODE_OFFLINE_TIMEOUT_MS     = 150000UL;   // Wait >3 missed 45s heartbeats before marking offline
 
 // ----------------------------------------------------------------------------
@@ -204,6 +204,8 @@ void applyRelayHardware(bool openValve) {
   setRelayEnergized(RELAY_CLOSE_PIN, false);
   delay(LATCH_DEADTIME_MS);
   int pulsePin = openValve ? RELAY_OPEN_PIN : RELAY_CLOSE_PIN;
+  Serial.printf("[RELAY] %s pulse: GPIO%d LOW for %lums (cut -> HIGH)\n",
+                openValve ? "OPEN" : "CLOSE", pulsePin, LATCH_PULSE_MS);
   setRelayEnergized(pulsePin, true);
   delay(LATCH_PULSE_MS);
   setRelayEnergized(pulsePin, false);
@@ -427,6 +429,13 @@ int addPendingCmd(const String& commandId, const String& nodeId, const String& a
 void removePendingCmd(const String& commandId) {
   int idx = findPendingCmdIndex(commandId);
   if (idx >= 0) gPendingCmds[idx].awaitingAck = false;
+}
+
+bool hasPendingCmd() {
+  for (size_t i = 0; i < MAX_PENDING_CMDS; i++) {
+    if (gPendingCmds[i].awaitingAck) return true;
+  }
+  return false;
 }
 
 void checkPendingCmdTimeouts() {
@@ -773,19 +782,26 @@ void handleLoRaValveCommandAck(const String& payload, const String& meshSrcId, i
   Serial.printf("[LORA] Node ACK: node=%s cmd=%s status=%s state=%s\n",
                 nodeId, commandId, execStatus, reportedState);
 
-  if (findNodeIndex(nodeId) < 0) {
-    if (addOrUpdateNode(nodeId, "", "", "") >= 0) saveNodesToNVS();
+  int nodeIdx = findNodeIndex(nodeId);
+  if (nodeIdx < 0) {
+    nodeIdx = addOrUpdateNode(nodeId, "", "", "");
+    if (nodeIdx >= 0) saveNodesToNVS();
+  }
+
+  String resolvedReported = String(reportedState ? reportedState : "");
+  if (resolvedReported.length() == 0 && nodeIdx >= 0) {
+    resolvedReported = gNodes[nodeIdx].valveState ? "OPEN" : "CLOSED";
   }
 
   // Update node status
-  updateNodeStatus(nodeId, true, reportedState, rssi, snr, batteryV);
+  updateNodeStatus(nodeId, true, resolvedReported, rssi, snr, batteryV);
 
   // Remove from pending
   removePendingCmd(commandId);
 
   // Forward ACK to backend
   bool dup = (strcmp(execStatus, "DUPLICATE_IGNORED") == 0);
-  sendNodeCommandAck(commandId, nodeId, execStatus, error, dup, reportedState);
+  sendNodeCommandAck(commandId, nodeId, execStatus, error, dup, resolvedReported.c_str());
 }
 
 void handleLoRaHeartbeat(const String& payload, const String& meshSrcId, int rxRssi, float rxSnr) {
@@ -945,7 +961,8 @@ void handleIncomingValveCommand(const JsonDocument& doc) {
 
     // Check duplicate
     if (hasSeenCommand(effectiveCmdId)) {
-      sendNodeCommandAck(effectiveCmdId, targetNode, "DUPLICATE_IGNORED", nullptr, true);
+      const char* knownState = gNodes[nodeIdx].valveState ? "OPEN" : "CLOSED";
+      sendNodeCommandAck(effectiveCmdId, targetNode, "DUPLICATE_IGNORED", nullptr, true, knownState);
       return;
     }
 
@@ -1467,9 +1484,10 @@ void loop() {
     drawOledStatus();
   }
 
-  // Gateway LoRa announce (every 10s until a node is discovered, then every 30s)
+  // Gateway LoRa announce (every 10s until a node is discovered, then every 30s).
+  // Defer announces while awaiting a node command ACK so half-duplex LoRa TX does not miss the ACK.
   unsigned long announceInterval = (gNodeCount == 0) ? 10000UL : LORA_ANNOUNCE_INTERVAL_MS;
-  if (nowMs - gLastLoRaAnnounceMs >= announceInterval) {
+  if (!hasPendingCmd() && (nowMs - gLastLoRaAnnounceMs >= announceInterval)) {
     gLastLoRaAnnounceMs = nowMs;
     sendGatewayAnnounce();
   }

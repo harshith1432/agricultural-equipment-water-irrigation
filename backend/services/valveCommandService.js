@@ -20,6 +20,10 @@ export const ACK_TIMEOUT_MS = Math.max(
   500,
   Number(process.env.COMMAND_ACK_TIMEOUT_MS) || 10000
 );
+export const LORA_NODE_ACK_TIMEOUT_MS = Math.max(
+  ACK_TIMEOUT_MS,
+  Number(process.env.LORA_NODE_ACK_TIMEOUT_MS) || 20000
+);
 export const COMMAND_TTL_MS = Math.max(
   5000,
   Number(process.env.COMMAND_EXPIRY_TTL_MS) || 60000
@@ -156,20 +160,21 @@ function resolveWaiters(commandId, outcome) {
 
 export async function markCommandAcked(
   commandId,
-  { executionStatus = 'CONFIRMED', actualOutputState = null, reportedState = null, flowVerified = false, duplicateIgnored = false } = {}
+  { executionStatus = 'CONFIRMED', actualOutputState = null, reportedState = null, flowVerified = false, duplicateIgnored = false, allowLateAfterTimeout = false } = {}
 ) {
   if (!commandId) return { updated: false, command: null };
   const current = await getCommand(commandId);
   if (!current) return { updated: false, command: null };
 
-  // Ignore duplicate or post-timeout/post-failure ACKs idempotently
-  if (current.status !== 'PENDING') {
+  const wasTimedOut = current.status === 'TIMED_OUT';
+  // Ignore duplicate or finalized ACKs idempotently (unless reconciling a late LoRa ACK after timeout)
+  if (current.status !== 'PENDING' && !(allowLateAfterTimeout && wasTimedOut)) {
     return { updated: false, duplicate: true, command: current };
   }
 
   const nowMs = Date.now();
   const expiresMs = current.expiresAt ? Date.parse(current.expiresAt) : 0;
-  if (expiresMs && nowMs > expiresMs) {
+  if (!wasTimedOut && expiresMs && nowMs > expiresMs) {
     // Command already expired before device acknowledged
     const expiredPatch = {
       status: 'TIMED_OUT',
@@ -202,7 +207,8 @@ export async function markCommandAcked(
     reported_state: normalizedReported,
     actualOutputState: actualOutputState || relayActionToValveState(normalizedReported) || null,
     flowVerified: Boolean(flowVerified),
-    duplicateIgnored: Boolean(duplicateIgnored)
+    duplicateIgnored: Boolean(duplicateIgnored),
+    ...(wasTimedOut ? { lateAckReceived: true, errorMessage: null, error_message: null } : {})
   };
 
   await firestoreClient.setDocument(`commands/${commandId}`, patch, { merge: true });

@@ -46,7 +46,7 @@
   #define DUAL_RELAY_LATCH 1
 #endif
 
-static const unsigned long LATCH_PULSE_MS = 1500UL;
+static const unsigned long LATCH_PULSE_MS = 2000UL;
 static const unsigned long LATCH_DEADTIME_MS = 30UL;
 
 #define OLED_SCL_PIN        22
@@ -122,6 +122,8 @@ void applyRelayHardware(bool openValve) {
   setRelayEnergized(RELAY_CLOSE_PIN, false);
   delay(LATCH_DEADTIME_MS);
   int pulsePin = openValve ? RELAY_OPEN_PIN : RELAY_CLOSE_PIN;
+  Serial.printf("[RELAY] %s pulse: GPIO%d LOW for %lums (cut -> HIGH)\n",
+                openValve ? "OPEN" : "CLOSE", pulsePin, LATCH_PULSE_MS);
   setRelayEnergized(pulsePin, true);
   delay(LATCH_PULSE_MS);
   setRelayEnergized(pulsePin, false);
@@ -207,8 +209,8 @@ String buildCommandAck(const String& commandId, const char* execStatus, const ch
   if (errorMsg && strlen(errorMsg) > 0) doc["err"] = errorMsg;
   String out;
   serializeJson(doc, out);
-  // Ensure inner payload + outer mesh header stays <= LORA_MAX_PACKET_SIZE (250B)
-  if (out.length() > 135) {
+  // Ensure inner payload + outer mesh header (including optional multi-hop origin field) stays <= 250B
+  if (out.length() > 110) {
     doc.remove("did");
     doc.remove("r");
     doc.remove("sn");
@@ -337,9 +339,14 @@ void processValveCommand(const JsonDocument& doc, const String& srcId) {
   recordSeenCommand(cmdId);
   gStatusLine = wantOpen ? "VALVE OPEN" : "VALVE CLOSE";
 
-  // Send ACK via LoRa
+  // Send ACK via LoRa (retry once after brief jitter if channel CAD/TX failed)
   String ack = buildCommandAck(cmdId, "SUCCESS");
   bool sent = replyTarget.length() ? loraMesh.sendMesh(replyTarget, ack) : loraMesh.sendBroadcast(ack);
+  if (!sent) {
+    delay((unsigned long)random(120, 280));
+    sent = replyTarget.length() ? loraMesh.sendMesh(replyTarget, ack) : loraMesh.sendBroadcast(ack);
+  }
+  gLastMeshHeartbeatMs = millis();
   Serial.printf("[NODE] Valve %s, ACK sent to %s: %s\n",
                 wantOpen ? "OPEN" : "CLOSE",
                 replyTarget.length() ? replyTarget.c_str() : "BROADCAST",
@@ -506,14 +513,23 @@ void setup() {
   
   // Start listening
   loraRadioSetModeReceive();
+  if (gRegistered && gGatewayId.length() > 0) {
+    // Emit initial state heartbeat ~3s after boot/recovery so cloud twin reflects true valve state promptly.
+    gLastMeshHeartbeatMs = millis() - 42000UL;
+  }
 }
 
 void loop() {
   unsigned long nowMs = millis();
 
-  if (gValveOpen && (nowMs - gValveOpenedAtMs >= gValveAutoCloseMs)) {
+  unsigned long valveCheckMs = millis();
+  if (gValveOpen && ((int32_t)(valveCheckMs - gValveOpenedAtMs) >= (int32_t)gValveAutoCloseMs)) {
     applyRelayHardware(false);
     gStatusLine = "FAILSAFE CLOSED";
+    if (gRegistered && gGatewayId.length() > 0) {
+      gLastMeshHeartbeatMs = nowMs;
+      loraMesh.sendMesh(gGatewayId, buildNodeHeartbeat());
+    }
     drawOledStatus();
   }
 
