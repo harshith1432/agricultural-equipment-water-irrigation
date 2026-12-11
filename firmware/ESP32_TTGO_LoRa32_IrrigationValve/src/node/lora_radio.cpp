@@ -31,9 +31,13 @@ SX1276 radio = new Module(LORA_CS, LORA_IRQ, LORA_RST, LORA_D1);
 static bool radioRxActive = false;
 
 bool loraRadioInit() {
+  static bool spiStarted = false;
   Serial.println("[LORA] Initializing SX1276...");
 
-  SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
+  if (!spiStarted) {
+    SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS);
+    spiStarted = true;
+  }
 
   // RadioLib SX1276::begin expects carrier frequency in MHz and bandwidth in kHz.
   const float freqMHz = (float)(LORA_FREQUENCY / 1E6);

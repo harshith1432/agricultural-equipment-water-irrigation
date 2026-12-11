@@ -35,7 +35,7 @@
 // ----------------------------------------------------------------------------
 // Hardware Configuration
 // ----------------------------------------------------------------------------
-#define TEST_PHASE 2  // 2 = relay on GPIO13/32
+#define TEST_PHASE 2  // 2 = relay OPEN on GPIO13, CLOSE on GPIO23 (+ GPIO32)
 
 #if TEST_PHASE == 0
   #define RELAY_PIN        2
@@ -46,10 +46,11 @@
   #define RELAY_ACTIVE_LOW false
   #define DUAL_RELAY_LATCH 0
 #else
-  #define RELAY_OPEN_PIN   13
-  #define RELAY_CLOSE_PIN  32
-  #define RELAY_ACTIVE_LOW true
-  #define DUAL_RELAY_LATCH 1
+  #define RELAY_OPEN_PIN      13
+  #define RELAY_CLOSE_PIN     23   // Also LORA_RST on TTGO LoRa32 V2.1; radio re-inits right after CLOSE pulse
+  #define RELAY_CLOSE_AUX_PIN 32   // Mirrored safe CLOSE output (GPIO32) for rewiring away from LORA_RST
+  #define RELAY_ACTIVE_LOW    true
+  #define DUAL_RELAY_LATCH    1
 #endif
 
 static const unsigned long LATCH_PULSE_MS = 2000UL;
@@ -202,14 +203,32 @@ void applyRelayHardware(bool openValve) {
   persistValveState(openValve);
   setRelayEnergized(RELAY_OPEN_PIN, false);
   setRelayEnergized(RELAY_CLOSE_PIN, false);
+  setRelayEnergized(RELAY_CLOSE_AUX_PIN, false);
   delay(LATCH_DEADTIME_MS);
-  int pulsePin = openValve ? RELAY_OPEN_PIN : RELAY_CLOSE_PIN;
-  Serial.printf("[RELAY] %s pulse: GPIO%d LOW for %lums (cut -> HIGH)\n",
-                openValve ? "OPEN" : "CLOSE", pulsePin, LATCH_PULSE_MS);
-  setRelayEnergized(pulsePin, true);
-  delay(LATCH_PULSE_MS);
-  setRelayEnergized(pulsePin, false);
-  if (openValve) gValveOpenedAtMs = millis();
+  if (openValve) {
+    Serial.printf("[RELAY] OPEN pulse: GPIO%d LOW for %lums (cut -> HIGH)\n",
+                  RELAY_OPEN_PIN, LATCH_PULSE_MS);
+    setRelayEnergized(RELAY_OPEN_PIN, true);
+    delay(LATCH_PULSE_MS);
+    setRelayEnergized(RELAY_OPEN_PIN, false);
+    gValveOpenedAtMs = millis();
+  } else {
+    Serial.printf("[RELAY] CLOSE pulse: GPIO%d & GPIO%d LOW for %lums (cut -> HIGH)\n",
+                  RELAY_CLOSE_PIN, RELAY_CLOSE_AUX_PIN, LATCH_PULSE_MS);
+    setRelayEnergized(RELAY_CLOSE_PIN, true);
+    setRelayEnergized(RELAY_CLOSE_AUX_PIN, true);
+    delay(LATCH_PULSE_MS);
+    setRelayEnergized(RELAY_CLOSE_PIN, false);
+    setRelayEnergized(RELAY_CLOSE_AUX_PIN, false);
+    // GPIO23 shares SX1276 LORA_RST on TTGO LoRa32 V2.1; re-initialize LoRa after CLOSE pulse.
+    delay(15);
+    if (loraRadioInit()) {
+      loraRadioSetModeReceive();
+      Serial.println("[LORA] Radio re-initialized after CLOSE pulse");
+    } else {
+      Serial.println("[LORA] WARN: Radio re-init failed after CLOSE pulse");
+    }
+  }
 }
 #else
 void applyRelayHardware(bool openValve) {
@@ -223,10 +242,10 @@ void applyRelayHardware(bool openValve) {
 
 void relayPinSelfTest() {
   #if DUAL_RELAY_LATCH
-  int pins[2] = { RELAY_OPEN_PIN, RELAY_CLOSE_PIN };
-  const char* names[2] = { "RELAY_OPEN_PIN", "RELAY_CLOSE_PIN" };
+  int pins[3] = { RELAY_OPEN_PIN, RELAY_CLOSE_PIN, RELAY_CLOSE_AUX_PIN };
+  const char* names[3] = { "RELAY_OPEN_PIN", "RELAY_CLOSE_PIN", "RELAY_CLOSE_AUX_PIN" };
   bool anyFault = false;
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     digitalWrite(pins[i], HIGH);
     delay(5);
     bool readHigh = digitalRead(pins[i]) == HIGH;
@@ -1294,9 +1313,11 @@ void setup() {
   #if DUAL_RELAY_LATCH
   pinMode(RELAY_OPEN_PIN, OUTPUT);
   pinMode(RELAY_CLOSE_PIN, OUTPUT);
+  pinMode(RELAY_CLOSE_AUX_PIN, OUTPUT);
   relayPinSelfTest();
   setRelayEnergized(RELAY_OPEN_PIN, false);
   setRelayEnergized(RELAY_CLOSE_PIN, false);
+  setRelayEnergized(RELAY_CLOSE_AUX_PIN, false);
   #else
   pinMode(RELAY_PIN, OUTPUT);
   if (RELAY_ACTIVE_LOW) digitalWrite(RELAY_PIN, gValveOpen ? LOW : HIGH);
