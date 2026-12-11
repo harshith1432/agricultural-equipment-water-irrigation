@@ -71,6 +71,7 @@ export function createNativeMobileAppView({
   // never fabricated demo zones (this used to fall back to Carlos's
   // invented vineyard data whenever `plots` was empty).
   let activePlots = plots || [];
+  let activeUser = currentUser;
 
   // Compute pending synergy recommendations count for bottom badge
   const pendingSynergyCount = (actionRecommendations || []).filter(r => r?.status === 'PENDING').length;
@@ -95,7 +96,7 @@ export function createNativeMobileAppView({
     },
     onThemeChange,
     currentTheme,
-    currentUser,
+    currentUser: activeUser,
     onOpenAuthModal,
     onSignOut
   });
@@ -153,9 +154,15 @@ export function createNativeMobileAppView({
     return (Array.isArray(recs) ? recs : []).map(r => `${r?.id || ''}:${r?.status || ''}`).join(';;');
   }
 
+  function computeUserSignature(u = null) {
+    if (!u) return '';
+    return `${u.uid || ''}|${u.displayName || ''}|${u.email || ''}|${u.farmId || ''}|${u.farmName || ''}|${Boolean(u.isOffline)}`;
+  }
+
   let lastPlotsSignature = computePlotsSignature(activePlots);
   let lastTelemetrySignature = computeTelemetrySignature(activePlots);
   let lastRecsSignature = computeRecsSignature(actionRecommendations);
+  let lastUserSignature = computeUserSignature(activeUser);
   let lastSelectedPlotId = currentPlotId;
 
   // Continuously record user scroll position per tab
@@ -293,7 +300,7 @@ export function createNativeMobileAppView({
 
       case 'settings':
         return createSettingsView({
-          currentUser,
+          currentUser: activeUser,
           onThemeChange,
           currentTheme,
           onSignOut,
@@ -383,7 +390,17 @@ export function createNativeMobileAppView({
     let telemetryPlotsChanged = false;
     let recsChanged = false;
     let scanChanged = false;
+    let userChanged = false;
     const telemetryMetricsChanged = Boolean(newData.telemetryMetrics);
+
+    if (newData.currentUser) {
+      const nextUserSig = computeUserSignature(newData.currentUser);
+      activeUser = newData.currentUser;
+      if (nextUserSig !== lastUserSignature) {
+        lastUserSignature = nextUserSig;
+        userChanged = true;
+      }
+    }
 
     if (newData.plots && Array.isArray(newData.plots)) {
       const nextSig = computePlotsSignature(newData.plots);
@@ -482,6 +499,19 @@ export function createNativeMobileAppView({
         }
       }
 
+      if (!screenCache[currentActiveTabKey]) {
+        needsRender = true;
+      }
+    }
+
+    if (userChanged) {
+      if (typeof header.updateUser === 'function') {
+        header.updateUser(activeUser);
+      }
+      if (screenCache['settings'] && typeof screenCache['settings'].updateUser === 'function') {
+        screenCache['settings'].updateUser(activeUser);
+      }
+      ['dashboard', 'overview'].forEach(k => invalidateCachedScreen(k));
       if (!screenCache[currentActiveTabKey]) {
         needsRender = true;
       }

@@ -346,7 +346,8 @@ class AgriSpectraApp {
             actionRecommendations: this.actionRecommendations,
             telemetryMetrics: this.telemetryMetrics,
             selectedPlotId: this.selectedPlotId,
-            latestScanAnalysis: this.latestScanAnalysis
+            latestScanAnalysis: this.latestScanAnalysis,
+            currentUser: this.currentUser
           });
         }
         return;

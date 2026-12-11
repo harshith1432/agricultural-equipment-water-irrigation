@@ -1,5 +1,30 @@
 import UIKit
 import Capacitor
+import ObjectiveC
+
+@discardableResult
+func handleGoogleSignInURL(_ url: URL) -> Bool {
+    guard let gidClass = NSClassFromString("GIDSignIn") else {
+        return false
+    }
+    let sharedSelector = NSSelectorFromString("sharedInstance")
+    guard let sharedMethod = class_getClassMethod(gidClass, sharedSelector) else {
+        return false
+    }
+    typealias SharedInstanceFn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+    let getShared = unsafeBitCast(method_getImplementation(sharedMethod), to: SharedInstanceFn.self)
+    guard let sharedInstance = getShared(gidClass, sharedSelector)?.takeUnretainedValue() else {
+        return false
+    }
+    let handleSelector = NSSelectorFromString("handleURL:")
+    guard let instanceClass = object_getClass(sharedInstance),
+          let handleMethod = class_getInstanceMethod(instanceClass, handleSelector) else {
+        return false
+    }
+    typealias HandleURLFn = @convention(c) (AnyObject, Selector, NSURL) -> ObjCBool
+    let handleURL = unsafeBitCast(method_getImplementation(handleMethod), to: HandleURLFn.self)
+    return handleURL(sharedInstance, handleSelector, url as NSURL).boolValue
+}
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -48,6 +73,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     // that callback to ApplicationDelegateProxy, the SDK's pending sign-in call never
     // resolves and the app hangs on "Authorising" forever.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        if handleGoogleSignInURL(url) {
+            _ = ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+            return true
+        }
         return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
     }
 }

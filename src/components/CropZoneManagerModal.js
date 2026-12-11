@@ -432,8 +432,9 @@ export function createCropZoneManagerModal({
                 value="${escapeHtml(String(defaultPlotNumber))}" 
                 min="1" 
                 max="99" 
+                ${isEdit ? 'readonly title="Zone number is immutable once created"' : ''}
                 required 
-                class="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-[#0E5431]"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-[#0E5431] ${isEdit ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 cursor-not-allowed' : 'bg-slate-50 dark:bg-slate-900'}"
               />
             </div>
 
@@ -466,12 +467,13 @@ export function createCropZoneManagerModal({
               id="select-zone-crop" 
               class="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#0E5431] cursor-pointer"
             >
+              ${isEdit && !existingPlot?.crop ? `<option value="" selected>Valve Only (No Crop Assigned)</option>` : ''}
               ${cropCatalog.map(c => `
                 <option 
                   value="${escapeHtml(String(c.name))}" 
                   data-min="${escapeHtml(String(c.optimalVwcMin ?? 20))}" 
                   data-max="${escapeHtml(String(c.optimalVwcMax ?? 35))}"
-                  ${String(c.name).toLowerCase() === String(initialCrop).toLowerCase() ? 'selected' : ''}
+                  ${existingPlot?.crop && String(c.name).toLowerCase() === String(initialCrop).toLowerCase() ? 'selected' : (!isEdit && String(c.name).toLowerCase() === String(initialCrop).toLowerCase() ? 'selected' : '')}
                 >
                   ${escapeHtml(String(c.name))} (${escapeHtml(String(c.scientificName || ''))})
                 </option>
@@ -1102,11 +1104,17 @@ export function createCropZoneManagerModal({
         e.preventDefault();
         if (isSaving) return; // Prevent duplicate submissions
 
+        const existingEditPlot = (subView === 'edit_zone' && editingZoneId)
+          ? (plots.find(p => p.id === editingZoneId) || null)
+          : null;
         const rawPlotNumber = Number(overlay.querySelector('#input-zone-number')?.value);
-        const plotNumber = Number.isFinite(rawPlotNumber) && rawPlotNumber > 0 ? rawPlotNumber : (plots.length + 1);
+        const plotNumber = existingEditPlot?.plotNumber
+          ? Number(existingEditPlot.plotNumber)
+          : (Number.isFinite(rawPlotNumber) && rawPlotNumber > 0 ? Math.floor(rawPlotNumber) : (plots.length + 1));
         const name = sanitizeText(overlay.querySelector('#input-zone-name')?.value) || `Zone ${plotNumber}`;
-        const crop = sanitizeText(overlay.querySelector('#select-zone-crop')?.value) || "Potato";
-        const stage = sanitizeText(overlay.querySelector('#select-zone-stage')?.value) || "Vegetative";
+        const rawCropSelect = overlay.querySelector('#select-zone-crop')?.value;
+        const crop = rawCropSelect === '' ? null : (sanitizeText(rawCropSelect) || "Potato");
+        const stage = crop ? (sanitizeText(overlay.querySelector('#select-zone-stage')?.value) || "Vegetative") : null;
         const soilType = sanitizeText(overlay.querySelector('#select-zone-soil')?.value) || "Clay Loam";
         const targetVwcMin = Number(overlay.querySelector('#input-vwc-min')?.value) || 20.0;
         const targetVwcMax = Number(overlay.querySelector('#input-vwc-max')?.value) || 35.0;
@@ -1122,7 +1130,8 @@ export function createCropZoneManagerModal({
 
         try {
           if (subView === 'edit_zone' && editingZoneId) {
-            await firestoreService.updatePlot(editingZoneId, sanitizeObject({
+            const existingValve = existingEditPlot?.valve || {};
+            const updRes = await firestoreService.updatePlot(editingZoneId, sanitizeObject({
               plotNumber,
               name,
               crop,
@@ -1131,15 +1140,22 @@ export function createCropZoneManagerModal({
               targetVwcMin,
               targetVwcMax,
               valve: {
+                ...existingValve,
                 id: valveGateId,
-                state: "CLOSED",
-                flowRate: 480.0
+                name,
+                state: existingValve.state || "CLOSED",
+                flowRate: Number(existingValve.flowRate) || 480.0,
+                timerEnd: existingValve.timerEnd ?? null
               }
             }));
             subView = 'list';
             editingZoneId = null;
             isSaving = false;
-            showToast(`Zone ${plotNumber} updated in database.`);
+            if (updRes?.cloudSynced === false && firestoreService.useLive) {
+              showToast(`Saved locally, cloud sync pending: ${updRes?.error || 'check connection'}`, 'error');
+            } else {
+              showToast(`Zone ${plotNumber} updated in database.`);
+            }
           } else {
             const created = await firestoreService.createPlot(sanitizeObject({
               plotNumber,
@@ -1152,6 +1168,7 @@ export function createCropZoneManagerModal({
               soilSensors: [],
               valve: {
                 id: valveGateId,
+                name,
                 state: "CLOSED",
                 flowRate: 480.0
               }
@@ -1163,7 +1180,11 @@ export function createCropZoneManagerModal({
               currentSelectedPlotId = created.id;
               if (typeof onSelectPlot === 'function') onSelectPlot(created.id);
             }
-            showToast(`New Zone ${plotNumber} created in database!`);
+            if (created?._cloudSynced === false && firestoreService.useLive) {
+              showToast(`Created locally, cloud sync pending: ${firestoreService.lastCloudError || 'check connection'}`, 'error');
+            } else {
+              showToast(`New Zone ${plotNumber} created in database!`);
+            }
           }
         } catch (err) {
           console.error("Error saving zone:", err);

@@ -389,6 +389,17 @@ export function createIrrigationManagementView({
                       </button>
                     </div>
 
+                    <!-- Edit / Rename Valve -->
+                    <button 
+                      type="button" 
+                      data-edit-valve-id="${escapeHtml(valve.id)}"
+                      data-plot-id="${escapeHtml(matchingPlot?.id || valve.plotId || valve.id)}"
+                      class="p-1.5 rounded-full hover:bg-emerald-50 text-slate-400 hover:text-[#0E5431] transition shrink-0 cursor-pointer"
+                      title="${t('edit_valve_title', 'Rename / Edit Valve')}"
+                    >
+                      ${icon('edit', 'w-3.5 h-3.5')}
+                    </button>
+
                     <!-- Delete Valve -->
                     <button 
                       type="button" 
@@ -436,6 +447,9 @@ export function createIrrigationManagementView({
 
       <!-- Add Valve Modal Container -->
       <div id="add-valve-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"></div>
+
+      <!-- Edit / Rename Valve Modal Container -->
+      <div id="edit-valve-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"></div>
       
       <!-- Add Schedule Modal Container -->
       <div id="add-schedule-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"></div>
@@ -674,6 +688,19 @@ export function createIrrigationManagementView({
       }
     });
 
+    // Edit / Rename Valve
+    container.querySelectorAll('[data-edit-valve-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-edit-valve-id');
+        const plotId = btn.getAttribute('data-plot-id') || id;
+        const valve = irrigationControllerAdapter.getAllValves().find(v => v.id === id);
+        const matchingPlot = activePlots.find(p => p.id === plotId || p.id === id);
+        if (valve || matchingPlot) {
+          openEditValveModal(valve, matchingPlot, plotId);
+        }
+      });
+    });
+
     // Delete Valve
     container.querySelectorAll('[data-delete-valve-id]').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -835,10 +862,109 @@ export function createIrrigationManagementView({
         if (createdPlot?.id) {
           activePlots = activePlots.map(p => (p.id === newPlotId ? createdPlot : p));
         }
+        if (createdPlot?._cloudSynced === false && firestoreService.useLive) {
+          safetyAlertMessage = `Valve "${name}" saved on device; cloud database sync pending (${firestoreService.lastCloudError || 'check network/sign-in'}).`;
+          render();
+        }
       } catch (err) {
         console.warn('[IrrigationManagementView] Could not persist new valve to cloud farm:', err?.message || err);
+        safetyAlertMessage = `Valve "${name}" saved locally, cloud sync error: ${err?.message || err}`;
+        render();
       } finally {
         isSavingValve = false;
+      }
+    });
+  }
+
+  function openEditValveModal(valve, matchingPlot, plotId) {
+    const modal = container.querySelector('#edit-valve-modal');
+    if (!modal) return;
+    const currentName = matchingPlot?.valve?.name || matchingPlot?.name || valve?.name || '';
+    const currentGate = matchingPlot?.valve?.id || valve?.gateIdentifier || 'G1';
+    const currentFlow = Number(matchingPlot?.valve?.flowRate ?? valve?.nominalFlowRateLph) || 450;
+
+    modal.innerHTML = `
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 max-w-sm w-full shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white">${t('edit_valve_title', 'Rename / Edit Valve')}</h3>
+          <button type="button" id="close-edit-valve-modal" class="text-slate-400 hover:text-slate-600">
+            ${icon('x', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="font-bold text-slate-700 dark:text-slate-300">${t('valve_name_label', 'Valve Name')}</label>
+            <input type="text" id="edit-valve-name" maxlength="100" value="${escapeHtml(currentName)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+          </div>
+
+          <div>
+            <label class="font-bold text-slate-700 dark:text-slate-300">${t('gate_identifier_label', 'Gate Identifier')}</label>
+            <input type="text" id="edit-valve-gate" maxlength="24" value="${escapeHtml(currentGate)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white uppercase font-mono" />
+          </div>
+
+          <div>
+            <label class="font-bold text-slate-700 dark:text-slate-300">${t('nominal_flow_rate_label', 'Nominal Flow Rate (LPH)')}</label>
+            <input type="number" id="edit-valve-flow" min="1" max="10000" value="${escapeHtml(String(currentFlow))}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white" />
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 pt-2">
+          <button type="button" id="confirm-edit-valve" class="flex-1 py-2 rounded-full bg-[#0E5431] text-white text-xs font-bold hover:bg-[#093820] transition">
+            ${t('save_changes', 'Save Changes')}
+          </button>
+        </div>
+      </div>
+    `;
+
+    modal.classList.remove('hidden');
+
+    modal.querySelector('#close-edit-valve-modal')?.addEventListener('click', () => {
+      modal.classList.add('hidden');
+    });
+
+    let isSavingEdit = false;
+    modal.querySelector('#confirm-edit-valve')?.addEventListener('click', async () => {
+      if (isSavingEdit) return;
+      isSavingEdit = true;
+
+      const rawName = (modal.querySelector('#edit-valve-name')?.value || '').trim();
+      const rawGate = (modal.querySelector('#edit-valve-gate')?.value || '').trim().toUpperCase().slice(0, 24);
+      const rawFlow = parseFloat(modal.querySelector('#edit-valve-flow')?.value);
+
+      const nextName = (rawName || currentName || 'Valve').slice(0, 100);
+      const nextGate = rawGate || currentGate || 'G1';
+      const nextFlow = Number.isFinite(rawFlow) && rawFlow > 0 ? Math.min(10000, rawFlow) : currentFlow;
+
+      const nextValve = {
+        ...(matchingPlot?.valve || {}),
+        id: nextGate,
+        name: nextName,
+        state: matchingPlot?.valve?.state || valve?.state || 'CLOSED',
+        flowRate: nextFlow,
+        timerEnd: matchingPlot?.valve?.timerEnd ?? null
+      };
+
+      activePlots = activePlots.map(p => (p.id === plotId ? { ...p, name: nextName, valve: nextValve } : p));
+      irrigationControllerAdapter.reconcileValvesFromPlots(activePlots);
+      modal.classList.add('hidden');
+      render();
+
+      try {
+        const res = await firestoreService.updatePlot(plotId, {
+          name: nextName,
+          valve: nextValve
+        });
+        if (res?.cloudSynced === false && firestoreService.useLive) {
+          safetyAlertMessage = `Valve rename saved locally; cloud database sync pending (${res?.error || firestoreService.lastCloudError || 'check network/sign-in'}).`;
+          render();
+        }
+      } catch (err) {
+        console.warn('[IrrigationManagementView] Could not persist valve rename to cloud farm:', err?.message || err);
+        safetyAlertMessage = `Valve rename saved locally, cloud sync error: ${err?.message || err}`;
+        render();
+      } finally {
+        isSavingEdit = false;
       }
     });
   }
@@ -998,8 +1124,9 @@ export function createIrrigationManagementView({
     irrigationControllerAdapter.reconcileValvesFromPlots(activePlots);
 
     const addValveModalOpen = !container.querySelector('#add-valve-modal')?.classList.contains('hidden');
+    const editValveModalOpen = !container.querySelector('#edit-valve-modal')?.classList.contains('hidden');
     const addScheduleModalOpen = !container.querySelector('#add-schedule-modal')?.classList.contains('hidden');
-    if (!addValveModalOpen && !addScheduleModalOpen) {
+    if (!addValveModalOpen && !editValveModalOpen && !addScheduleModalOpen) {
       render();
     }
   };

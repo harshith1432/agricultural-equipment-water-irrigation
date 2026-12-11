@@ -31,9 +31,12 @@ export function createSettingsView({
   container.className = "settings-view w-full space-y-4 pb-36 sm:pb-40 text-slate-800 dark:text-slate-100 select-none overflow-x-hidden";
 
   // Persistent settings state
+  let activeUser = currentUser;
   let minOpenValves = irrigationControllerAdapter.getMinOpenValves();
   let bannerMessage = null;
+  let bannerType = 'success';
   let isUpdatingGPS = false;
+  let isSavingProfile = false;
   let hasAutoSyncedOnView = false;
 
   function saveMinOpenValves(count) {
@@ -60,12 +63,13 @@ export function createSettingsView({
     const scrollParent = container.closest('main') || container.parentElement;
     const prevScroll = scrollParent ? scrollParent.scrollTop : 0;
 
-    const user = currentUser || authService.getCurrentUser() || {
+    const user = activeUser || authService.getCurrentUser() || {
       displayName: "Grower",
       email: "grower@agrispectra.io",
       role: "Farm Owner",
       isOffline: false
     };
+    activeUser = user;
 
     const activeLocaleCode = getLocale();
     const location = locationService.getLocation();
@@ -75,7 +79,7 @@ export function createSettingsView({
     // Auto-sync user profile to Cloud Database seamlessly upon viewing
     if (user && user.email && !user.isAnonymous && user.uid !== 'guest-offline-farmer' && !hasAutoSyncedOnView) {
       hasAutoSyncedOnView = true;
-      authService.syncUserProfile(user).then((synced) => {
+      authService.syncUserProfile(user, { preferFirestore: true }).then((synced) => {
         if (synced) {
           authService.syncProfileToBackend(synced).catch(() => {});
         }
@@ -119,9 +123,9 @@ export function createSettingsView({
 
       <!-- Feedback Banner -->
       ${bannerMessage ? `
-        <div class="p-3 rounded-2xl bg-emerald-50 text-[#0E5431] border border-emerald-300 text-xs font-medium flex items-center justify-between">
+        <div class="p-3 rounded-2xl ${bannerType === 'error' ? 'bg-rose-50 text-rose-800 border border-rose-300' : (bannerType === 'warning' ? 'bg-amber-50 text-amber-800 border border-amber-300' : 'bg-emerald-50 text-[#0E5431] border border-emerald-300')} text-xs font-medium flex items-center justify-between gap-2">
           <span>${bannerMessage}</span>
-          <button type="button" id="dismiss-banner-btn" class="text-emerald-700 font-bold ml-2">✕</button>
+          <button type="button" id="dismiss-banner-btn" class="${bannerType === 'error' ? 'text-rose-700' : 'text-emerald-700'} font-bold ml-2 shrink-0">✕</button>
         </div>
       ` : ''}
 
@@ -184,10 +188,11 @@ export function createSettingsView({
 
           <button
             type="button" 
-            id="save-profile-btn" 
-            class="w-full py-2.5 rounded-xl bg-[#0E5431] hover:bg-[#083820] text-white text-xs font-bold shadow-sm transition active:scale-98"
+            id="save-profile-btn"
+            ${isSavingProfile ? 'disabled' : ''}
+            class="w-full py-2.5 rounded-xl bg-[#0E5431] hover:bg-[#083820] disabled:opacity-60 text-white text-xs font-bold shadow-sm transition active:scale-98"
           >
-            ${t('save_changes')}
+            ${isSavingProfile ? t('saving_label', 'Saving...') : t('save_changes')}
           </button>
         </div>
       </div>
@@ -332,7 +337,7 @@ export function createSettingsView({
   }
 
   function attachEvents() {
-    const user = currentUser || authService.getCurrentUser() || {
+    const user = activeUser || authService.getCurrentUser() || {
       displayName: "Grower",
       email: "grower@agrispectra.io",
       role: "Farm Owner",
@@ -340,40 +345,77 @@ export function createSettingsView({
     };
 
     // Save Profile Changes
-    container.querySelector('#save-profile-btn')?.addEventListener('click', () => {
-      const name = container.querySelector('#profile-name-input')?.value?.trim();
-      const email = container.querySelector('#profile-email-input')?.value?.trim();
-      const farm = container.querySelector('#profile-farm-input')?.value?.trim();
+    container.querySelector('#save-profile-btn')?.addEventListener('click', async () => {
+      if (isSavingProfile) return;
+      const name = container.querySelector('#profile-name-input')?.value?.trim() || '';
+      const email = container.querySelector('#profile-email-input')?.value?.trim() || '';
+      const farm = container.querySelector('#profile-farm-input')?.value?.trim() || '';
 
-      if (name) {
-        const updated = {
-          ...user,
-          displayName: name,
-          email: email || user.email,
-          farmName: farm || user.farmName,
-          isOffline: false
-        };
-        authService.currentUser = updated;
-        try {
-          localStorage.setItem('agrispectra_current_user', JSON.stringify(updated));
-          localStorage.setItem('agrispectra_auth_user', JSON.stringify(updated));
-        } catch (e) {}
+      if (!name) {
+        bannerType = 'error';
+        bannerMessage = "Please enter your full name before saving.";
+        render();
+        return;
+      }
 
-        // Immediate non-blocking sync to authService, firestoreService, and backend (0ms) without delay or page freeze
-        try {
-          authService.syncUserProfile(updated).then(synced => {
-            if (synced) authService.syncProfileToBackend(synced).catch(() => {});
-          }).catch(e => console.warn(e));
+      activeUser = {
+        ...user,
+        displayName: name,
+        email: email || user.email,
+        farmName: farm
+      };
+      isSavingProfile = true;
+      bannerMessage = null;
+      render();
 
-          if (updated.uid) {
-            firestoreService.saveUserProfile(updated).catch(() => {});
-          }
-          if (farm) {
-            firestoreService.updateFarm(firestoreService.currentFarmId, { name: farm }).catch(() => {});
-          }
-        } catch (e) {}
+      try {
+        let res;
+        if (typeof authService.updateUserProfile === 'function') {
+          res = await authService.updateUserProfile({
+            displayName: name,
+            email: email || user.email,
+            farmName: farm
+          });
+        } else {
+          const updated = {
+            ...user,
+            displayName: name,
+            email: email || user.email,
+            farmName: farm,
+            isOffline: false
+          };
+          authService.currentUser = updated;
+          res = { success: true, cloudSynced: true, user: updated };
+        }
 
-        bannerMessage = "Profile updated and synchronized with Cloud Database.";
+        if (res?.user) {
+          activeUser = res.user;
+        } else {
+          activeUser = {
+            ...user,
+            displayName: name,
+            email: email || user.email,
+            farmName: farm
+          };
+        }
+
+        if (res?.success && res?.cloudSynced !== false) {
+          bannerType = 'success';
+          bannerMessage = "Profile updated and synchronized with Cloud Database.";
+        } else if (res?.success) {
+          bannerType = 'warning';
+          bannerMessage = res?.error
+            ? `Saved on this device, but cloud sync reported: ${res.error}`
+            : "Saved on this device; waiting for cloud sync connection.";
+        } else {
+          bannerType = 'error';
+          bannerMessage = res?.error || "Could not save profile changes.";
+        }
+      } catch (err) {
+        bannerType = 'error';
+        bannerMessage = err?.message || "Could not save profile changes.";
+      } finally {
+        isSavingProfile = false;
         render();
       }
     });
@@ -474,6 +516,11 @@ export function createSettingsView({
   locationService.on('locationUpdated', () => render());
 
   onLocaleChange(() => render());
+
+  container.updateUser = (nextUser) => {
+    activeUser = nextUser || authService.getCurrentUser();
+    render();
+  };
 
   render();
   return container;

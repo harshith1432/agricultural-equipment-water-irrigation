@@ -37,7 +37,7 @@ import {
   limit,
   serverTimestamp
 } from 'firebase/firestore';
-import { db, isLiveFirebaseConfigured } from './config.js';
+import { db, auth, isLiveFirebaseConfigured } from './config.js';
 import { mockFirestore } from './mockFirestore.js';
 import { backendSyncService } from './backendSyncService.js';
 
@@ -103,7 +103,7 @@ export class FirestoreDataService {
    * @param {string} desc Operation description for diagnostics
    * @param {number} timeoutMs Max wait time for bounded race (default 1200ms)
    */
-  _dispatchCloudMutation(mutationFn, desc = 'mutation', timeoutMs = 1200) {
+  _dispatchCloudMutation(mutationFn, desc = 'mutation', timeoutMs = 5000) {
     if (!this.useLive || !this.db) return;
 
     (async () => {
@@ -169,14 +169,17 @@ export class FirestoreDataService {
 
     const now = new Date();
     const effectiveFarmId = userData.farmId || (userData.uid ? 'farm_' + userData.uid : this.currentFarmId);
+    const effectiveRole = userData.role || "Farmer";
     const profilePayload = {
       uid: userData.uid,
       email: userData.email,
       displayName: userData.displayName || userData.email?.split('@')[0] || "Farmer",
+      name: userData.displayName || userData.name || userData.email?.split('@')[0] || "Farmer",
       photoURL: userData.photoURL || null,
-      role: userData.role || "farm_owner",
+      role: effectiveRole,
       farmId: effectiveFarmId,
       farmIds: userData.farmIds || [effectiveFarmId],
+      ...(userData.farmName !== undefined ? { farmName: userData.farmName } : {}),
       lastLoginAt: this.useLive ? serverTimestamp() : now.toISOString(),
       updatedAt: this.useLive ? serverTimestamp() : now.toISOString()
     };
@@ -276,6 +279,7 @@ export class FirestoreDataService {
    */
   async updateFarm(farmId = this.currentFarmId, data = {}) {
     const targetFarm = farmId || this.currentFarmId;
+    if (!targetFarm) return { success: false, cloudSynced: false, error: 'Farm ID is required.' };
 
     // 1. Update local reactive store & write synchronously to localStorage (0ms)
     const farmData = mockFirestore.getFarmData(targetFarm);
@@ -285,18 +289,35 @@ export class FirestoreDataService {
       mockFirestore.notify('farm');
     }
 
-    // 2. Synchronize to Cloud Firestore in background with bounded timeout
-    if (this.useLive) {
-      this._dispatchCloudMutation(async () => {
-        const farmRef = doc(this.db, "farms", targetFarm);
-        await updateDoc(farmRef, {
-          ...data,
-          updatedAt: serverTimestamp()
-        });
-      }, `updateFarm (${targetFarm})`);
+    // 2. Synchronize to Cloud Firestore with ensured farm doc and awaitable outcome
+    if (this.useLive && this.db) {
+      let cloudSynced = false;
+      let cloudError = null;
+      try {
+        await Promise.race([
+          (async () => {
+            await this._ensureFarmDocExists(targetFarm);
+            const farmRef = doc(this.db, "farms", targetFarm);
+            const { id, createdAt, ownerId, ...safePatch } = data || {};
+            await setDoc(farmRef, {
+              ...safePatch,
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+            cloudSynced = true;
+          })(),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Bounded cloud timeout (6000ms)')), 6000)
+          )
+        ]);
+      } catch (err) {
+        cloudError = err?.message || String(err);
+        console.warn(`[FirestoreService] Cloud updateFarm (${targetFarm}) notice:`, cloudError);
+      }
+      this.lastCloudError = cloudError;
+      return { success: true, cloudSynced, error: cloudError };
     }
 
-    return { success: true };
+    return { success: true, cloudSynced: false };
   }
 
   // =========================================================================
@@ -401,7 +422,7 @@ export class FirestoreDataService {
         new Promise((_, reject) => setTimeout(() => reject(new Error('Farm lookup timeout')), 2500))
       ]);
       if (!snap.exists()) {
-        const ownerUid = this.currentUser?.uid || farmId.replace(/^farm[_-]/, '') || 'owner';
+        const ownerUid = auth?.currentUser?.uid || this.currentUser?.uid || farmId.replace(/^farm[_-]/, '') || 'owner';
         const farmMeta = mockFirestore.getFarmData(farmId);
         const rawLoc = farmMeta?.location;
         const lat = Number(rawLoc?.latitude ?? 36.7783);
@@ -427,8 +448,9 @@ export class FirestoreDataService {
     }
   }
 
-  async _executePlotCloudMutation(farmId, op, plotId, payload = null, timeoutMs = 5000) {
+  async _executePlotCloudMutation(farmId, op, plotId, payload = null, timeoutMs = 8000) {
     if (!this.useLive || !this.db || !farmId || !plotId) return false;
+    this.lastCloudError = null;
     try {
       await Promise.race([
         (async () => {
@@ -438,15 +460,44 @@ export class FirestoreDataService {
             const { id, ...firestorePayload } = payload;
             await setDoc(plotRef, {
               ...firestorePayload,
+              farmId,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp()
             });
           } else if (op === 'UPDATE' && payload) {
             const plotRef = doc(this.db, "farms", farmId, "plots", plotId);
-            await updateDoc(plotRef, {
-              ...payload,
-              updatedAt: serverTimestamp()
-            });
+            const { id, createdAt, ...updatePayload } = payload;
+            try {
+              await updateDoc(plotRef, {
+                ...updatePayload,
+                farmId,
+                updatedAt: serverTimestamp()
+              });
+            } catch (updErr) {
+              if (updErr?.code === 'not-found' || /no document to update/i.test(String(updErr?.message || ''))) {
+                // Plot was created locally/offline earlier or never reached Firestore: upsert full doc cleanly
+                await this._ensureFarmDocExists(farmId);
+                const localPlot = mockFirestore.getFarmData(farmId)?.plots?.[plotId] || {};
+                const mergedCreate = {
+                  plotNumber: Number(localPlot.plotNumber || updatePayload.plotNumber || 1),
+                  targetVwcMin: Number(localPlot.targetVwcMin ?? updatePayload.targetVwcMin ?? 20.0),
+                  targetVwcMax: Number(localPlot.targetVwcMax ?? updatePayload.targetVwcMax ?? 35.0),
+                  soilSensors: Array.isArray(localPlot.soilSensors) ? localPlot.soilSensors : [],
+                  valve: localPlot.valve || updatePayload.valve || { id: 'G1', state: 'CLOSED', flowRate: 480.0, timerEnd: null },
+                  ...localPlot,
+                  ...updatePayload,
+                  farmId
+                };
+                const { id: _id, createdAt: _c, ...cleanCreate } = mergedCreate;
+                await setDoc(plotRef, {
+                  ...cleanCreate,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp()
+                });
+              } else {
+                throw updErr;
+              }
+            }
           } else if (op === 'DELETE') {
             const plotRef = doc(this.db, "farms", farmId, "plots", plotId);
             await deleteDoc(plotRef);
@@ -459,7 +510,8 @@ export class FirestoreDataService {
       this._clearPendingPlotMutation(farmId, plotId);
       return true;
     } catch (err) {
-      console.warn(`[FirestoreService] Cloud plot ${op} (${plotId}) queued for retry:`, err.message);
+      this.lastCloudError = err?.message || String(err);
+      console.warn(`[FirestoreService] Cloud plot ${op} (${plotId}) queued for retry:`, this.lastCloudError);
       return false;
     }
   }
@@ -582,13 +634,14 @@ export class FirestoreDataService {
     const targetFarm = farmId || this.currentFarmId;
 
     // 1. Write to local reactive store and localStorage synchronously (0ms instantaneous UI update)
-    const createdPlot = mockFirestore.createPlot(plotData, targetFarm);
+    const createdPlot = mockFirestore.createPlot({ ...plotData, farmId: targetFarm }, targetFarm);
     mockFirestore.saveData(targetFarm);
 
     // 2. Persist durably in Cloud Firestore (with offline outbox fallback on timeout/offline)
     if (this.useLive) {
       this._enqueuePendingPlotMutation(targetFarm, 'CREATE', createdPlot.id, createdPlot);
-      await this._executePlotCloudMutation(targetFarm, 'CREATE', createdPlot.id, createdPlot, 5000);
+      const synced = await this._executePlotCloudMutation(targetFarm, 'CREATE', createdPlot.id, createdPlot, 8000);
+      Object.defineProperty(createdPlot, '_cloudSynced', { value: synced, enumerable: false, configurable: true });
     }
 
     return createdPlot;
@@ -605,16 +658,22 @@ export class FirestoreDataService {
     const targetFarm = farmId || this.currentFarmId;
 
     // 1. Update local reactive store & write synchronously to localStorage (0ms)
-    const updated = mockFirestore.updatePlot(plotId, plotData, targetFarm);
+    const updated = mockFirestore.updatePlot(plotId, { ...plotData, farmId: targetFarm }, targetFarm);
     mockFirestore.saveData(targetFarm);
 
     // 2. Persist durably to Cloud Firestore (with offline outbox fallback)
+    let cloudSynced = !this.useLive;
     if (this.useLive) {
-      this._enqueuePendingPlotMutation(targetFarm, 'UPDATE', plotId, plotData);
-      await this._executePlotCloudMutation(targetFarm, 'UPDATE', plotId, plotData, 5000);
+      this._enqueuePendingPlotMutation(targetFarm, 'UPDATE', plotId, { ...plotData, farmId: targetFarm });
+      cloudSynced = await this._executePlotCloudMutation(targetFarm, 'UPDATE', plotId, { ...plotData, farmId: targetFarm }, 8000);
     }
 
-    return { success: true, plot: updated || mockFirestore.getFarmData(targetFarm)?.plots?.[plotId] };
+    return {
+      success: true,
+      cloudSynced,
+      error: cloudSynced ? null : (this.lastCloudError || null),
+      plot: updated || mockFirestore.getFarmData(targetFarm)?.plots?.[plotId]
+    };
   }
 
   /**

@@ -9,7 +9,8 @@ import {
   persistentLocalCache, 
   persistentSingleTabManager 
 } from 'firebase/firestore';
-import { getAuth } from 'firebase/auth';
+import { getAuth, initializeAuth, browserLocalPersistence, inMemoryPersistence } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
 
 function pickEnv(viteVal, nodeKey, fallback = "") {
   if (typeof viteVal === 'string' && viteVal.trim() !== '') {
@@ -86,9 +87,26 @@ try {
     db = getFirestore(app, firestoreDatabaseId);
   }
 
-  // Initialize modular Firebase Authentication
+  // Initialize modular Firebase Authentication.
+  // On Capacitor native (especially iOS WKWebView under capacitor://localhost),
+  // default getAuth(app) uses indexedDBLocalPersistence which can deadlock during
+  // signInWithCredential / createUserWithEmailAndPassword / signInWithEmailAndPassword.
+  // Using browserLocalPersistence + inMemoryPersistence avoids IndexedDB locks cleanly.
   try {
-    auth = getAuth(app);
+    const isNativeContainer = typeof Capacitor !== 'undefined' &&
+      typeof Capacitor.isNativePlatform === 'function' &&
+      Capacitor.isNativePlatform();
+    if (isNativeContainer) {
+      try {
+        auth = initializeAuth(app, {
+          persistence: [browserLocalPersistence, inMemoryPersistence]
+        });
+      } catch (initErr) {
+        auth = getAuth(app);
+      }
+    } else {
+      auth = getAuth(app);
+    }
   } catch (e) {
     console.info("[Firebase Auth] Auth initialization note:", e.message);
   }

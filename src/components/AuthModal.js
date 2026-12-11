@@ -332,8 +332,16 @@ export function createAuthModal({ initialMode = 'SIGN_IN', oobCode = null, onClo
           bannerState = null;
           render();
           const res = await authService.signInWithGoogle();
-          if (res && res.success === false) throw new Error(res.message);
+          if (!res) throw new Error("Google authentication did not complete.");
+          if (res.redirected) {
+            isSubmitting = false;
+            bannerState = { type: 'info', message: res.message || 'Redirecting to Google Sign-In...' };
+            render();
+            return;
+          }
+          if (res.success === false) throw new Error(res.message);
           const user = res.user || res;
+          isSubmitting = false;
           bannerState = { type: 'success', message: `Welcome back, ${user.displayName || user.email}!` };
           render();
           setTimeout(() => {

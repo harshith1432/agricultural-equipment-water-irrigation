@@ -538,33 +538,29 @@ class SchemaManager {
         await farmRef.set({
           id: targetFarmId,
           name: farmName || "Precision Farm",
-          location: location || null,
-          totalArea: null,
+          location: location || { latitude: 36.7783, longitude: -119.4179 },
+          totalArea: "1.0 Acre",
           ownerId: ownerId,
           ownerEmail: ownerEmail,
           ownerName: ownerName || null,
           ownerPhone: ownerPhone || null,
+          managers: ownerId ? [ownerId] : [],
+          operators: ownerId ? [ownerId] : [],
+          members: ownerId ? [ownerId] : [],
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         }, { merge: true });
       } else {
         // The admin console's farm search/assignment UI looks farmers up by their
-        // actual name/email, not the farm's own name. Older farm docs (created
-        // before ownerName existed, or whose owner's display name changed since)
-        // never get a second write otherwise, so keep this identity data fresh
-        // on every login/sync without touching farm fields the owner or an
-        // admin may have since customized (name, location, totalArea, etc.).
-        // Only touch identity fields when this call's ownerId actually matches
-        // the farm's recorded owner. A shared/fallback farm doc (e.g. the
-        // legacy default tenant) can otherwise get its owner identity
-        // clobbered by whichever unrelated user's session last happened to
-        // resolve to that same farmId.
+        // actual name/email, not the farm's own name. Only touch identity/name fields
+        // when this call's ownerId matches the farm's recorded owner.
         const existing = farmDoc.data() || {};
         const patch = {};
         if (!existing.ownerId || existing.ownerId === ownerId) {
           if (ownerName && existing.ownerName !== ownerName) patch.ownerName = ownerName;
           if (ownerEmail && existing.ownerEmail !== ownerEmail) patch.ownerEmail = ownerEmail;
           if (ownerPhone && existing.ownerPhone !== ownerPhone) patch.ownerPhone = ownerPhone;
+          if (farmName && (!existing.name || existing.name === "Precision Farm")) patch.name = farmName;
         }
         if (Object.keys(patch).length > 0) {
           patch.updatedAt = new Date().toISOString();
@@ -659,8 +655,8 @@ class SchemaManager {
     }
 
     const displayName = userData.displayName || (isAcchuHarshith ? 'Acchu harshith' : (email ? email.split('@')[0] : 'Farmer Operator'));
-    const role = userData.role || (isAcchuHarshith ? 'superadmin' : 'Agronomist');
-    const farmId = userData.farmId || (isAcchuHarshith ? 'farm-valley-1' : `farm-${uid}`);
+    const role = userData.role || (isAcchuHarshith ? 'superadmin' : 'farm_owner');
+    const farmId = userData.farmId || (isAcchuHarshith ? 'farm-valley-1' : `farm_${uid}`);
     const farmName = userData.farmName || (isAcchuHarshith ? 'AgriSpectra Precision Block A (1-Acre High-Density)' : `${displayName}'s Precision Farm`);
 
     const userProfile = {
@@ -671,6 +667,7 @@ class SchemaManager {
       name: displayName,
       role,
       farmId,
+      farmIds: Array.isArray(userData.farmIds) && userData.farmIds.length > 0 ? userData.farmIds : [farmId],
       farmName,
       ...(userData.phoneNumber ? { phoneNumber: userData.phoneNumber } : {}),
       status: userData.status || 'active',

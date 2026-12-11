@@ -7,15 +7,23 @@ rules_version = '2';
 // ===============================================================
 //
 // 1. Collection: farms/{farmId}
+//    - id: string (0..100 chars) or null [optional]
 //    - name: string (1..100 chars) [required]
-//    - totalArea: string (1..50 chars, e.g. "1 Acre") [required]
-//    - location: latlng OR map { latitude: number, longitude: number } [required]
-//    - createdAt: timestamp [required, immutable]
+//    - totalArea: string (0..50 chars, e.g. "1 Acre") or null [optional]
+//    - totalHectares: number (>= 0) or null [optional]
+//    - location: latlng OR map { latitude: number, longitude: number } OR string (<= 200 chars) OR null [optional]
+//    - region: string (0..100 chars) or null [optional]
+//    - timezone: string (0..64 chars) or null [optional]
+//    - status: string (0..30 chars) or null [optional]
+//    - createdAt: timestamp or ISO-8601 string (10..64 chars) [required, immutable]
 //    - ownerId: string (UID, 1..128 chars) [required, immutable]
+//    - ownerEmail: string (RFC regex validated) or null [optional]
+//    - ownerName: string (0..100 chars) or null [optional]
+//    - ownerPhone: string (0..30 chars) or null [optional]
 //    - managers: list of string UIDs (max 20) [optional]
 //    - operators: list of string UIDs (max 50) [optional]
 //    - members: list of string UIDs (max 100) [optional]
-//    - updatedAt: timestamp [optional]
+//    - updatedAt: timestamp or ISO-8601 string (<= 64 chars) or null [optional]
 //
 // 2. Collection: farms/{farmId}/plots/{plotId} (Zones / Standalone Valves, 1..1000)
 //    - id: string (0..100 chars) or null [optional]
@@ -35,10 +43,11 @@ rules_version = '2';
 //        * flowRate: number (0.0..10000.0) or null [optional]
 //        * flowRateLph: number (0.0..10000.0) or null [optional]
 //        * timerEnd: timestamp, string (<= 64 chars), or null [optional]
-//        * desiredState, reportedState, hardwareState, executionStatus, deviceId,
-//          deviceOnline, connectionStatus, commandNonce, pulseVoltage, lastActuatedAt,
-//          lastCommandId, lastAckAt, flowVerified, relayOutputConfirmed, rssi,
-//          batteryV, pressureBar, updatedAt [optional twin/telemetry metadata]
+//        * desiredState, desiredAction, reportedState, hardwareState, executionStatus,
+//          deviceId, deviceOnline, connectionStatus, commandNonce, durationMinutes,
+//          pulseVoltage, lastActuatedAt, lastCommandId, lastTimeoutCommandId, lastAckAt,
+//          lastHardwareAckAt, lastDeviceAckAt, deviceLastSeen, lastError, flowVerified,
+//          relayOutputConfirmed, rssi, rssiDbm, batteryV, batteryMv, pressureBar, updatedAt [optional twin/telemetry metadata]
 //    - soilSensors: list of maps (max 10 sensors) [required]
 //        * probeId: string (1..50 chars)
 //        * vwc: number (0.0..100.0)
@@ -112,18 +121,25 @@ rules_version = '2';
 //    - updatedAt: timestamp [optional]
 //
 // 7. Collection: users/{userId} (Strict PII & RBAC isolation)
-//    - uid: string (1..128 chars) [optional/immutable]
+//    - uid: string (1..128 chars, == userId) [optional, immutable]
+//    - id: string (1..128 chars, == userId) [optional]
 //    - email: string (RFC regex validated, 5..254 chars) [required]
-//    - role: string ('superadmin' | 'farm_owner' | 'agronomist' | 'field_operator' | 'SuperAdmin' | 'Farm Owner' | 'Agronomist' | 'Field Operator' | 'Field Tech' | 'Viewer' | 'Technician') [required]
-//    - displayName / name: string (1..100 chars) [optional]
-//    - farmId: string (1..100 chars) [optional]
+//    - role: string ('superadmin' | 'farm_owner' | 'agronomist' | 'field_operator' | 'SuperAdmin' | 'Farm Owner' | 'Agronomist' | 'Field Operator' | 'Field Tech' | 'Viewer' | 'Technician' | 'Farmer') [required]
+//    - displayName / name: string (0..100 chars) [optional]
+//    - title: string (0..100 chars) [optional]
+//    - farmId: string (0..100 chars) [optional]
 //    - farmIds: list of strings (max 20) [optional]
-//    - orgId / organizationId: string (1..100 chars) [optional]
-//    - phoneNumber: string (1..30 chars) [optional]
-//    - photoURL: string (1..500 chars) [optional]
-//    - status: string (1..50 chars) [optional]
-//    - createdAt: timestamp [optional, immutable]
-//    - updatedAt: timestamp [optional]
+//    - assignedFarms: list of strings (max 20) [optional, immutable for non-admins]
+//    - farmName: string (0..150 chars) [optional]
+//    - orgId / organizationId: string (0..100 chars) [optional]
+//    - organization: string (0..150 chars) [optional]
+//    - phoneNumber: string (0..30 chars) [optional]
+//    - photoURL: string (0..500 chars) [optional]
+//    - status: string (0..50 chars) [optional]
+//    - permissions: list of strings (max 50) [optional, immutable for non-admins]
+//    - lastLoginAt / lastActiveAt / sessionsRevokedAt: timestamp or string (<= 64 chars) [optional]
+//    - createdAt: timestamp or string (<= 64 chars) [optional, immutable]
+//    - updatedAt: timestamp or string (<= 64 chars) [optional]
 //
 // 8. Collection: userPreferences/{userId}
 //    - userId: string (UID, 1..128 chars, == userId) [required, immutable]
@@ -197,6 +213,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isUserOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
     function isOwner(targetId) {
       return isAuthenticated() && (
         request.auth.uid == targetId ||
@@ -233,7 +253,7 @@ service cloud.firestore {
       return (time is timestamp &&
              time > request.time - duration.value(5, 'm') &&
              time <= request.time + duration.value(1, 'm')) ||
-             (time is string && time.size() >= 10);
+             (time is string && time.size() >= 10 && time.size() <= 64);
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -351,17 +371,30 @@ service cloud.firestore {
 
     // Farm Validator
     function isValidFarm(data) {
-      return data.keys().hasAll(['name', 'totalArea', 'location', 'createdAt', 'ownerId']) &&
-             data.keys().hasOnly(['name', 'totalArea', 'location', 'createdAt', 'ownerId', 'managers', 'operators', 'members', 'updatedAt']) &&
+      return data.keys().hasAll(['name', 'ownerId', 'createdAt']) &&
+             data.keys().hasOnly([
+               'id', 'name', 'totalArea', 'totalHectares', 'location', 'region',
+               'timezone', 'status', 'createdAt', 'updatedAt',
+               'ownerId', 'ownerEmail', 'ownerName', 'ownerPhone',
+               'managers', 'operators', 'members'
+             ]) &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
-             data.totalArea is string && data.totalArea.size() >= 1 && data.totalArea.size() <= 50 &&
-             isValidLocation(data.location) &&
-             data.createdAt is timestamp &&
              data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-             (!('managers' in data) || isValidStringList(data.managers, 20)) &&
-             (!('operators' in data) || isValidStringList(data.operators, 50)) &&
-             (!('members' in data) || isValidStringList(data.members, 100)) &&
-             (!('updatedAt' in data) || data.updatedAt is timestamp);
+             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64)) &&
+             (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 100)) &&
+             (!('totalArea' in data) || data.totalArea == null || (data.totalArea is string && data.totalArea.size() <= 50)) &&
+             (!('totalHectares' in data) || data.totalHectares == null || (data.totalHectares is number && data.totalHectares >= 0.0 && data.totalHectares <= 100000000.0)) &&
+             (!('location' in data) || data.location == null || isValidLocation(data.location) || (data.location is string && data.location.size() <= 200)) &&
+             (!('region' in data) || data.region == null || (data.region is string && data.region.size() <= 100)) &&
+             (!('timezone' in data) || data.timezone == null || (data.timezone is string && data.timezone.size() <= 64)) &&
+             (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 30)) &&
+             (!('ownerEmail' in data) || data.ownerEmail == null || isValidEmail(data.ownerEmail)) &&
+             (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 100)) &&
+             (!('ownerPhone' in data) || data.ownerPhone == null || (data.ownerPhone is string && data.ownerPhone.size() <= 30)) &&
+             (!('managers' in data) || data.managers == null || isValidStringList(data.managers, 20)) &&
+             (!('operators' in data) || data.operators == null || isValidStringList(data.operators, 50)) &&
+             (!('members' in data) || data.members == null || isValidStringList(data.members, 100)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     // Crop Validator (Domain Validator for farms/{farmId}/crops/{cropId})
@@ -397,10 +430,12 @@ service cloud.firestore {
              valve.keys().hasAll(['id', 'state']) &&
              valve.keys().hasOnly([
                'id', 'name', 'state', 'flowRate', 'flowRateLph', 'timerEnd',
-               'desiredState', 'reportedState', 'hardwareState', 'executionStatus',
-               'deviceId', 'deviceOnline', 'connectionStatus', 'commandNonce',
-               'pulseVoltage', 'lastActuatedAt', 'lastCommandId', 'lastAckAt',
-               'flowVerified', 'relayOutputConfirmed', 'rssi', 'batteryV',
+               'desiredState', 'desiredAction', 'reportedState', 'hardwareState',
+               'executionStatus', 'deviceId', 'deviceOnline', 'connectionStatus',
+               'commandNonce', 'durationMinutes', 'pulseVoltage', 'lastActuatedAt',
+               'lastCommandId', 'lastTimeoutCommandId', 'lastAckAt', 'lastHardwareAckAt',
+               'lastDeviceAckAt', 'deviceLastSeen', 'lastError', 'flowVerified',
+               'relayOutputConfirmed', 'rssi', 'rssiDbm', 'batteryV', 'batteryMv',
                'pressureBar', 'updatedAt'
              ]) &&
              valve.id is string && valve.id.size() >= 1 && valve.id.size() <= 24 &&
@@ -410,6 +445,7 @@ service cloud.firestore {
              (!('flowRateLph' in valve) || valve.flowRateLph == null || (valve.flowRateLph is number && valve.flowRateLph >= 0.0 && valve.flowRateLph <= 10000.0)) &&
              (!('timerEnd' in valve) || valve.timerEnd == null || valve.timerEnd is timestamp || (valve.timerEnd is string && valve.timerEnd.size() <= 64)) &&
              (!('desiredState' in valve) || valve.desiredState == null || valve.desiredState in ['OPEN', 'CLOSED', 'FAULT', 'ON', 'OFF']) &&
+             (!('desiredAction' in valve) || valve.desiredAction == null || valve.desiredAction in ['ON', 'OFF', 'OPEN', 'CLOSED']) &&
              (!('reportedState' in valve) || valve.reportedState == null || valve.reportedState in ['ON', 'OFF', 'OPEN', 'CLOSED', 'FAULT', 'UNKNOWN']) &&
              (!('hardwareState' in valve) || valve.hardwareState == null || valve.hardwareState in ['OPEN', 'CLOSED', 'FAULT', 'ON', 'OFF', 'UNKNOWN']) &&
              (!('executionStatus' in valve) || valve.executionStatus == null || (valve.executionStatus is string && valve.executionStatus.size() <= 50)) &&
@@ -417,14 +453,22 @@ service cloud.firestore {
              (!('deviceOnline' in valve) || valve.deviceOnline == null || valve.deviceOnline is bool) &&
              (!('connectionStatus' in valve) || valve.connectionStatus == null || (valve.connectionStatus is string && valve.connectionStatus.size() <= 50)) &&
              (!('commandNonce' in valve) || valve.commandNonce == null || (valve.commandNonce is number && valve.commandNonce >= 0 && valve.commandNonce <= 1000000000)) &&
+             (!('durationMinutes' in valve) || valve.durationMinutes == null || (valve.durationMinutes is number && valve.durationMinutes >= 0.0 && valve.durationMinutes <= 1440.0)) &&
              (!('pulseVoltage' in valve) || valve.pulseVoltage == null || (valve.pulseVoltage is number && valve.pulseVoltage >= -100.0 && valve.pulseVoltage <= 100.0)) &&
              (!('lastActuatedAt' in valve) || valve.lastActuatedAt == null || valve.lastActuatedAt is timestamp || (valve.lastActuatedAt is string && valve.lastActuatedAt.size() <= 64)) &&
              (!('lastCommandId' in valve) || valve.lastCommandId == null || (valve.lastCommandId is string && valve.lastCommandId.size() <= 128)) &&
+             (!('lastTimeoutCommandId' in valve) || valve.lastTimeoutCommandId == null || (valve.lastTimeoutCommandId is string && valve.lastTimeoutCommandId.size() <= 128)) &&
              (!('lastAckAt' in valve) || valve.lastAckAt == null || valve.lastAckAt is timestamp || (valve.lastAckAt is string && valve.lastAckAt.size() <= 64)) &&
+             (!('lastHardwareAckAt' in valve) || valve.lastHardwareAckAt == null || valve.lastHardwareAckAt is timestamp || (valve.lastHardwareAckAt is string && valve.lastHardwareAckAt.size() <= 64)) &&
+             (!('lastDeviceAckAt' in valve) || valve.lastDeviceAckAt == null || valve.lastDeviceAckAt is timestamp || (valve.lastDeviceAckAt is string && valve.lastDeviceAckAt.size() <= 64)) &&
+             (!('deviceLastSeen' in valve) || valve.deviceLastSeen == null || valve.deviceLastSeen is timestamp || (valve.deviceLastSeen is string && valve.deviceLastSeen.size() <= 64)) &&
+             (!('lastError' in valve) || valve.lastError == null || (valve.lastError is string && valve.lastError.size() <= 500)) &&
              (!('flowVerified' in valve) || valve.flowVerified == null || valve.flowVerified is bool) &&
              (!('relayOutputConfirmed' in valve) || valve.relayOutputConfirmed == null || valve.relayOutputConfirmed is bool) &&
              (!('rssi' in valve) || valve.rssi == null || (valve.rssi is number && valve.rssi >= -150.0 && valve.rssi <= 20.0)) &&
+             (!('rssiDbm' in valve) || valve.rssiDbm == null || (valve.rssiDbm is number && valve.rssiDbm >= -150.0 && valve.rssiDbm <= 20.0)) &&
              (!('batteryV' in valve) || valve.batteryV == null || (valve.batteryV is number && valve.batteryV >= 0.0 && valve.batteryV <= 100.0)) &&
+             (!('batteryMv' in valve) || valve.batteryMv == null || (valve.batteryMv is number && valve.batteryMv >= 0.0 && valve.batteryMv <= 100000.0)) &&
              (!('pressureBar' in valve) || valve.pressureBar == null || (valve.pressureBar is number && valve.pressureBar >= 0.0 && valve.pressureBar <= 100.0)) &&
              (!('updatedAt' in valve) || valve.updatedAt == null || valve.updatedAt is timestamp || (valve.updatedAt is string && valve.updatedAt.size() <= 64));
     }
@@ -435,7 +479,8 @@ service cloud.firestore {
                'crop', 'stage', 'plotNumber', 'targetVwcMin', 'targetVwcMax', 'valve', 'soilSensors',
                'updatedAt', 'name', 'createdAt', 'plantAgeDays', 'totalCycleDays', 'daysToHarvest',
                'areaHa', 'projectedYieldTons', 'currentHeightCm', 'growthRateData',
-               'soilType', 'farmId', 'id', 'totalLitersDelivered', 'lastUpdated'
+               'soilType', 'farmId', 'id', 'totalLitersDelivered', 'lastUpdated',
+               'valveStatus', 'lastActuation', 'currentMoisturePercent', 'soilTempC', 'ec', 'batteryLevel'
              ]) &&
              (!('crop' in data) || data.crop == null || (data.crop is string && data.crop.size() <= 100)) &&
              (!('stage' in data) || data.stage == null || (data.stage is string && data.stage.size() <= 100)) &&
@@ -450,6 +495,12 @@ service cloud.firestore {
              (!('farmId' in data) || data.farmId == null || (data.farmId is string && data.farmId.size() <= 100)) &&
              (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 100)) &&
              (!('totalLitersDelivered' in data) || data.totalLitersDelivered == null || (data.totalLitersDelivered is number && data.totalLitersDelivered >= 0.0 && data.totalLitersDelivered <= 1000000000.0)) &&
+             (!('valveStatus' in data) || data.valveStatus == null || (data.valveStatus is string && data.valveStatus.size() <= 30)) &&
+             (!('lastActuation' in data) || data.lastActuation == null || data.lastActuation is timestamp || (data.lastActuation is string && data.lastActuation.size() <= 64)) &&
+             (!('currentMoisturePercent' in data) || data.currentMoisturePercent == null || (data.currentMoisturePercent is number && data.currentMoisturePercent >= 0.0 && data.currentMoisturePercent <= 100.0)) &&
+             (!('soilTempC' in data) || data.soilTempC == null || (data.soilTempC is number && data.soilTempC >= -50.0 && data.soilTempC <= 100.0)) &&
+             (!('ec' in data) || data.ec == null || (data.ec is number && data.ec >= 0.0 && data.ec <= 100.0)) &&
+             (!('batteryLevel' in data) || data.batteryLevel == null || (data.batteryLevel is number && data.batteryLevel >= 0.0 && data.batteryLevel <= 100.0)) &&
              (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
              (!('lastUpdated' in data) || data.lastUpdated == null || data.lastUpdated is timestamp || (data.lastUpdated is string && data.lastUpdated.size() <= 64)) &&
              (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 100)) &&
@@ -542,9 +593,12 @@ service cloud.firestore {
     function isValidUser(data) {
       return data.keys().hasAll(['email', 'role']) &&
              data.keys().hasOnly([
-               'uid', 'email', 'role', 'displayName', 'name',
-               'farmId', 'farmIds', 'farmName', 'orgId', 'organizationId',
-               'phoneNumber', 'photoURL', 'status', 'lastLoginAt', 'createdAt', 'updatedAt'
+               'uid', 'id', 'email', 'role', 'displayName', 'name', 'title',
+               'farmId', 'farmIds', 'assignedFarms', 'farmName',
+               'orgId', 'organizationId', 'organization',
+               'phoneNumber', 'photoURL', 'status', 'permissions',
+               'lastLoginAt', 'lastActiveAt', 'sessionsRevokedAt',
+               'createdAt', 'updatedAt'
              ]) &&
              isValidEmail(data.email) &&
              (data.role in [
@@ -553,19 +607,26 @@ service cloud.firestore {
                'Viewer', 'Technician', 'Farmer'
              ]) &&
              (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+             (!('id' in data) || data.id == null || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
              (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 100)) &&
              (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 100)) &&
+             (!('title' in data) || data.title == null || (data.title is string && data.title.size() <= 100)) &&
              (!('farmId' in data) || data.farmId == null || (data.farmId is string && data.farmId.size() <= 100)) &&
              (!('farmName' in data) || data.farmName == null || (data.farmName is string && data.farmName.size() <= 150)) &&
              (!('farmIds' in data) || data.farmIds == null || isValidStringList(data.farmIds, 20)) &&
+             (!('assignedFarms' in data) || data.assignedFarms == null || isValidStringList(data.assignedFarms, 20)) &&
              (!('orgId' in data) || data.orgId == null || (data.orgId is string && data.orgId.size() <= 100)) &&
              (!('organizationId' in data) || data.organizationId == null || (data.organizationId is string && data.organizationId.size() <= 100)) &&
+             (!('organization' in data) || data.organization == null || (data.organization is string && data.organization.size() <= 150)) &&
              (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
              (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500)) &&
              (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 50)) &&
-             (!('lastLoginAt' in data) || data.lastLoginAt == null || data.lastLoginAt is timestamp || data.lastLoginAt is string) &&
-             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || data.createdAt is string) &&
-             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || data.updatedAt is string);
+             (!('permissions' in data) || data.permissions == null || isValidStringList(data.permissions, 50)) &&
+             (!('lastLoginAt' in data) || data.lastLoginAt == null || data.lastLoginAt is timestamp || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64)) &&
+             (!('lastActiveAt' in data) || data.lastActiveAt == null || data.lastActiveAt is timestamp || (data.lastActiveAt is string && data.lastActiveAt.size() <= 64)) &&
+             (!('sessionsRevokedAt' in data) || data.sessionsRevokedAt == null || data.sessionsRevokedAt is timestamp || (data.sessionsRevokedAt is string && data.sessionsRevokedAt.size() <= 64)) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     // Spectral Scan Validator (farms/{farmId}/spectralScans/{scanId})
@@ -600,7 +661,18 @@ service cloud.firestore {
              userId.size() >= 1 &&
              userId.size() <= 128 &&
              isValidEmail(data.email) &&
-             (!('uid' in data) || data.uid == userId);
+             (!('uid' in data) || data.uid == null || data.uid == userId) &&
+             (!('id' in data) || data.id == null || data.id == userId) &&
+             data.role in [
+               'Farmer', 'farm_owner', 'Farm Owner',
+               'field_operator', 'Field Operator', 'Field Tech',
+               'Viewer', 'Technician'
+             ] &&
+             !('permissions' in data && data.permissions != null) &&
+             !('assignedFarms' in data && data.assignedFarms != null) &&
+             !('sessionsRevokedAt' in data && data.sessionsRevokedAt != null) &&
+             (!('farmId' in data) || data.farmId == null || data.farmId == 'farm_' + userId) &&
+             (!('farmIds' in data) || data.farmIds == null || (data.farmIds is list && (data.farmIds.size() == 0 || (data.farmIds.size() == 1 && data.farmIds[0] == 'farm_' + userId))));
     }
 
     // User Preferences Validator (userPreferences/{userId})
@@ -760,30 +832,62 @@ service cloud.firestore {
       // (email, phone, role, farmId). Scope reads to the document owner
       // or a platform admin, matching the pattern already used below in
       // `allow create`.
-      allow read: if isOwner(userId) || isAdmin();
+      allow read: if isUserOwner(userId) || isAdmin();
 
       // User profile creation:
-      // Allowed if schema is valid, UID matches userId path, AND either:
-      // - Authenticated as document owner or admin, OR
-      // - Request contains valid user registration fields matching the userId and email format (self-registration)
+      // Allowed if schema is valid, UID/ID match userId path, AND either:
+      // - Authenticated as platform admin, OR
+      // - Authenticated as document owner with non-privileged self-registration fields, OR
+      // - Valid unauthenticated self-registration matching userId (never superadmin/admin/permissions/assignedFarms)
       allow create: if isValidUser(request.resource.data) &&
-                       (!('uid' in request.resource.data) || request.resource.data.uid == userId) &&
+                       (!('uid' in request.resource.data) || request.resource.data.uid == null || request.resource.data.uid == userId) &&
+                       (!('id' in request.resource.data) || request.resource.data.id == null || request.resource.data.id == userId) &&
                        (
-                         (isAuthenticated() && (isOwner(userId) || isAdmin())) ||
+                         (isAuthenticated() && isAdmin()) ||
+                         (
+                           isAuthenticated() &&
+                           isUserOwner(userId) &&
+                           request.resource.data.role in [
+                             'Farmer', 'farm_owner', 'Farm Owner',
+                             'field_operator', 'Field Operator', 'Field Tech',
+                             'Viewer', 'Technician'
+                           ] &&
+                           !('permissions' in request.resource.data && request.resource.data.permissions != null) &&
+                           !('assignedFarms' in request.resource.data && request.resource.data.assignedFarms != null) &&
+                           !('sessionsRevokedAt' in request.resource.data && request.resource.data.sessionsRevokedAt != null) &&
+                           (!('farmId' in request.resource.data) || request.resource.data.farmId == null || request.resource.data.farmId == 'farm_' + userId) &&
+                           (!('farmIds' in request.resource.data) || request.resource.data.farmIds == null || (request.resource.data.farmIds is list && (request.resource.data.farmIds.size() == 0 || (request.resource.data.farmIds.size() == 1 && request.resource.data.farmIds[0] == 'farm_' + userId))))
+                         ) ||
                          isValidUserRegistration(userId, request.resource.data)
                        );
 
       // User can update their own document (request.auth.uid == userId) or admin
-      // Role modification requires admin; uid and createdAt are immutable
+      // Non-admin updates cannot mutate uid, createdAt, permissions, assignedFarms,
+      // sessionsRevokedAt, or hijack another farm's farmId/farmIds; role may only
+      // stay unchanged or canonicalize within the farmer tier ('Farmer' <-> 'farm_owner' <-> 'Farm Owner').
       allow update: if isAuthenticated() &&
-                       (isOwner(userId) || isAdmin()) &&
+                       (isUserOwner(userId) || isAdmin()) &&
                        isValidUser(request.resource.data) &&
-                       areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
-                       (request.resource.data.role == resource.data.role || isAdmin());
+                       (!('uid' in request.resource.data) || request.resource.data.uid == null || request.resource.data.uid == userId) &&
+                       (!('id' in request.resource.data) || request.resource.data.id == null || request.resource.data.id == userId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           areImmutableFieldsUnchanged(['uid', 'createdAt', 'permissions', 'assignedFarms', 'sessionsRevokedAt']) &&
+                           (!('farmId' in request.resource.data) || request.resource.data.farmId == null || request.resource.data.farmId == 'farm_' + userId || ('farmId' in resource.data && request.resource.data.farmId == resource.data.farmId)) &&
+                           (!('farmIds' in request.resource.data) || request.resource.data.farmIds == null || (request.resource.data.farmIds is list && (request.resource.data.farmIds.size() == 0 || (request.resource.data.farmIds.size() == 1 && request.resource.data.farmIds[0] == 'farm_' + userId))) || ('farmIds' in resource.data && request.resource.data.farmIds == resource.data.farmIds))
+                         )
+                       ) &&
+                       (
+                         request.resource.data.role == resource.data.role ||
+                         (resource.data.role in ['Farmer', 'farm_owner', 'Farm Owner'] &&
+                          request.resource.data.role in ['Farmer', 'farm_owner', 'Farm Owner']) ||
+                         isAdmin()
+                       );
 
       // User can delete their own document (request.auth.uid == userId) or admin
       allow delete: if isAuthenticated() &&
-                       (isOwner(userId) || isAdmin());
+                       (isUserOwner(userId) || isAdmin());
     }
 
     // -------------------------------------------------------------
@@ -799,23 +903,33 @@ service cloud.firestore {
          'farmIds' in getCallerUserData() &&
          getCallerUserData().farmIds is list &&
          farmId in getCallerUserData().farmIds) ||
-        resource.data.get('ownerId', '') == request.auth.uid ||
-        (resource.data.get('managers', []) is list && request.auth.uid in resource.data.get('managers', [])) ||
-        (resource.data.get('operators', []) is list && request.auth.uid in resource.data.get('operators', [])) ||
-        (resource.data.get('members', []) is list && request.auth.uid in resource.data.get('members', [])) ||
+        (resource != null && (
+          resource.data.get('ownerId', '') == request.auth.uid ||
+          (resource.data.get('managers', []) is list && request.auth.uid in resource.data.get('managers', [])) ||
+          (resource.data.get('operators', []) is list && request.auth.uid in resource.data.get('operators', [])) ||
+          (resource.data.get('members', []) is list && request.auth.uid in resource.data.get('members', []))
+        )) ||
         request.auth.token.get('farmId', '') == farmId
       );
 
       allow create: if isAuthenticated() &&
                        isValidFarm(request.resource.data) &&
-                       (isAdmin() || request.resource.data.ownerId == request.auth.uid || farmId == 'farm_' + request.auth.uid) &&
+                       (isAdmin() || request.resource.data.ownerId == request.auth.uid) &&
                        isRecent(request.resource.data.createdAt);
 
       allow update: if isAuthenticated() &&
                        isValidFarm(request.resource.data) &&
-                       (isAdmin() || resource.data.ownerId == request.auth.uid || isFarmOwner(farmId) ||
-                        (resource.data.get('managers', []) is list && request.auth.uid in resource.data.get('managers', []))) &&
-                       areImmutableFieldsUnchanged(['createdAt', 'ownerId']);
+                       areImmutableFieldsUnchanged(['createdAt', 'ownerId']) &&
+                       (
+                         isAdmin() ||
+                         resource.data.ownerId == request.auth.uid ||
+                         isFarmOwner(farmId) ||
+                         (
+                           resource.data.get('managers', []) is list &&
+                           request.auth.uid in resource.data.get('managers', []) &&
+                           areImmutableFieldsUnchanged(['managers'])
+                         )
+                       );
 
       allow delete: if isAuthenticated() &&
                        (isAdmin() || resource.data.ownerId == request.auth.uid || isFarmOwner(farmId));

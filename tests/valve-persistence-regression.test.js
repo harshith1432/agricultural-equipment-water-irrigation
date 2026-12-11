@@ -4,6 +4,7 @@
 import { setupHeadlessDOM } from './headless-dom.js';
 import { describe, it, expect } from './framework.js';
 import { createIrrigationManagementView } from '../src/components/dashboards/IrrigationManagementView.js';
+import { createAuthScreen } from '../src/components/AuthScreen.js';
 import { createFieldOverviewDashboard } from '../src/components/dashboards/FieldOverviewDashboard.js';
 import { createAIIntelligenceView } from '../src/components/dashboards/AIIntelligenceView.js';
 import { createUsageAnalyticsView } from '../src/components/UsageAnalyticsView.js';
@@ -281,6 +282,146 @@ export function registerValvePersistenceRegressionTests() {
         }
         authService.currentUser = prevUser;
         authService.isOfflineSession = prevOffline;
+      }
+    });
+
+    it('persists SettingsView profile & farm edits without reverting UI state and propagates to header', async () => {
+      setupHeadlessDOM();
+      const prevUser = authService.currentUser;
+      const prevProfile = authService.currentUserProfile;
+      const prevUseLive = firestoreService.useLive;
+      const prevFarm = firestoreService.currentFarmId;
+      const initialUser = {
+        uid: 'u-settings-1',
+        email: 'farmer1@testfarm.org',
+        displayName: 'Old Farmer',
+        role: 'Farmer',
+        farmId: 'farm_u-settings-1',
+        farmName: 'Old Farm Name'
+      };
+
+      try {
+        firestoreService.useLive = false;
+        authService.currentUser = { ...initialUser };
+        authService.currentUserProfile = { ...initialUser };
+        mockFirestore.farmsData['farm_u-settings-1'] = { plots: {}, crops: {}, telemetry: {}, irrigationLogs: [], alerts: {} };
+
+        const appView = createNativeMobileAppView({
+          initialTab: 'settings',
+          currentUser: { ...initialUser },
+          plots: []
+        });
+        document.body.appendChild(appView);
+
+        const nameInput = appView.querySelector('#profile-name-input');
+        const farmInput = appView.querySelector('#profile-farm-input');
+        expect(nameInput.value).toBe('Old Farmer');
+        expect(farmInput.value).toBe('Old Farm Name');
+
+        nameInput.value = 'Ramesh Kumar';
+        farmInput.value = 'Kaveri Drip Block';
+        appView.querySelector('#save-profile-btn')?.click();
+        await flushMicrotasks(30);
+
+        expect(appView.querySelector('#profile-name-input')?.value).toBe('Ramesh Kumar');
+        expect(appView.querySelector('#profile-farm-input')?.value).toBe('Kaveri Drip Block');
+        expect(authService.getCurrentUser()?.displayName).toBe('Ramesh Kumar');
+        expect(authService.getCurrentUser()?.farmName).toBe('Kaveri Drip Block');
+
+        appView.updateData({ currentUser: authService.getCurrentUser() });
+        expect(appView.textContent.includes('Ramesh Kumar')).toBe(true);
+      } finally {
+        localStorage.removeItem('agrispectra_auth_user');
+        localStorage.removeItem('agrispectra_offline_profile');
+        localStorage.removeItem('agrispectra_offline_db_farm_u-settings-1');
+        delete mockFirestore.farmsData['farm_u-settings-1'];
+        authService.currentUser = prevUser;
+        authService.currentUserProfile = prevProfile;
+        firestoreService.useLive = prevUseLive;
+        firestoreService.currentFarmId = prevFarm;
+      }
+    });
+
+    it('renames an existing valve cleanly in IrrigationManagementView and tags plots with farmId', async () => {
+      setupHeadlessDOM();
+      const prevFarm = firestoreService.currentFarmId;
+      const prevUseLive = firestoreService.useLive;
+      const testFarm = 'farm-regression-rename';
+
+      try {
+        firestoreService.useLive = false;
+        firestoreService.currentFarmId = testFarm;
+        mockFirestore.setActiveFarm(testFarm);
+        mockFirestore.farmsData[testFarm] = { plots: {}, crops: {}, telemetry: {}, irrigationLogs: [], alerts: {} };
+        irrigationControllerAdapter.clearValves();
+
+        const created = await firestoreService.createPlot({
+          id: 'plot-rename-1',
+          name: 'Original Valve',
+          plotNumber: 1,
+          crop: null,
+          stage: null,
+          soilSensors: [],
+          valve: { id: 'G5', name: 'Original Valve', state: 'CLOSED', flowRate: 450, timerEnd: null }
+        }, testFarm);
+
+        expect(created.farmId).toBe(testFarm);
+        irrigationControllerAdapter.reconcileValvesFromPlots([created]);
+
+        const view = createIrrigationManagementView({ plots: [created], onActuateValve: () => {} });
+        document.body.appendChild(view);
+
+        view.querySelector('[data-edit-valve-id="plot-rename-1"]')?.click();
+        const editName = view.querySelector('#edit-valve-name');
+        const editGate = view.querySelector('#edit-valve-gate');
+        const editFlow = view.querySelector('#edit-valve-flow');
+        expect(editName).toBeTruthy();
+
+        editName.value = 'North Drip Gate';
+        editGate.value = 'G12';
+        editFlow.value = '720';
+        view.querySelector('#confirm-edit-valve')?.click();
+        await flushMicrotasks(30);
+
+        const stored = mockFirestore.getPlots(testFarm);
+        expect(stored.length).toBe(1);
+        expect(stored[0].farmId).toBe(testFarm);
+        expect(stored[0].name).toBe('North Drip Gate');
+        expect(stored[0].valve.id).toBe('G12');
+        expect(stored[0].valve.name).toBe('North Drip Gate');
+        expect(stored[0].valve.flowRate).toBe(720);
+        expect(view.textContent.includes('North Drip Gate')).toBe(true);
+      } finally {
+        localStorage.removeItem(`agrispectra_offline_db_${testFarm}`);
+        localStorage.removeItem(`agrispectra_offline_plot_queue_${testFarm}`);
+        delete mockFirestore.farmsData[testFarm];
+        irrigationControllerAdapter.clearValves();
+        firestoreService.useLive = prevUseLive;
+        firestoreService.currentFarmId = prevFarm;
+        mockFirestore.setActiveFarm(prevFarm || 'farm-valley-1');
+      }
+    });
+
+    it('recovers AuthScreen UI from Authorizing state cleanly if Google Sign-In fails or cancels', async () => {
+      setupHeadlessDOM();
+      const origSignInWithGoogle = authService.signInWithGoogle.bind(authService);
+
+      try {
+        authService.signInWithGoogle = async () => {
+          throw new Error('Google Sign-In was cancelled.');
+        };
+
+        const screen = createAuthScreen({ onAuthSuccess: () => {} });
+        document.body.appendChild(screen);
+
+        screen.querySelector('#btn-google-auth')?.click();
+        await flushMicrotasks(20);
+
+        const submitBtn = screen.querySelector('#portal-submit-btn');
+        expect(submitBtn?.textContent?.includes('Authorizing...')).toBe(false);
+        expect(screen.textContent.includes('Google Sign-In was cancelled.')).toBe(true);
+      } finally {
+        authService.signInWithGoogle = origSignInWithGoogle;
       }
     });
   });

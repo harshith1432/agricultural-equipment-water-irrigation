@@ -1361,6 +1361,7 @@ class ReactiveMockFirestore {
 
     const newPlot = {
       id,
+      farmId,
       name,
       plotNumber,
       crop,
@@ -1410,6 +1411,7 @@ class ReactiveMockFirestore {
       farm.plots[plotId] = {
         ...farm.plots[plotId],
         ...updates,
+        farmId: updates?.farmId || farm.plots[plotId].farmId || farmId,
         id: plotId,
         updatedAt: new Date().toISOString()
       };

@@ -1611,8 +1611,12 @@ export class AdminConsoleService {
     if (pageFarmIds.length > 0) {
       const idChunks = chunkArray(pageFarmIds, 30); // Firestore 'in' cap
 
-      const [plotsByChunk, devicesByChunk, subsByChunk, subsByDocId, rootIrrByChunk, subIrrByChunk, telemetryByChunk] = await Promise.all([
-        Promise.all(idChunks.map(ids => firestoreClient.queryCollectionGroup('plots', { whereClauses: [['farmId', 'in', ids]], limit: 500 }))),
+      const [plotsByFarm, devicesByChunk, subsByChunk, subsByDocId, rootIrrByChunk, subIrrByChunk, telemetryByChunk] = await Promise.all([
+        Promise.all(pageFarmIds.map(id =>
+          firestoreClient.getCollection(`farms/${id}/plots`).then(list =>
+            (list || []).map(p => ({ ...p, farmId: p.farmId || id }))
+          ).catch(() => [])
+        )),
         Promise.all(idChunks.map(ids => firestoreClient.queryPage('devices', { whereClauses: [['farmId', 'in', ids]], limit: 500 }))),
         Promise.all(idChunks.map(ids => firestoreClient.queryPage('subscriptions', { whereClauses: [['farmId', 'in', ids]], limit: 60 }))),
         Promise.all(pageFarmIds.map(id => firestoreClient.getDoc(`subscriptions/${id}`).catch(() => null))),
@@ -1621,7 +1625,7 @@ export class AdminConsoleService {
         Promise.all(idChunks.map(ids => firestoreClient.queryPage('telemetry_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 300 })))
       ]);
 
-      const plots = plotsByChunk.flat();
+      const plots = plotsByFarm.flat();
       const devices = devicesByChunk.flatMap(p => p?.docs || []);
       const subs = [
         ...subsByChunk.flatMap(p => p?.docs || []),

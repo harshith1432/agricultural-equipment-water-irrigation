@@ -117,15 +117,10 @@ class AuthService {
         try {
           console.log("[AuthService] Auto-syncing cached user session to Cloud Firestore & Enterprise Backend...", this.currentUser.uid);
           // Deliberately withhold this device's own cached farmId/farmName
-          // from the call - syncUserProfile() trusts a caller-supplied
-          // farmId over whatever is already stored for this uid, so passing
-          // the cached value straight back just reaffirms it forever even
-          // if it was wrong (e.g. left over from a bug fixed since, or from
-          // before this uid's farm was created). Omitting it forces the
-          // fallback to Firestore's own stored farmId, which is what
-          // actually agrees with the admin console and the ESP32 binding.
+          // from the call - syncUserProfile() prefers existing Firestore values
+          // on cold reopen so edits saved from mobile persist across sessions.
           const { farmId: _cachedFarmId, farmName: _cachedFarmName, ...userWithoutCachedFarm } = this.currentUser;
-          const profileData = await this.syncUserProfile(userWithoutCachedFarm);
+          const profileData = await this.syncUserProfile(userWithoutCachedFarm, { preferFirestore: true });
           if (profileData && this.currentUser) {
             const farmChanged = profileData.farmId && profileData.farmId !== this.currentUser.farmId;
             this.currentUser = { ...this.currentUser, ...profileData };
@@ -171,15 +166,9 @@ class AuthService {
             };
             this.isOfflineSession = false;
             try {
-              const profile = await this.syncUserProfile(this.currentUser);
+              const profile = await this.syncUserProfile(this.currentUser, { preferFirestore: true });
               this.currentUserProfile = profile;
               if (profile) {
-                // syncUserProfile() is the one place that actually resolves
-                // the authoritative farmId (from Firestore if this device's
-                // own guess was missing/wrong) - feed it back into the active
-                // session and farm context, not just this.currentUserProfile,
-                // or every Firestore write for the rest of this session keeps
-                // targeting whatever farmId was active before this resolved.
                 this.currentUser = { ...this.currentUser, ...profile, hasFirebaseAuth: true };
                 this._saveCachedSession(this.currentUser);
                 if (this.currentUser.farmId && this.currentUser.farmId !== prevResolvedFarmId) {
@@ -366,7 +355,10 @@ class AuthService {
       const farmId = this.currentUser.farmId || this.currentUserProfile?.farmId || (this.currentUser.uid ? `farm_${this.currentUser.uid}` : DEFAULT_FARM_ID);
       const isGuestOrAnonymous = Boolean(this.currentUser.isAnonymous || this.currentUser.uid === 'guest-offline-farmer');
       const isLiveActive = Boolean(isLiveFirebaseConfigured && (typeof navigator === 'undefined' || navigator.onLine));
-      const isOffline = isGuestOrAnonymous ? true : (isLiveActive ? false : Boolean(this.isOfflineSession || this.currentUser.isOffline));
+      const needsWebAuth = Boolean(isLiveFirebaseConfigured && this.auth && this.currentUser.hasFirebaseAuth === false && this.isOfflineSession);
+      const isOffline = (isGuestOrAnonymous || needsWebAuth)
+        ? true
+        : (isLiveActive ? false : Boolean(this.isOfflineSession || this.currentUser.isOffline));
 
       const userPayload = {
         uid: this.currentUser.uid,
@@ -423,15 +415,16 @@ class AuthService {
       return this._activateOfflineFallback("Google Grower", "grower@agrispectra.io", DEFAULT_ROLE, "", false, offlineUid, offlineFarmId);
     }
 
-    // Native Mobile Container (Capacitor Android / iOS) with Google Play Services
-    if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
+    // Native Mobile Container (Capacitor Android / iOS)
+    const isNativePlatform = typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform();
+    if (isNativePlatform) {
       try {
         console.log("[AuthService] Initiating Native Mobile Google Authentication...");
         const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true });
-        console.log("[AuthService] Native Google Sign-In success:", result);
+        console.log("[AuthService] Native Google Sign-In returned token:", Boolean(result?.credential?.idToken || result?.idToken));
 
-        // When skipNativeAuth is true, result contains credential.idToken or result.idToken
-        const idToken = result.credential?.idToken || result.idToken;
+        const idToken = result?.credential?.idToken || result?.idToken || null;
+        const accessToken = result?.credential?.accessToken || result?.accessToken || null;
         let tokenPayload = {};
         if (idToken) {
           try {
@@ -444,31 +437,32 @@ class AuthService {
           }
         }
 
-        const nativeUser = result.user || {};
-        const googleEmail = tokenPayload.email || nativeUser.email || (result.additionalUserInfo?.profile?.email) || "grower@agrispectra.io";
+        const nativeUser = result?.user || {};
+        const googleEmail = tokenPayload.email || nativeUser.email || (result?.additionalUserInfo?.profile?.email) || "";
         const cleanGoogleEmail = String(googleEmail).trim().toLowerCase();
         const isHarshith = cleanGoogleEmail === 'harshithkd0321@gmail.com' || cleanGoogleEmail === 'harshithkd032@gmail.com';
-        const googleName = tokenPayload.name || nativeUser.displayName || nativeUser.name || (isHarshith ? "Acchu harshith" : googleEmail.split('@')[0]);
+        const googleName = tokenPayload.name || nativeUser.displayName || nativeUser.name || (isHarshith ? "Acchu harshith" : (cleanGoogleEmail ? cleanGoogleEmail.split('@')[0] : "Farmer"));
         const googlePhoto = tokenPayload.picture || nativeUser.photoUrl || nativeUser.imageUrl || null;
 
-        // Link with the web Firebase Auth SDK instance - this MUST be awaited and
-        // MUST win on uid. Firestore's security rules check request.auth.uid,
-        // which Firestore derives only from this web SDK session, never from the
-        // native plugin's own idea of uid (tokenPayload.sub). Those two differ for
-        // Google sign-in (Firebase assigns its own uid for the linked identity),
-        // so every farmId/ownerId computed from the native uid pointed at a farm
-        // doc Firestore's rules would never recognize as owned by the real
-        // request.auth.uid -- every single write silently permission-denied,
-        // forever, regardless of farmId correctness otherwise. This previously
-        // ran unawaited in the background, so the app would also report "signed
-        // in" and let the user start using Firestore-backed features before (or
-        // even if never, on failure) a real authenticated session existed at all.
+        if (!idToken && !accessToken) {
+          throw new Error("Google Sign-In completed without returning an authentication token.");
+        }
+
+        // Link with the Firebase JS Auth SDK instance so Firestore security rules
+        // receive request.auth.uid. Bound with a 10s timeout so WKWebView can never
+        // stall on the login screen showing "Authorizing...".
         let googleUid = isHarshith ? 'system-admin-harshith' : (tokenPayload.sub || nativeUser.uid || this._generateSecureUid('usr_g'));
         let hasWebAuthCred = Boolean(this.auth?.currentUser);
-        if (idToken && this.auth) {
+        let credLinkError = null;
+        if (this.auth) {
+          const linkWithTimeout = async (credential) => Promise.race([
+            signInWithCredential(this.auth, credential),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Google credential exchange timed out.')), 10000))
+          ]);
+
           try {
-            const credential = GoogleAuthProvider.credential(idToken);
-            const webCred = await signInWithCredential(this.auth, credential);
+            const primaryCred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+            const webCred = await linkWithTimeout(primaryCred);
             if (webCred?.user?.uid) {
               hasWebAuthCred = true;
               if (!isHarshith) {
@@ -476,21 +470,40 @@ class AuthService {
               }
             }
           } catch (credErr) {
-            console.warn("[AuthService] Firebase credential sync note (cross-project token):", credErr.message);
+            credLinkError = credErr;
+            console.warn("[AuthService] Primary Firebase credential link failed:", credErr.message);
+            if (accessToken && idToken) {
+              try {
+                const accessCred = GoogleAuthProvider.credential(null, accessToken);
+                const retryCred = await linkWithTimeout(accessCred);
+                if (retryCred?.user?.uid) {
+                  credLinkError = null;
+                  hasWebAuthCred = true;
+                  if (!isHarshith) {
+                    googleUid = retryCred.user.uid;
+                  }
+                }
+              } catch (retryErr) {
+                credLinkError = retryErr;
+                console.warn("[AuthService] Access-token credential link retry failed:", retryErr.message);
+              }
+            }
           }
         }
 
-        const role = DEFAULT_ROLE; // This app is farmer-only - every account gets the same role.
-        // Every real farmer gets their OWN isolated farm chamber (farm_<uid>), never
-        // the shared demo tenant DEFAULT_FARM_ID -- that constant exists only for the
-        // guest/offline sandbox and the hardcoded admin seed, never a real signup.
+        if (isLiveFirebaseConfigured && this.auth && !hasWebAuthCred) {
+          throw new Error(credLinkError?.message || "Could not establish Firebase session after Google Sign-In. Please try again.");
+        }
+
+        const resolvedEmail = googleEmail || this.auth?.currentUser?.email || "grower@agrispectra.io";
+        const role = DEFAULT_ROLE;
         const farmId = isHarshith ? "farm-valley-1" : (options?.farmId || ('farm_' + googleUid));
         const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
         // Establish session IMMEDIATELY for sub-50ms instant transition
         this.currentUser = {
           uid: googleUid,
-          email: googleEmail,
+          email: resolvedEmail,
           displayName: googleName,
           photoURL: googlePhoto,
           role: role,
@@ -506,13 +519,17 @@ class AuthService {
           firestoreService.setActiveUser(this.currentUser);
         } catch (e) {}
 
+        try {
+          firestoreService.logAppEvent('LOGIN', { uid: googleUid, email: resolvedEmail, farmId, provider: 'google' });
+        } catch (e) {}
+
         // Non-blocking Firestore profile synchronization
         const syncPromise = this.syncUserProfile({
           uid: googleUid,
-          email: googleEmail,
+          email: resolvedEmail,
           displayName: googleName,
           photoURL: googlePhoto
-        }, { role, farmId, farmName });
+        }, { role, farmId, farmName, preferFirestore: true });
 
         syncPromise.then(profile => {
           if (profile) {
@@ -520,9 +537,11 @@ class AuthService {
             this.currentUser = {
               ...this.currentUser,
               ...profile,
-              uid: profile.uid || this.currentUser.uid
+              uid: profile.uid || this.currentUser.uid,
+              hasFirebaseAuth: hasWebAuthCred
             };
             this._saveCachedSession(this.currentUser);
+            this._notifyListeners();
           }
         }).catch(err => {
           console.warn("[AuthService] Background Google profile sync notice:", err.message);
@@ -538,7 +557,8 @@ class AuthService {
           this.currentUser = {
             ...this.currentUser,
             ...fastProfile,
-            uid: fastProfile.uid || this.currentUser.uid
+            uid: fastProfile.uid || this.currentUser.uid,
+            hasFirebaseAuth: hasWebAuthCred
           };
         }
 
@@ -547,14 +567,18 @@ class AuthService {
           ...finalUser,
           success: true,
           user: finalUser,
-          message: `Welcome, ${googleName} (${googleEmail})!`
+          message: `Welcome, ${googleName} (${resolvedEmail})!`
         };
       } catch (nativeErr) {
         console.warn("[AuthService] Native Google Sign-In error:", nativeErr);
-        if (nativeErr.code === '12501' || nativeErr.message?.includes('cancel') || nativeErr.message?.includes('12501')) {
+        const msg = String(nativeErr?.message || '');
+        if (nativeErr?.code === '12501' || /cancel/i.test(msg)) {
           throw new Error("Google Sign-In was cancelled.");
         }
-        // If native auth fails, proceed to web fallback below
+        // Do NOT fall through to web signInWithPopup / signInWithRedirect inside
+        // a native Capacitor container — redirect/popup flows leave WKWebView
+        // stuck on the login screen. Surface the actionable error immediately.
+        throw new Error(msg || "Google Sign-In could not be completed. Please try again.");
       }
     }
 
@@ -575,7 +599,11 @@ class AuthService {
           console.info("[AuthService] Popup blocked/unsupported, attempting redirect:", popupErr.code);
           try {
             await signInWithRedirect(this.auth, provider);
-            return;
+            return {
+              success: false,
+              redirected: true,
+              message: "Redirecting to Google Sign-In..."
+            };
           } catch (redirErr) {
             console.info("[AuthService] Redirect also unavailable, falling back:", redirErr.code);
             return this._activateOfflineFallback("Google Grower", "grower@agrispectra.io", DEFAULT_ROLE);
@@ -802,10 +830,10 @@ class AuthService {
     }
 
     try {
-      // 3.5-second timeout safeguard so mobile never spins indefinitely on slow connection
+      // 10-second timeout safeguard so mobile cellular never prematurely drops into offline fallback
       const userCredential = await Promise.race([
         signInWithEmailAndPassword(this.auth, cleanEmail, password),
-        new Promise((_, reject) => setTimeout(() => reject({ code: 'auth/network-timeout', message: 'Authentication network timeout.' }), 3500))
+        new Promise((_, reject) => setTimeout(() => reject({ code: 'auth/network-timeout', message: 'Authentication network timeout.' }), 10000))
       ]);
       const user = userCredential.user;
 
@@ -1103,7 +1131,7 @@ class AuthService {
     try {
       const userCredential = await Promise.race([
         createUserWithEmailAndPassword(this.auth, cleanEmail, password),
-        new Promise((_, reject) => setTimeout(() => reject({ code: 'auth/network-timeout', message: 'Account creation network timeout.' }), 3500))
+        new Promise((_, reject) => setTimeout(() => reject({ code: 'auth/network-timeout', message: 'Account creation network timeout.' }), 10000))
       ]);
       const user = userCredential.user;
 
@@ -1651,26 +1679,22 @@ class AuthService {
     const now = new Date();
     const nowIso = now.toISOString();
 
-    const effectiveDisplayName = additionalData.displayName ||
-      user.displayName ||
-      existingData?.displayName ||
-      existingData?.name ||
-      (isHarshith ? "Acchu harshith" : (cleanEmail ? cleanEmail.split('@')[0] : "Farmer"));
+    const preferFirestore = Boolean(additionalData.preferFirestore);
+    const effectiveDisplayName = additionalData.isProfileEdit
+      ? (additionalData.displayName || user.displayName || existingData?.displayName || existingData?.name || "Farmer")
+      : (additionalData.displayName ||
+         (preferFirestore ? (existingData?.displayName || existingData?.name || user.displayName) : (user.displayName || existingData?.displayName || existingData?.name)) ||
+         (isHarshith ? "Acchu harshith" : (cleanEmail ? cleanEmail.split('@')[0] : "Farmer")));
 
-    // This app is farmer-only. For Harshith's own account, ignore any stale
-    // 'SuperAdmin' role a past session may have already written to Firestore
-    // (existingData) unless something in this very call explicitly passes a
-    // role - everyone else keeps normal passthrough/caching behavior.
-    const effectiveRole = additionalData.role || user.role ||
-      (isHarshith ? DEFAULT_ROLE : existingData?.role) || DEFAULT_ROLE;
+    // Preserve Firestore's existing role when updating an existing profile so
+    // backend-canonicalized roles ('farm_owner') never conflict with firestore.rules
+    // role-immutability on subsequent client writes.
+    const effectiveRole = (!isHarshith && existingData?.role && !additionalData.forceRole)
+      ? existingData.role
+      : (additionalData.role || user.role || (isHarshith ? DEFAULT_ROLE : existingData?.role) || DEFAULT_ROLE);
 
     const effectiveFarmId = isHarshith
       ? 'farm-valley-1'
-      // Firestore's own stored farmId wins once a profile already exists -
-      // farmId is a one-time provisioning decision, not something that
-      // should drift based on whatever a particular device happens to have
-      // cached locally. Caller-supplied/computed values only apply the
-      // first time this uid is ever provisioned (existingData is null).
       : (existingData?.farmId || additionalData.farmId || user.farmId || (targetUid ? `farm_${targetUid}` : DEFAULT_FARM_ID));
 
     const effectiveFarmIds = existingData?.farmIds ||
@@ -1678,7 +1702,11 @@ class AuthService {
 
     const effectiveFarmName = isHarshith
       ? 'AgriSpectra Precision Block A (1-Acre High-Density)'
-      : (additionalData.farmName || user.farmName || existingData?.farmName || "");
+      : (additionalData.isProfileEdit
+          ? (additionalData.farmName !== undefined ? additionalData.farmName : (user.farmName || existingData?.farmName || ""))
+          : (additionalData.farmName ||
+             (preferFirestore ? (existingData?.farmName || user.farmName) : (user.farmName || existingData?.farmName)) ||
+             ""));
 
     const effectiveOrgId = additionalData.orgId ||
       existingData?.orgId ||
@@ -1729,20 +1757,13 @@ class AuthService {
     };
 
     let firestoreSuccess = false;
+    let firestoreError = null;
     if (targetDocRef) {
       // Do not blindly overwrite farmId/farmIds in Firestore if the pre-read timed out
       // or failed (we could accidentally clobber an admin-assigned farmId).
       const firestorePayload = lookupFailedOrTimedOut && !isHarshith
         ? (({ farmId: _f, farmIds: _fs, ...rest }) => rest)(profileData)
         : profileData;
-      // A 800ms race against setDoc() used to resolve as "success" the
-      // instant the timeout elapsed, whether or not the write had actually
-      // landed - on a slow/cold mobile connection this silently reported
-      // registration as done while the Firestore write was still in flight
-      // (or later failed with nothing listening for that rejection). Now
-      // the timeout is just a generous upper bound on how long we wait
-      // before giving up on this attempt - firestoreSuccess only becomes
-      // true when the write itself actually resolves first.
       const writePromise = setDoc(targetDocRef, firestorePayload, { merge: true });
       try {
         await Promise.race([
@@ -1758,9 +1779,12 @@ class AuthService {
             .catch((err) => console.warn('[AuthService] Delayed Firestore profile write failed:', err.message));
         }
       } catch (err) {
-        console.warn("[AuthService] Firestore user profile sync note:", err.message);
+        firestoreError = err?.message || String(err);
+        console.warn("[AuthService] Firestore user profile sync note:", firestoreError);
       }
     }
+    this.lastProfileCloudSynced = firestoreSuccess;
+    this.lastProfileSyncError = firestoreError;
 
     // Cache locally in secureStorage with AES-256-GCM encryption at rest (MASVS-STORAGE)
     try {
@@ -1785,6 +1809,108 @@ class AuthService {
     });
 
     return profileData;
+  }
+
+  /**
+   * Persist user personal details & farm parcel name atomically across:
+   *  1. Local AuthService state + listeners (AppNavigationHeader, SettingsView, Dashboard)
+   *  2. Firebase Auth user profile (`updateProfile` displayName)
+   *  3. Cloud Firestore `users/{uid}` and `farms/{farmId}`
+   *  4. Enterprise backend `/api/auth/sync-user`
+   */
+  async updateUserProfile({ displayName, email, farmName } = {}) {
+    const baseUser = this.getCurrentUser() || this.currentUser;
+    if (!baseUser || !baseUser.uid) {
+      return { success: false, cloudSynced: false, farmSynced: false, error: 'No signed-in user session.' };
+    }
+
+    const nextDisplayName = sanitizeText(displayName ?? baseUser.displayName ?? '').trim();
+    const nextEmail = sanitizeText(email ?? baseUser.email ?? '').trim().toLowerCase() || baseUser.email;
+    const nextFarmName = farmName !== undefined
+      ? sanitizeText(farmName).trim()
+      : (baseUser.farmName || '');
+    const targetFarmId = baseUser.farmId || firestoreService.currentFarmId || `farm_${baseUser.uid}`;
+
+    if (!nextDisplayName) {
+      return { success: false, cloudSynced: false, farmSynced: false, error: 'Full Name is required.' };
+    }
+
+    const updatedUser = {
+      ...(this.currentUser || baseUser),
+      uid: baseUser.uid,
+      email: nextEmail,
+      displayName: nextDisplayName,
+      name: nextDisplayName,
+      farmId: targetFarmId,
+      farmName: nextFarmName,
+      hasFirebaseAuth: Boolean(this.currentUser?.hasFirebaseAuth || this.auth?.currentUser)
+    };
+
+    this.currentUser = updatedUser;
+    this.currentUserProfile = { ...(this.currentUserProfile || {}), ...updatedUser };
+    this._saveCachedSession(updatedUser);
+    try {
+      firestoreService.setActiveUser(updatedUser);
+    } catch (e) {}
+    this._notifyListeners();
+
+    if (this.auth?.currentUser && typeof updateProfile === 'function') {
+      try {
+        await Promise.race([
+          updateProfile(this.auth.currentUser, { displayName: nextDisplayName }),
+          new Promise(r => setTimeout(r, 3000))
+        ]);
+      } catch (e) {
+        console.warn('[AuthService] Firebase Auth displayName update note:', e?.message || e);
+      }
+    }
+
+    const syncedProfile = await this.syncUserProfile(updatedUser, {
+      displayName: nextDisplayName,
+      email: nextEmail,
+      farmId: targetFarmId,
+      farmName: nextFarmName,
+      isProfileEdit: true
+    });
+
+    if (syncedProfile) {
+      this.currentUserProfile = syncedProfile;
+      this.currentUser = {
+        ...this.currentUser,
+        ...syncedProfile,
+        displayName: nextDisplayName,
+        email: nextEmail,
+        farmName: nextFarmName,
+        farmId: syncedProfile.farmId || targetFarmId
+      };
+      this._saveCachedSession(this.currentUser);
+      this._notifyListeners();
+    }
+
+    let farmRes = { success: true, cloudSynced: !firestoreService.useLive };
+    if (nextFarmName || targetFarmId) {
+      try {
+        farmRes = await firestoreService.updateFarm(targetFarmId, {
+          ...(nextFarmName ? { name: nextFarmName } : {})
+        });
+      } catch (farmErr) {
+        farmRes = { success: false, cloudSynced: false, error: farmErr?.message || String(farmErr) };
+      }
+    }
+
+    const userCloudSynced = firestoreService.useLive ? Boolean(this.lastProfileCloudSynced) : true;
+    const farmCloudSynced = firestoreService.useLive ? Boolean(farmRes?.cloudSynced) : true;
+    const cloudSynced = userCloudSynced && (!nextFarmName || farmCloudSynced);
+    const error = this.lastProfileSyncError || farmRes?.error || null;
+
+    return {
+      success: true,
+      cloudSynced,
+      userCloudSynced,
+      farmSynced: farmCloudSynced,
+      user: this.getCurrentUser(),
+      error
+    };
   }
 
   /**

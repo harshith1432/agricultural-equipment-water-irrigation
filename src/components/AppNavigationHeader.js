@@ -41,6 +41,7 @@ export function createAppNavigationHeader({
   }
 
   let activePlots = Array.isArray(plots) ? plots : [];
+  let activeUser = currentUser;
 
   let isMoreMenuOpen = false;
   let isConfirmShutoffOpen = false;
@@ -80,10 +81,10 @@ export function createAppNavigationHeader({
       timeGreeting = t('greeting_evening', 'Good evening');
     }
 
-    const rawName = currentUser?.displayName || currentUser?.email?.split('@')[0] || t('grower', 'Grower');
+    const rawName = activeUser?.displayName || activeUser?.email?.split('@')[0] || t('grower', 'Grower');
     // Clean legacy corrupted display names if present
     const cleanDisplayName = (rawName.toLowerCase().startsWith('good') || rawName.toLowerCase().startsWith('hello'))
-      ? (currentUser?.displayName || currentUser?.email?.split('@')[0] || t('grower', 'Grower'))
+      ? (activeUser?.displayName || activeUser?.email?.split('@')[0] || t('grower', 'Grower'))
       : rawName;
     // This app is farmer-only - always show the single farmer label, not a role picker.
     const userRole = t('role_farmer_label', 'Farmer');
@@ -175,8 +176,8 @@ export function createAppNavigationHeader({
                   </div>
                   <div>
                     <div class="text-xs font-bold text-slate-900">${cleanDisplayName}</div>
-                    <div class="text-[10px] text-slate-500">${currentUser?.email || 'offline.guest@agrispectra.local'}</div>
-                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${currentUser?.farmName || t('farm_not_set', 'My Farm')} • ${activePlots.length} ${t('active_zones', 'Active Zones')}</div>
+                    <div class="text-[10px] text-slate-500">${activeUser?.email || 'offline.guest@agrispectra.local'}</div>
+                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${activeUser?.farmName || t('farm_not_set', 'My Farm')} • ${activePlots.length} ${t('active_zones', 'Active Zones')}</div>
                   </div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -504,6 +505,13 @@ export function createAppNavigationHeader({
 
   header.updatePlots = function(nextPlots = []) {
     activePlots = Array.isArray(nextPlots) ? nextPlots : [];
+    if (!isMoreMenuOpen && !isConfirmShutoffOpen) {
+      render();
+    }
+  };
+
+  header.updateUser = function(nextUser = null) {
+    activeUser = nextUser;
     if (!isMoreMenuOpen && !isConfirmShutoffOpen) {
       render();
     }

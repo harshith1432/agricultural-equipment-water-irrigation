@@ -12,9 +12,22 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.makeKeyAndVisible()
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+
+        for urlContext in connectionOptions.urlContexts {
+            let url = urlContext.url
+            _ = handleGoogleSignInURL(url)
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+        }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        // Under UIApplicationSceneManifest, iOS delivers OAuth redirect URLs here
+        // (never to AppDelegate). Forward directly to GoogleSignIn SDK + Capacitor proxies.
+        for urlContext in URLContexts {
+            let url = urlContext.url
+            _ = handleGoogleSignInURL(url)
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+        }
         SceneDelegateProxy.shared.scene(scene, openURLContexts: URLContexts)
     }
 
