@@ -17,6 +17,7 @@ import { t, onLocaleChange, getLocale, setLocale, SUPPORTED_LOCALES } from '../u
 import { setOnboardingCompleted } from './OnboardingCarousel.js';
 import { irrigationControllerAdapter } from '../hardware/irrigationControllerAdapter.js';
 import { locationService } from '../services/locationService.js';
+import { escapeHtml } from '../utils/sanitizer.js';
 
 export function createSettingsView({
   currentUser = null,
@@ -93,12 +94,12 @@ export function createSettingsView({
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="flex items-center gap-3 min-w-0 flex-1">
             <div class="w-12 h-12 rounded-full bg-emerald-700/80 border-2 border-emerald-400/50 flex items-center justify-center font-black text-lg text-white shadow-inner flex-shrink-0">
-              ${(user.displayName || 'G').charAt(0).toUpperCase()}
+              ${escapeHtml(String(user.displayName || 'G').charAt(0).toUpperCase())}
             </div>
             <div class="min-w-0 flex-1">
-              <h2 class="text-sm sm:text-base font-bold text-white tracking-tight">${user.displayName || 'Grower Dave'}</h2>
+              <h2 class="text-sm sm:text-base font-bold text-white tracking-tight">${escapeHtml(String(user.displayName || 'Grower Dave'))}</h2>
               <span class="inline-flex items-center mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 whitespace-nowrap">
-                ${user.role || t('profile_role')}
+                ${escapeHtml(String(user.role || t('profile_role')))}
               </span>
             </div>
           </div>
@@ -117,14 +118,14 @@ export function createSettingsView({
 
         <!-- Email on its own line: full width, clean, truncate -->
         <div class="pt-1.5 border-t border-emerald-700/30">
-          <p class="text-xs text-emerald-200/90 font-mono truncate">${user.email || 'offline.guest@agrispectra.local'}</p>
+          <p class="text-xs text-emerald-200/90 font-mono truncate">${escapeHtml(String(user.email || 'offline.guest@agrispectra.local'))}</p>
         </div>
       </div>
 
       <!-- Feedback Banner -->
       ${bannerMessage ? `
         <div class="p-3 rounded-2xl ${bannerType === 'error' ? 'bg-rose-50 text-rose-800 border border-rose-300' : (bannerType === 'warning' ? 'bg-amber-50 text-amber-800 border border-amber-300' : 'bg-emerald-50 text-[#0E5431] border border-emerald-300')} text-xs font-medium flex items-center justify-between gap-2">
-          <span>${bannerMessage}</span>
+          <span>${escapeHtml(String(bannerMessage))}</span>
           <button type="button" id="dismiss-banner-btn" class="${bannerType === 'error' ? 'text-rose-700' : 'text-emerald-700'} font-bold ml-2 shrink-0">✕</button>
         </div>
       ` : ''}
@@ -148,7 +149,7 @@ export function createSettingsView({
             <input
               type="text"
               id="profile-name-input"
-              value="${user.displayName || ''}"
+              value="${escapeHtml(String(user.displayName || ''))}"
               class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
             />
           </div>
@@ -158,9 +159,9 @@ export function createSettingsView({
             <input
               type="text"
               id="profile-grower-id-input"
-              value="${user.uid ? ('GRW-' + String(user.uid).slice(0, 10).toUpperCase()) : '—'}"
+              value="${escapeHtml(user.uid ? ('GRW-' + String(user.uid).slice(0, 10).toUpperCase()) : '—')}"
               readonly
-              title="${t('grower_id_readonly_hint', 'System-assigned - not editable')}"
+              title="${escapeHtml(String(t('grower_id_readonly_hint', 'System-assigned - not editable')))}"
               class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 text-xs font-mono font-medium cursor-not-allowed"
             />
           </div>
@@ -170,7 +171,7 @@ export function createSettingsView({
             <input 
               type="email" 
               id="profile-email-input" 
-              value="${user.email || ''}" 
+              value="${escapeHtml(String(user.email || ''))}" 
               class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500" 
             />
           </div>
@@ -180,8 +181,8 @@ export function createSettingsView({
             <input
               type="text"
               id="profile-farm-input"
-              value="${user.farmName || ''}"
-              placeholder="${t('farm_parcel_placeholder', 'Not set yet')}"
+              value="${escapeHtml(String(user.farmName || ''))}"
+              placeholder="${escapeHtml(String(t('farm_parcel_placeholder', 'Not set yet')))}"
               class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
             />
           </div>
@@ -275,8 +276,8 @@ export function createSettingsView({
 
         <select id="settings-language-select" class="w-full min-h-[44px] px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer">
           ${SUPPORTED_LOCALES.map(loc => `
-            <option value="${loc.code}" ${loc.code === activeLocaleCode ? 'selected' : ''}>
-              ${loc.native || loc.name} (${loc.name})
+            <option value="${escapeHtml(String(loc.code))}" ${loc.code === activeLocaleCode ? 'selected' : ''}>
+              ${escapeHtml(String(loc.native || loc.name))} (${escapeHtml(String(loc.name))})
             </option>
           `).join('')}
         </select>

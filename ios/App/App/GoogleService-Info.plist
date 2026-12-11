@@ -9,7 +9,7 @@
 	<key>ANDROID_CLIENT_ID</key>
 	<string>400834347024-nqomghmtteik067nqj5bq4ue33gjbggp.apps.googleusercontent.com</string>
 	<key>API_KEY</key>
-	<string>AIzaSyDotyX6nxSS1UDgC9uWhZZHO7z16XB2Zp0</string>
+	<string>__IOS_FIREBASE_API_KEY__</string>
 	<key>GCM_SENDER_ID</key>
 	<string>400834347024</string>
 	<key>PLIST_VERSION</key>

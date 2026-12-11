@@ -7,14 +7,10 @@ workflows:
       vars:
         XCODE_PROJECT: "ios/App/App.xcodeproj"
         XCODE_SCHEME: "App"
-        # Real Firebase web-app config for water-temo (same project the native
+        # Firebase web-app config for water-temo (same project the native
         # Google Sign-In config in GoogleService-Info.plist/google-services.json
-        # points at). .env is gitignored, so Codemagic never sees it without
-        # these -- without them the build fell back to config.js's safe-default
-        # (unconfigured) values and native Google Sign-In had nothing to hand
-        # the ID token to. Not secrets: Firebase web config is meant to ship
-        # inside the client bundle.
-        VITE_FIREBASE_API_KEY: "AIzaSyAiFIN_pU0DWQmV27eGYQ6QfzQBy2NqYhY"
+        # points at). Keep API keys out of Git: set VITE_FIREBASE_API_KEY and
+        # IOS_FIREBASE_API_KEY in Codemagic -> Environment variables.
         VITE_FIREBASE_AUTH_DOMAIN: "water-temo.firebaseapp.com"
         VITE_FIREBASE_PROJECT_ID: "water-temo"
         VITE_FIREBASE_STORAGE_BUCKET: "water-temo.firebasestorage.app"
@@ -33,6 +29,19 @@ workflows:
     scripts:
       - name: Install npm dependencies
         script: npm install
+
+      - name: Verify Firebase environment variables & patch iOS plist
+        script: |
+          set -e
+          if [ -z "$VITE_FIREBASE_API_KEY" ]; then
+            echo "ERROR: VITE_FIREBASE_API_KEY is missing in Codemagic Environment variables." >&2
+            exit 1
+          fi
+          if [ -z "$IOS_FIREBASE_API_KEY" ]; then
+            echo "ERROR: IOS_FIREBASE_API_KEY is missing in Codemagic Environment variables." >&2
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Set :API_KEY $IOS_FIREBASE_API_KEY" ios/App/App/GoogleService-Info.plist
 
       - name: Build web assets
         script: npm run build
