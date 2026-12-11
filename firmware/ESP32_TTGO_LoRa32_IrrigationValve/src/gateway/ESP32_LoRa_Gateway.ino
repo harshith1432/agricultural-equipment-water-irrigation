@@ -94,7 +94,7 @@ static const size_t        SEEN_CMD_CAPACITY          = 24;
 // LoRa specific timing
 static const unsigned long LORA_ANNOUNCE_INTERVAL_MS  = 30000UL;  // Gateway announce every 30s
 static const unsigned long NODE_ACK_TIMEOUT_MS        = 8000UL;
-static const unsigned long NODE_OFFLINE_TIMEOUT_MS     = 120000UL;   // Wait for node ACK
+static const unsigned long NODE_OFFLINE_TIMEOUT_MS     = 150000UL;   // Wait >3 missed 45s heartbeats before marking offline
 
 // ----------------------------------------------------------------------------
 // Global State
@@ -1430,10 +1430,15 @@ void loop() {
   }
 
   // Mark remote nodes offline when their heartbeat/ACK has gone stale.
+  // Refresh millis() after receiveMesh() and use signed delta to prevent uint32 underflow
+  // whenever handleLoRaHeartbeat() updates gNodes[i].lastSeen later in the same tick.
+  unsigned long checkNodesMs = millis();
   for (size_t i = 0; i < gNodeCount; ++i) {
     if (gNodes[i].online && gNodes[i].lastSeen > 0 &&
-        nowMs - gNodes[i].lastSeen > NODE_OFFLINE_TIMEOUT_MS) {
+        (int32_t)(checkNodesMs - gNodes[i].lastSeen) > (int32_t)NODE_OFFLINE_TIMEOUT_MS) {
       gNodes[i].online = false;
+      Serial.printf("[GATEWAY] Node %s heartbeat timeout (>%lus) -> offline\n",
+                    gNodes[i].deviceId.c_str(), NODE_OFFLINE_TIMEOUT_MS / 1000UL);
       if (gWsConnected && gWsAuthenticated) {
         sendNodeStatus(gNodes[i].deviceId, "offline", gNodes[i].valveState ? "OPEN" : "CLOSED", 0);
       }
@@ -1441,18 +1446,21 @@ void loop() {
   }
 
   // Application heartbeat
-  if (gWsConnected && gWsAuthenticated && (nowMs - gLastHeartbeatMs >= HEARTBEAT_APP_INTERVAL_MS)) {
-    gLastHeartbeatMs = nowMs;
+  unsigned long hbNowMs = millis();
+  if (gWsConnected && gWsAuthenticated && ((int32_t)(hbNowMs - gLastHeartbeatMs) >= (int32_t)HEARTBEAT_APP_INTERVAL_MS)) {
+    gLastHeartbeatMs = hbNowMs;
     JsonDocument hb;
     hb["type"] = "HEARTBEAT";
     hb["device_id"] = gDeviceId;
+    if (WiFi.status() == WL_CONNECTED) hb["rssi"] = WiFi.RSSI();
     String out;
     serializeJson(hb, out);
     webSocket.sendTXT(out);
   }
 
   // Valve failsafe
-  if (gValveOpen && (nowMs - gValveOpenedAtMs >= gValveAutoCloseMs)) {
+  unsigned long valveCheckMs = millis();
+  if (gValveOpen && ((int32_t)(valveCheckMs - gValveOpenedAtMs) >= (int32_t)gValveAutoCloseMs)) {
     applyRelayHardware(false);
     gStatusLine = "FAILSAFE OFF";
     if (gWsConnected && gWsAuthenticated) sendStateReport("LOCAL_FAILSAFE_TIMEOUT");

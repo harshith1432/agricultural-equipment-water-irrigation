@@ -295,4 +295,82 @@ describe('LoRa Gateway <-> Child Node Online Status & Valve Control E2E', () => 
     assert.equal(nodeAfterClose.connectivity, 'OFFLINE');
     assert.equal(nodeAfterClose.online, false);
   });
+
+  it('merges live HEARTBEAT rssi/lastSeenAt and clears expired timed desiredState mismatch on reconnect', async () => {
+    const farmId = 'farm_live_hb_test';
+    const plotId = 'plot-hb-1';
+    const gwId = 'GW_HB_LIVE_01';
+
+    await firestoreClient.setDocument(`farms/${farmId}`, { id: farmId, name: 'Live HB Farm', ownerId: 'owner_hb' });
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      id: plotId,
+      farmId,
+      name: 'Zone HB',
+      valve: {
+        id: 'G1',
+        state: 'OPEN',
+        desiredState: 'OPEN',
+        hardwareState: 'OPEN',
+        timerEnd: new Date(Date.now() - 120000).toISOString()
+      }
+    });
+
+    const enrollRes = await request('POST', '/api/devices/register', {
+      deviceId: gwId,
+      deviceType: 'GATEWAY',
+      firmwareVersion: '1.0.0'
+    }, { 'X-Enrollment-Key': ENROLLMENT_KEY });
+    assert.equal(enrollRes.status, 201);
+    const gwToken = enrollRes.body.deviceToken;
+
+    const assignRes = await request('POST', `/api/admin/devices/${gwId}/assign`, { farmId, plotId, gateId: 'G1' });
+    assert.equal(assignRes.status, 200);
+
+    const { ws } = await connectGatewayWs(gwId, gwToken);
+    await new Promise(r => setTimeout(r, 80));
+
+    // Backdate DB lastSeenAt so HEARTBEAT merge proves live memory freshness takes precedence
+    await firestoreClient.setDocument(`devices/${gwId}`, {
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+      last_seen: '2026-01-01T00:00:00.000Z'
+    }, { merge: true });
+
+    ws.send(JSON.stringify({
+      type: 'HEARTBEAT',
+      device_id: gwId,
+      rssi: -59
+    }));
+    await new Promise(r => setTimeout(r, 80));
+
+    const devList = await request('GET', '/api/admin/devices');
+    const gwRec = devList.body.devices.find(d => d.deviceId === gwId);
+    assert.equal(gwRec.connectivity, 'ONLINE');
+    assert.equal(gwRec.rssiDbm, -59);
+    assert.ok(Date.parse(gwRec.lastSeenAt) > Date.parse('2026-06-01T00:00:00.000Z'));
+    assert.equal(gwRec.desiredState, 'CLOSED');
+    assert.equal(gwRec.hardwareState, 'CLOSED');
+
+    const updatedPlot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    assert.equal(updatedPlot.valve.desiredState, 'CLOSED');
+    assert.equal(updatedPlot.valve.timerEnd, null);
+
+    // Also verify LOCAL_FAILSAFE_TIMEOUT STATE_REPORT clears active desiredState to CLOSED
+    await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+      valve: { ...updatedPlot.valve, state: 'OPEN', desiredState: 'OPEN', hardwareState: 'OPEN' }
+    }, { merge: true });
+    ws.send(JSON.stringify({
+      type: 'STATE_REPORT',
+      device_id: gwId,
+      reported_state: 'OFF',
+      reason: 'LOCAL_FAILSAFE_TIMEOUT'
+    }));
+    await new Promise(r => setTimeout(r, 80));
+
+    const afterFailsafeDev = await firestoreClient.getDoc(`devices/${gwId}`);
+    const afterFailsafePlot = await firestoreClient.getDoc(`farms/${farmId}/plots/${plotId}`);
+    assert.equal(afterFailsafeDev.desiredState, 'CLOSED');
+    assert.equal(afterFailsafePlot.valve.desiredState, 'CLOSED');
+
+    ws.close();
+  });
 });

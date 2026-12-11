@@ -185,9 +185,16 @@ function sanitizeDeviceRecord(d) {
   if (!d) return null;
   const { authToken, secret, apiKey, deviceTokenHash, device_token_hash, ...rest } = d;
   const deviceId = d.deviceId || d.id;
-  const lastSeenIso = toIso(d.lastSeenAt || d.last_seen);
-  const lastSeenMs = toMillis(d.lastSeenAt || d.last_seen);
-  const liveWsOnline = deviceWsManager.isDeviceOnline(deviceId);
+  const liveState = typeof deviceWsManager.getDeviceLiveState === 'function'
+    ? deviceWsManager.getDeviceLiveState(deviceId)
+    : null;
+  const dbLastSeenMs = toMillis(d.lastSeenAt || d.last_seen);
+  const liveLastSeenMs = toMillis(liveState?.lastSeenAt);
+  const lastSeenMs = Math.max(dbLastSeenMs, liveLastSeenMs);
+  const lastSeenIso = lastSeenMs > 0
+    ? new Date(lastSeenMs).toISOString()
+    : toIso(d.lastSeenAt || d.last_seen);
+  const liveWsOnline = liveState ? Boolean(liveState.online) : deviceWsManager.isDeviceOnline(deviceId);
   const online = liveWsOnline || (
     String(d.connectionStatus || d.connection_status || '').toUpperCase() === 'ONLINE' &&
     lastSeenMs > 0 &&
@@ -196,6 +203,7 @@ function sanitizeDeviceRecord(d) {
   const farmId = d.farmId || d.assignedFarmId || null;
   const plotId = d.plotId || d.assignedPlotId || null;
   const reportedState = d.reportedState || normalizeRelayAction(d.lastHardwareState || d.hardwareState) || 'OFF';
+  const rssiDbm = liveState?.rssiDbm != null ? liveState.rssiDbm : d.rssiDbm;
 
   return {
     deviceId,
@@ -223,7 +231,7 @@ function sanitizeDeviceRecord(d) {
     lastSeenAt: lastSeenIso,
     last_seen: lastSeenIso,
     uptimeSeconds: numOrNull(d.uptimeSeconds),
-    rssiDbm: numOrNull(d.rssiDbm),
+    rssiDbm: numOrNull(rssiDbm),
     batteryMv: numOrNull(d.batteryMv),
     hardwareState: d.hardwareState || null,
     reportedState,
@@ -3595,11 +3603,46 @@ export class AdminConsoleService {
     isReconnect = false,
     batteryMv,
     rssiDbm,
-    pressureBar
+    pressureBar,
+    prefetchedDeviceDoc = null
   } = {}) {
     if (!deviceId) return;
+    if (!this._statusQueues) this._statusQueues = new Map();
+    const prev = this._statusQueues.get(deviceId) || Promise.resolve();
+    const next = prev.catch(() => {}).then(() => this._processDeviceStatus({
+      deviceId,
+      online,
+      reportedState,
+      firmwareVersion,
+      isReconnect,
+      batteryMv,
+      rssiDbm,
+      pressureBar,
+      prefetchedDeviceDoc
+    }));
+    this._statusQueues.set(deviceId, next);
+    try {
+      await next;
+    } finally {
+      if (this._statusQueues.get(deviceId) === next) {
+        this._statusQueues.delete(deviceId);
+      }
+    }
+  }
+
+  async _processDeviceStatus({
+    deviceId,
+    online,
+    reportedState = null,
+    firmwareVersion = null,
+    isReconnect = false,
+    batteryMv,
+    rssiDbm,
+    pressureBar,
+    prefetchedDeviceDoc = null
+  } = {}) {
     const nowIso = new Date().toISOString();
-    const deviceDoc = await firestoreClient.getDoc(`devices/${deviceId}`).catch(() => null);
+    const deviceDoc = prefetchedDeviceDoc || await firestoreClient.getDoc(`devices/${deviceId}`).catch(() => null);
     const farmId = deviceDoc?.farmId || null;
     const plotId = deviceDoc?.plotId || null;
 
@@ -3661,10 +3704,20 @@ export class AdminConsoleService {
         }
 
         // Reconnect safety reconciliation: report truth, NEVER auto-reopen valves!
+        let reconciledExpiredDesired = false;
         if (online && reportedValveState) {
           plotValvePatch.hardwareState = reportedValveState;
           plotValvePatch.reportedState = normalizedReported;
           plotValvePatch.state = reportedValveState;
+
+          // Clear stale desiredState when a timed cycle already ended and hardware is safely CLOSED.
+          const timerEndMs = toMillis(valve.timerEnd);
+          if (desiredState === 'OPEN' && reportedValveState === 'CLOSED' && timerEndMs > 0 && Date.now() > timerEndMs) {
+            plotValvePatch.desiredState = 'CLOSED';
+            plotValvePatch.desiredAction = 'OFF';
+            plotValvePatch.timerEnd = null;
+            reconciledExpiredDesired = true;
+          }
 
           // Fail-safe: if DB says valve should be CLOSED (e.g. killswitch happened offline)
           // while hardware reports OPEN, immediately issue a fresh OFF safety command.
@@ -3690,11 +3743,19 @@ export class AdminConsoleService {
           }
         }
 
-        await firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
+        const plotWrite = firestoreClient.setDocument(`farms/${farmId}/plots/${plotId}`, {
           valve: plotValvePatch,
           ...(online && reportedValveState ? { valveStatus: reportedValveState } : {}),
           updatedAt: nowIso
         }, { merge: true });
+        if (reconciledExpiredDesired) {
+          await Promise.all([
+            plotWrite,
+            firestoreClient.setDocument(`devices/${deviceId}`, { desiredState: 'CLOSED' }, { merge: true })
+          ]);
+        } else {
+          await plotWrite;
+        }
       }
     }
 
@@ -3736,7 +3797,8 @@ export class AdminConsoleService {
       online,
       reportedState: reported_state ?? valve_state ?? null,
       batteryMv,
-      rssiDbm
+      rssiDbm,
+      prefetchedDeviceDoc: deviceDoc
     });
   }
 
@@ -3746,12 +3808,16 @@ export class AdminConsoleService {
     const valveState = relayActionToValveState(reportedRelay);
     if (!reportedRelay || !valveState) return;
 
+    const isSafetyAutoClose = valveState === 'CLOSED' &&
+      ['LOCAL_FAILSAFE_TIMEOUT', 'UNASSIGNED_SAFETY_OFF'].includes(String(reason || '').toUpperCase());
+
     const nowIso = new Date().toISOString();
     const deviceDoc = await firestoreClient.getDoc(`devices/${device_id}`).catch(() => null);
     await firestoreClient.setDocument(`devices/${device_id}`, {
       reportedState: reportedRelay,
       lastHardwareState: valveState,
       hardwareState: valveState,
+      ...(isSafetyAutoClose ? { desiredState: 'CLOSED' } : {}),
       lastSeenAt: nowIso,
       last_seen: nowIso
     }, { merge: true });
@@ -3759,12 +3825,14 @@ export class AdminConsoleService {
     if (deviceDoc?.farmId && deviceDoc?.plotId) {
       const plot = await firestoreClient.getDoc(`farms/${deviceDoc.farmId}/plots/${deviceDoc.plotId}`).catch(() => null);
       if (plot) {
+        const nextDesired = isSafetyAutoClose ? 'CLOSED' : (plot.valve?.desiredState || valveState);
         await firestoreClient.setDocument(`farms/${deviceDoc.farmId}/plots/${deviceDoc.plotId}`, {
           valve: {
             ...(plot.valve || {}),
             state: valveState,
             hardwareState: valveState,
-            reportedState: reportedRelay
+            reportedState: reportedRelay,
+            ...(isSafetyAutoClose ? { desiredState: 'CLOSED', desiredAction: 'OFF', timerEnd: null } : {})
           },
           valveStatus: valveState,
           updatedAt: nowIso
@@ -3775,7 +3843,7 @@ export class AdminConsoleService {
           deviceId: device_id,
           state: valveState,
           reportedState: reportedRelay,
-          desiredState: plot.valve?.desiredState || valveState,
+          desiredState: nextDesired,
           executionStatus: reason || 'STATE_REPORT'
         });
       }

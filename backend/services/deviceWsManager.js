@@ -643,6 +643,9 @@ class DeviceWsManager extends EventEmitter {
       }
 
       if (msgType === 'HEARTBEAT' || msgType === 'PING') {
+        if (msg.rssi !== undefined && Number.isFinite(Number(msg.rssi))) {
+          entry.rssiDbm = Number(msg.rssi);
+        }
         // Intentional zero-DB heartbeat ACK
         this._sendJson(ws, {
           type: 'HEARTBEAT_ACK',
@@ -973,29 +976,55 @@ class DeviceWsManager extends EventEmitter {
     }
   }
 
+  _isNodeMatchOnline(nodeMatch) {
+    if (!nodeMatch) return false;
+    const gwEntry = this.devices.get(nodeMatch.gatewayId);
+    const nodeInfo = nodeMatch.nodeInfo;
+    if (
+      gwEntry &&
+      gwEntry.ws &&
+      gwEntry.ws.readyState === WebSocket.OPEN &&
+      String(nodeInfo?.status || '').toUpperCase() === 'ONLINE'
+    ) {
+      const lastSeenMs = nodeInfo?.lastSeen ? Date.parse(nodeInfo.lastSeen) : 0;
+      if (!lastSeenMs || (Date.now() - lastSeenMs) <= 3 * 60 * 1000) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   isDeviceOnline(deviceId) {
     if (!deviceId) return false;
     const entry = this.devices.get(deviceId);
     if (entry && entry.ws && entry.ws.readyState === WebSocket.OPEN) {
       return true;
     }
+    return this._isNodeMatchOnline(this.isNodeUnderGateway(deviceId));
+  }
+
+  getDeviceLiveState(deviceId) {
+    if (!deviceId) return null;
+    const entry = this.devices.get(deviceId);
+    if (entry) {
+      return {
+        online: Boolean(entry.ws && entry.ws.readyState === WebSocket.OPEN),
+        lastSeenAt: entry.lastSeenAt || entry.connectedAt || null,
+        rssiDbm: Number.isFinite(Number(entry.rssiDbm)) ? Number(entry.rssiDbm) : null,
+        reportedState: entry.reportedState || null
+      };
+    }
     const nodeMatch = this.isNodeUnderGateway(deviceId);
     if (nodeMatch) {
-      const gwEntry = this.devices.get(nodeMatch.gatewayId);
-      const nodeInfo = nodeMatch.nodeInfo;
-      if (
-        gwEntry &&
-        gwEntry.ws &&
-        gwEntry.ws.readyState === WebSocket.OPEN &&
-        String(nodeInfo?.status || '').toUpperCase() === 'ONLINE'
-      ) {
-        const lastSeenMs = nodeInfo?.lastSeen ? Date.parse(nodeInfo.lastSeen) : 0;
-        if (!lastSeenMs || (Date.now() - lastSeenMs) <= 3 * 60 * 1000) {
-          return true;
-        }
-      }
+      const { nodeInfo } = nodeMatch;
+      return {
+        online: this._isNodeMatchOnline(nodeMatch),
+        lastSeenAt: nodeInfo?.lastSeen || null,
+        rssiDbm: Number.isFinite(Number(nodeInfo?.rssi)) ? Number(nodeInfo.rssi) : null,
+        reportedState: nodeInfo?.reportedState || null
+      };
     }
-    return false;
+    return null;
   }
 
   async isDeviceReachableAsync(deviceId) {
