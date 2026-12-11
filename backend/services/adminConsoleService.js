@@ -203,6 +203,8 @@ function sanitizeDeviceRecord(d) {
     macAddress: d.macAddress || null,
     firmwareVersion: d.firmwareVersion || null,
     hardwareType: d.hardwareType || null,
+    deviceType: d.deviceType || 'GATEWAY',
+    gatewayId: d.gatewayId || null,
     status: d.status || 'UNASSIGNED',
     connectivity: online ? 'ONLINE' : 'OFFLINE',
     connectionStatus: online ? 'ONLINE' : 'OFFLINE',
@@ -2326,6 +2328,17 @@ export class AdminConsoleService {
       plotId,
       valveId: updated.gateId || updated.valveId || null
     });
+    if (device.deviceType === 'NODE' && device.gatewayId) {
+      deviceWsManager.notifyNodeAssignment(device.gatewayId, {
+        nodeId: deviceId,
+        action: 'assign',
+        nodeInfo: {
+          farmId,
+          plotId,
+          valveId: updated.gateId || updated.valveId || null
+        }
+      });
+    }
     return { ok: true, device: updated };
   }
 
@@ -3234,6 +3247,29 @@ export class AdminConsoleService {
         console.error('[AdminConsoleService] handleDeviceTelemetry error:', err.message)
       );
     });
+    deviceWsManager.on('node_status', (payload) => {
+      this.handleNodeStatusUpdate(payload).catch((err) =>
+        console.error('[AdminConsoleService] handleNodeStatusUpdate error:', err.message)
+      );
+    });
+    deviceWsManager.on('node_telemetry', (payload) => {
+      const merged = {
+        ...(payload?.telemetry && typeof payload.telemetry === 'object' ? payload.telemetry : {}),
+        ...(payload?.rssi !== undefined ? { rssi: payload.rssi } : {}),
+        ...(payload?.snr !== undefined ? { snr: payload.snr } : {})
+      };
+      this.handleDeviceTelemetry({ device_id: payload?.node_id, telemetry: merged }).catch((err) =>
+        console.error('[AdminConsoleService] handleNodeTelemetry error:', err.message)
+      );
+    });
+    deviceWsManager.on('node_command_ack', (payload) => {
+      this.handleValveAck({
+        ...payload,
+        device_id: payload?.node_id || payload?.device_id
+      }).catch((err) =>
+        console.error('[AdminConsoleService] handleNodeCommandAck error:', err.message)
+      );
+    });
   }
 
   /**
@@ -3581,6 +3617,7 @@ export class AdminConsoleService {
     if (normalizedReported) {
       patch.reportedState = normalizedReported;
       patch.lastHardwareState = reportedValveState;
+      patch.hardwareState = reportedValveState;
     }
     if (Number.isFinite(Number(batteryMv))) patch.batteryMv = Number(batteryMv);
     if (Number.isFinite(Number(rssiDbm))) patch.rssiDbm = Number(rssiDbm);
@@ -3669,6 +3706,37 @@ export class AdminConsoleService {
       online: Boolean(online),
       status: patch.connectionStatus,
       reportedState: normalizedReported || deviceDoc?.reportedState || null
+    });
+  }
+
+  async handleNodeStatusUpdate({
+    node_id,
+    status,
+    reported_state,
+    valve_state,
+    battery_v,
+    rssi
+  } = {}) {
+    if (!node_id) return;
+    const deviceDoc = await firestoreClient.getDoc(`devices/${node_id}`).catch(() => null);
+    if (!deviceDoc) return;
+
+    const online = String(status || '').toUpperCase() === 'ONLINE';
+    const batteryMv =
+      battery_v !== undefined && battery_v !== null && Number.isFinite(Number(battery_v))
+        ? Math.round(Number(battery_v) * 1000)
+        : undefined;
+    const rssiDbm =
+      rssi !== undefined && rssi !== null && Number.isFinite(Number(rssi))
+        ? Number(rssi)
+        : undefined;
+
+    await this.handleDeviceStatus({
+      deviceId: node_id,
+      online,
+      reportedState: reported_state ?? valve_state ?? null,
+      batteryMv,
+      rssiDbm
     });
   }
 

@@ -351,7 +351,7 @@ async function renderGatewaysTab(panel) {
       const gateways = res.data || [];
       
       const totalNodes = gateways.reduce((sum, gw) => sum + (gw.nodes?.length || 0), 0);
-      const onlineGws = gateways.filter(gw => gw.connectivity === 'online').length;
+      const onlineGws = gateways.filter(gw => String(gw.connectivity || '').toUpperCase() === 'ONLINE').length;
       
       clear(summaryStrip);
       [
@@ -366,7 +366,7 @@ async function renderGatewaysTab(panel) {
       tableObj.setRows(gateways.map((gw) => {
         const nodes = gw.nodes || [];
         const nodeCount = nodes.length;
-        const onlineNodes = nodes.filter(n => n.connectivity === 'online').length;
+        const onlineNodes = nodes.filter(n => String(n.connectivity || '').toUpperCase() === 'ONLINE').length;
         
         return el('tr', null,
           el('th', { scope: 'row' },
@@ -434,7 +434,7 @@ async function openGatewayNodesDrawer(gateway) {
       kv('Gateway Status', gateway.connectivity || gateway.status),
       kv('Farm / Plot', gateway.farmId ? `${gateway.farmId} / ${gateway.plotId || '—'}` : 'Unassigned'),
       kv('Total Nodes', String(nodes.length)),
-      kv('Online Nodes', String(nodes.filter(n => n.connectivity === 'online').length))
+      kv('Online Nodes', String(nodes.filter(n => String(n.connectivity || '').toUpperCase() === 'ONLINE').length))
     ),
     tableObj.region
   );

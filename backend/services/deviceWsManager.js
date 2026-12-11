@@ -703,13 +703,31 @@ class DeviceWsManager extends EventEmitter {
           this._sendJson(ws, { type: 'ERROR', ok: false, error: 'NODE_COMMAND_ACK missing node_id or command_id' });
           return;
         }
+        const nowIso = new Date().toISOString();
+        let nodeEntry = entry.nodes.get(node_id);
+        if (!nodeEntry && entry.deviceType === 'GATEWAY') {
+          nodeEntry = {
+            deviceId: node_id,
+            valveId: null,
+            farmId: entry.farmId || null,
+            plotId: entry.plotId || null,
+            lastSeen: nowIso,
+            status: 'ONLINE',
+            reportedState: reported_state || 'OFF'
+          };
+          entry.nodes.set(node_id, nodeEntry);
+        } else if (nodeEntry) {
+          nodeEntry.lastSeen = nowIso;
+          nodeEntry.status = 'ONLINE';
+          if (reported_state) nodeEntry.reportedState = reported_state;
+        }
         
         // Resolve pending command promise
         const pending = entry.pendingCommands?.get(command_id);
         if (pending) {
           entry.pendingCommands.delete(command_id);
           if (pending.timeout) clearTimeout(pending.timeout);
-          pending.resolve({ node_id, command_id, execution_status, error, reported_state });
+          pending.resolve?.({ node_id, command_id, execution_status, error, reported_state });
         }
         
         // Emit for backend processing
@@ -720,7 +738,7 @@ class DeviceWsManager extends EventEmitter {
           execution_status,
           error,
           reported_state,
-          ts: new Date().toISOString()
+          ts: nowIso
         });
         return;
       }
@@ -733,12 +751,25 @@ class DeviceWsManager extends EventEmitter {
           return;
         }
         
-        // Update node entry
-        const nodeEntry = entry.nodes.get(node_id);
+        const nowIso = new Date().toISOString();
+        let nodeEntry = entry.nodes.get(node_id);
+        if (!nodeEntry && entry.deviceType === 'GATEWAY') {
+          nodeEntry = {
+            deviceId: node_id,
+            valveId: null,
+            farmId: entry.farmId || null,
+            plotId: entry.plotId || null,
+            lastSeen: nowIso,
+            status: 'ONLINE',
+            reportedState: 'OFF'
+          };
+          entry.nodes.set(node_id, nodeEntry);
+        }
         if (nodeEntry) {
-          nodeEntry.lastSeen = new Date().toISOString();
-          nodeEntry.rssi = rssi;
-          nodeEntry.snr = snr;
+          nodeEntry.lastSeen = nowIso;
+          nodeEntry.status = 'ONLINE';
+          if (rssi !== undefined) nodeEntry.rssi = rssi;
+          if (snr !== undefined) nodeEntry.snr = snr;
           if (telemetry) nodeEntry.lastTelemetry = telemetry;
         }
         
@@ -749,43 +780,61 @@ class DeviceWsManager extends EventEmitter {
           telemetry,
           rssi,
           snr,
-          ts: new Date().toISOString()
+          ts: nowIso
         });
         
         this._sendJson(ws, {
           type: 'LORA_TELEMETRY_ACK',
           ok: true,
           node_id,
-          ts: new Date().toISOString()
+          ts: nowIso
         });
         return;
       }
 
       // NODE_STATUS_UPDATE: Gateway reports node online/offline/status change
       if (msgType === 'NODE_STATUS_UPDATE') {
-        const { node_id, status, reported_state, valve_state, battery_v } = msg;
+        const { node_id, status, reported_state, valve_state, battery_v, rssi, snr } = msg;
         if (!node_id) {
           this._sendJson(ws, { type: 'ERROR', ok: false, error: 'NODE_STATUS_UPDATE missing node_id' });
           return;
         }
         
-        const nodeEntry = entry.nodes.get(node_id);
+        const nowIso = new Date().toISOString();
+        const normalizedStatus = String(status || 'online').toUpperCase() === 'OFFLINE' ? 'OFFLINE' : 'ONLINE';
+        let nodeEntry = entry.nodes.get(node_id);
+        if (!nodeEntry && entry.deviceType === 'GATEWAY') {
+          nodeEntry = {
+            deviceId: node_id,
+            valveId: null,
+            farmId: entry.farmId || null,
+            plotId: entry.plotId || null,
+            lastSeen: nowIso,
+            status: normalizedStatus,
+            reportedState: reported_state || 'OFF'
+          };
+          entry.nodes.set(node_id, nodeEntry);
+        }
         if (nodeEntry) {
-          nodeEntry.lastSeen = new Date().toISOString();
-          if (status) nodeEntry.status = status;
+          nodeEntry.lastSeen = nowIso;
+          nodeEntry.status = normalizedStatus;
           if (reported_state) nodeEntry.reportedState = reported_state;
           if (valve_state) nodeEntry.valveState = valve_state;
-          if (battery_v) nodeEntry.batteryV = battery_v;
+          if (battery_v !== undefined && battery_v !== null) nodeEntry.batteryV = battery_v;
+          if (rssi !== undefined) nodeEntry.rssi = rssi;
+          if (snr !== undefined) nodeEntry.snr = snr;
         }
         
         this.emit('node_status', {
           gateway_id: entry.deviceId,
           node_id,
-          status,
+          status: normalizedStatus,
           reported_state,
           valve_state,
           battery_v,
-          ts: new Date().toISOString()
+          rssi,
+          snr,
+          ts: nowIso
         });
         
         this._sendJson(ws, {
@@ -826,14 +875,28 @@ class DeviceWsManager extends EventEmitter {
           this.redisPub.del(`${REDIS_PRESENCE_PREFIX}${entry.deviceId}`).catch(() => {});
         }
         if (!entry.replaced) {
+          const ts = new Date().toISOString();
           this.emit('status', {
             deviceId: entry.deviceId,
             online: false,
             connectionId: entry.connectionId,
             closeCode: code,
             reason: reasonBuf ? reasonBuf.toString('utf8') : '',
-            ts: new Date().toISOString()
+            ts
           });
+          if (entry.deviceType === 'GATEWAY' && entry.nodes?.size > 0) {
+            for (const [nodeId, nodeInfo] of entry.nodes.entries()) {
+              if (String(nodeInfo?.status || '').toUpperCase() === 'ONLINE') {
+                nodeInfo.status = 'OFFLINE';
+                this.emit('node_status', {
+                  gateway_id: entry.deviceId,
+                  node_id: nodeId,
+                  status: 'OFFLINE',
+                  ts
+                });
+              }
+            }
+          }
         }
       }
     });
@@ -913,7 +976,26 @@ class DeviceWsManager extends EventEmitter {
   isDeviceOnline(deviceId) {
     if (!deviceId) return false;
     const entry = this.devices.get(deviceId);
-    return Boolean(entry && entry.ws && entry.ws.readyState === WebSocket.OPEN);
+    if (entry && entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+    const nodeMatch = this.isNodeUnderGateway(deviceId);
+    if (nodeMatch) {
+      const gwEntry = this.devices.get(nodeMatch.gatewayId);
+      const nodeInfo = nodeMatch.nodeInfo;
+      if (
+        gwEntry &&
+        gwEntry.ws &&
+        gwEntry.ws.readyState === WebSocket.OPEN &&
+        String(nodeInfo?.status || '').toUpperCase() === 'ONLINE'
+      ) {
+        const lastSeenMs = nodeInfo?.lastSeen ? Date.parse(nodeInfo.lastSeen) : 0;
+        if (!lastSeenMs || (Date.now() - lastSeenMs) <= 3 * 60 * 1000) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   async isDeviceReachableAsync(deviceId) {
@@ -987,6 +1069,7 @@ class DeviceWsManager extends EventEmitter {
         // Forward command to gateway with node targeting
         const forwardPayload = {
           ...commandPayload,
+          device_id: gwId,
           type: 'FORWARD_TO_NODE',
           target_node_id: deviceId,
           target_node_valve_id: nodeInfo.valveId,
@@ -995,25 +1078,7 @@ class DeviceWsManager extends EventEmitter {
         };
         
         if (this._sendLocalCommand(gwId, forwardPayload)) {
-          // Track pending command for ACK correlation
-          const pendingCmdId = forwardPayload.gateway_command_id;
-          entry.pendingCommands.set(pendingCmdId, {
-            nodeId: deviceId,
-            resolve: null,
-            reject: null,
-            timeout: setTimeout(() => {
-              entry.pendingCommands.delete(pendingCmdId);
-              this.emit('node_command_timeout', { gateway_id: gwId, node_id: deviceId, command_id: pendingCmdId });
-            }, 30000)
-          });
-          // Return a promise that resolves when node ACKs
-          return new Promise((resolve, reject) => {
-            const pending = entry.pendingCommands.get(pendingCmdId);
-            if (pending) {
-              pending.resolve = resolve;
-              pending.reject = reject;
-            }
-          });
+          return true;
         }
         return false;
       }
@@ -1068,14 +1133,16 @@ class DeviceWsManager extends EventEmitter {
     if (!entry || entry.deviceType !== 'GATEWAY' || entry.ws.readyState !== WebSocket.OPEN) return false;
     
     if (action === 'assign') {
+      const prev = entry.nodes.get(nodeId) || {};
       entry.nodes.set(nodeId, {
+        ...prev,
         deviceId: nodeId,
-        valveId: nodeInfo.valveId || null,
-        farmId: nodeInfo.farmId || null,
-        plotId: nodeInfo.plotId || null,
-        lastSeen: null,
-        status: 'OFFLINE',
-        reportedState: 'OFF'
+        valveId: nodeInfo.valveId || prev.valveId || null,
+        farmId: nodeInfo.farmId || prev.farmId || null,
+        plotId: nodeInfo.plotId || prev.plotId || null,
+        lastSeen: prev.lastSeen || null,
+        status: prev.status || 'OFFLINE',
+        reportedState: prev.reportedState || 'OFF'
       });
     } else if (action === 'unassign') {
       entry.nodes.delete(nodeId);
