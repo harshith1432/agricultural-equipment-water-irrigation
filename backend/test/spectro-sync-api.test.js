@@ -11,7 +11,9 @@
 
 import { app } from '../server.js';
 import http from 'http';
+import crypto from 'crypto';
 
+const TEST_ENTERPRISE_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 let server;
 const PORT = 5058; // Dedicated port for spectro test suite
 const BASE_URL = `http://localhost:${PORT}`;
@@ -61,7 +63,7 @@ function request(method, path, body = null, customHeaders = {}) {
 function authRequest(method, path, body = null, extraHeaders = {}) {
   return request(method, path, body, {
     'Authorization': 'Bearer superadmin-token',
-    'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+    'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
     ...extraHeaders
   });
 }
@@ -155,7 +157,7 @@ async function runTests() {
       name: "SECURITY PROBE - Valid X-API-Secret authenticates successfully",
       fn: async () => {
         const res = await request('GET', '/api/spectroscopy/scans', null, {
-          'X-API-Secret': 'agrispectra_enterprise_sec_2026_99x'
+          'X-API-Secret': TEST_ENTERPRISE_SECRET
         });
         assert(res.status === 200, `Expected 200, got ${res.status}`);
         assert(res.body.success === true, "Must authenticate with X-API-Secret");

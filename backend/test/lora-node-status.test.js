@@ -4,13 +4,14 @@ process.env.ENROLLMENT_KEY = process.env.ENROLLMENT_KEY || 'test_ws_enrollment_k
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import WebSocket from 'ws';
 
 import { app, attachWebSockets } from '../server.js';
 import { firestoreClient } from '../services/firestoreClient.js';
 import { deviceWsManager } from '../services/deviceWsManager.js';
 
-const API_SECRET = process.env.ENTERPRISE_API_SECRET || 'TEST_ONLY_agrispectra_enterprise_sec_2026_99x';
+const API_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 const ENROLLMENT_KEY = process.env.ENROLLMENT_KEY;
 
 function setupIsolatedMemoryDb() {

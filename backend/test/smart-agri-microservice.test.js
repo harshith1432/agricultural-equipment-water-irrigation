@@ -19,7 +19,9 @@
 
 import { app } from '../server.js';
 import http from 'http';
+import crypto from 'crypto';
 
+const TEST_ENTERPRISE_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 let server;
 const PORT = 5057;
 const BASE_URL = `http://localhost:${PORT}`;
@@ -34,7 +36,7 @@ function request(method, path, body = null, customHeaders = {}) {
       path: url.pathname + url.search,
       headers: {
         'Content-Type': 'application/json',
-        'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+        'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
         'Authorization': 'Bearer superadmin-token',
         ...customHeaders
       }

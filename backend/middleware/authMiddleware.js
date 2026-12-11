@@ -196,7 +196,9 @@ export async function authenticate(req, res, next) {
     const authHeader = req.headers['authorization'];
     const roleHeader = req.headers['x-user-role'];
     const farmIdHeader = req.headers['x-farm-id'];
-    const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || "agrispectra_enterprise_sec_2026_99x";
+    // Security audit: mirror resolveAuthenticatedUser() and fail closed when
+    // ENTERPRISE_API_SECRET is unset rather than trusting a hardcoded literal.
+    const enterpriseSecret = process.env.ENTERPRISE_API_SECRET || null;
     const apiSecret = process.env.API_SECRET || process.env.SPECTRO_API_SECRET || enterpriseSecret;
 
     // Explicit check for simulated unauthenticated test probe

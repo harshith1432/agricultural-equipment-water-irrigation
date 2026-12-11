@@ -21,6 +21,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import WebSocket from 'ws';
 
 import { app, attachWebSockets } from '../server.js';
@@ -30,7 +31,7 @@ import { deviceWsManager } from '../services/deviceWsManager.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const API_SECRET = process.env.ENTERPRISE_API_SECRET || 'agrispectra_enterprise_sec_2026_99x';
+const API_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 const ENROLLMENT_KEY = process.env.ENROLLMENT_KEY;
 
 function setupIsolatedMemoryDb() {

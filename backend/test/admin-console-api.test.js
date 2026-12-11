@@ -198,7 +198,7 @@ function createInMemoryFirestoreAdminDb() {
 
 const PORT = 5061;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
-const ADMIN_SECRET = process.env.ENTERPRISE_API_SECRET || 'agrispectra_enterprise_sec_2026_99x';
+const ADMIN_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 const ENROLLMENT_KEY = process.env.ENROLLMENT_KEY || 'agrispectra-esp32-fleet-enroll-2026';
 
 const ADMIN_HEADERS = {

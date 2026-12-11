@@ -12,6 +12,7 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -24,6 +25,8 @@ import { firestoreClient } from '../backend/services/firestoreClient.js';
 import { enterpriseStore } from '../backend/services/enterpriseStore.js';
 import { BackendSyncService } from '../src/firebase/backendSyncService.js';
 import { mockFirestore } from '../src/firebase/mockFirestore.js';
+
+const TEST_ENTERPRISE_SECRET = process.env.ENTERPRISE_API_SECRET || (process.env.ENTERPRISE_API_SECRET = `test_${crypto.randomBytes(16).toString('hex')}`);
 
 let totalTests = 0;
 let passedTests = 0;
@@ -109,7 +112,7 @@ async function runAudit() {
     // Test 3: Authenticated /api/admin/metrics returns 200
     const authMetrics = await request(testServer, '/api/admin/metrics', {
       headers: {
-        'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+        'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
         'Authorization': 'Bearer superadmin-token'
       }
     });
@@ -123,7 +126,7 @@ async function runAudit() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+        'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
         'Authorization': 'Bearer superadmin-token'
       },
       body: { action: 'OPEN', durationMinutes: 15, operator: 'usr_exec_001' }
@@ -136,7 +139,7 @@ async function runAudit() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+        'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
         'Authorization': 'Bearer superadmin-token'
       },
       body: { operatorId: 'usr_exec_001', reason: 'Automated CI/CD Resilience Test' }
@@ -147,7 +150,7 @@ async function runAudit() {
     // Test 6: Audit log captures actions
     const auditRes = await request(testServer, '/api/admin/audit-logs?limit=5', {
       headers: {
-        'X-Enterprise-Secret': 'agrispectra_enterprise_sec_2026_99x',
+        'X-Enterprise-Secret': TEST_ENTERPRISE_SECRET,
         'Authorization': 'Bearer superadmin-token'
       }
     });
