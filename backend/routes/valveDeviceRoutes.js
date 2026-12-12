@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import { firestoreClient } from '../services/firestoreClient.js';
 import { adminConsoleService } from '../services/adminConsoleService.js';
+import { authenticate, requireAdmin } from '../middleware/authMiddleware.js';
 import { deviceLimiter, standardApiLimiter } from '../middleware/rateLimiter.js';
 import {
   deviceWsManager,
@@ -349,11 +350,19 @@ router.post('/devices/telemetry', standardApiLimiter, deviceLimiter, async (req,
   }
 });
 
+function stripDeviceSecrets(device = {}) {
+  const { authToken, deviceTokenHash, device_token_hash, ...safe } = device;
+  return {
+    ...safe,
+    hasAuthToken: Boolean(deviceTokenHash || device_token_hash || authToken)
+  };
+}
+
 /**
  * GET /api/devices/gateways
  * List all gateway devices with their assigned nodes
  */
-router.get('/devices/gateways', standardApiLimiter, async (req, res) => {
+router.get('/devices/gateways', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
     const allDevices = await firestoreClient.getCollection('devices', {
       orderBy: { field: 'registeredAt', direction: 'DESCENDING' }
@@ -363,7 +372,7 @@ router.get('/devices/gateways', standardApiLimiter, async (req, res) => {
     const nodes = allDevices.filter(d => d.deviceType === 'NODE');
     
     const result = gateways.map(gw => ({
-      ...gw,
+      ...stripDeviceSecrets(gw),
       nodes: nodes.filter(n => n.gatewayId === gw.deviceId).map(n => ({
         deviceId: n.deviceId,
         status: n.status,
@@ -386,7 +395,7 @@ router.get('/devices/gateways', standardApiLimiter, async (req, res) => {
  * GET /api/devices/:gatewayId/nodes
  * List all nodes assigned to a specific gateway
  */
-router.get('/devices/:gatewayId/nodes', standardApiLimiter, async (req, res) => {
+router.get('/devices/:gatewayId/nodes', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
     const { gatewayId } = req.params;
     const gateway = await firestoreClient.getDoc(`devices/${gatewayId}`);
@@ -399,7 +408,7 @@ router.get('/devices/:gatewayId/nodes', standardApiLimiter, async (req, res) => 
       orderBy: { field: 'registeredAt', direction: 'DESCENDING' }
     });
     
-    return res.status(200).json({ ok: true, gatewayId, count: nodes.length, data: nodes });
+    return res.status(200).json({ ok: true, gatewayId, count: nodes.length, data: nodes.map(stripDeviceSecrets) });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -410,7 +419,7 @@ router.get('/devices/:gatewayId/nodes', standardApiLimiter, async (req, res) => 
  * Assign a node to a gateway (admin action)
  * Body: { nodeId: "NODE_123" }
  */
-router.post('/devices/:gatewayId/nodes/assign', standardApiLimiter, async (req, res) => {
+router.post('/devices/:gatewayId/nodes/assign', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
     const { gatewayId } = req.params;
     const { nodeId } = req.body || {};
@@ -469,7 +478,7 @@ router.post('/devices/:gatewayId/nodes/assign', standardApiLimiter, async (req, 
  * Unassign a node from its gateway
  * Body: { nodeId: "NODE_123" }
  */
-router.post('/devices/:gatewayId/nodes/unassign', standardApiLimiter, async (req, res) => {
+router.post('/devices/:gatewayId/nodes/unassign', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
     const { gatewayId } = req.params;
     const { nodeId } = req.body || {};
@@ -518,7 +527,7 @@ router.post('/devices/:gatewayId/nodes/unassign', standardApiLimiter, async (req
  * POST /api/devices/:deviceId/rotate-key
  * Rotate device token (admin action) - works for both GATEWAY and NODE
  */
-router.post('/devices/:deviceId/rotate-key', standardApiLimiter, async (req, res) => {
+router.post('/devices/:deviceId/rotate-key', standardApiLimiter, authenticate, requireAdmin, async (req, res) => {
   try {
     const { deviceId } = req.params;
     const device = await firestoreClient.getDoc(`devices/${deviceId}`);
