@@ -49,6 +49,7 @@ android/capacitor-cordova-android-plugins/
 *.png
 !public/icons/**
 !android/app/src/main/res/**
+!ios/App/App/Assets.xcassets/AppIcon.appiconset/**
 tests/qa_artifacts/
 
 # Firebase & Emulators
