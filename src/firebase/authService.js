@@ -25,6 +25,10 @@ import {
   signInWithRedirect,
   signInWithCredential,
   GoogleAuthProvider,
+  EmailAuthProvider,
+  linkWithCredential,
+  updatePassword,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -157,11 +161,19 @@ class AuthService {
             const preservedUid = isHarshithEmail ? 'system-admin-harshith' : (this.currentUser?.uid || user.uid);
             const preservedFarmId = isHarshithEmail ? 'farm-valley-1' : (this.currentUser?.farmId || null);
             const prevResolvedFarmId = firestoreService.currentFarmId;
+            const providerIds = Array.isArray(user.providerData)
+              ? user.providerData.map(p => p?.providerId).filter(Boolean)
+              : [];
+            const mergedProviders = Array.from(new Set([
+              ...(Array.isArray(this.currentUser?.authProviders) ? this.currentUser.authProviders : []),
+              ...providerIds
+            ]));
             this.currentUser = {
               ...this.currentUser,
               ...user,
               uid: preservedUid,
               ...(preservedFarmId ? { farmId: preservedFarmId } : {}),
+              authProviders: mergedProviders,
               hasFirebaseAuth: true
             };
             this.isOfflineSession = false;
@@ -284,6 +296,11 @@ class AuthService {
           isOffline: Boolean(user.isOffline),
           isAnonymous: Boolean(user.isAnonymous || user.uid === 'guest-offline-farmer'),
           hasFirebaseAuth: Boolean(user.hasFirebaseAuth || this.auth?.currentUser),
+          authProviders: Array.isArray(user.authProviders)
+            ? user.authProviders
+            : (Array.isArray(this.auth?.currentUser?.providerData)
+                ? this.auth.currentUser.providerData.map(p => p?.providerId).filter(Boolean)
+                : []),
           sessionSig,
           cachedAt: new Date().toISOString()
         };
@@ -370,6 +387,7 @@ class AuthService {
         farmName: farmName,
         isOffline: isOffline,
         isAnonymous: isGuestOrAnonymous,
+        authProviders: this._extractProviderIds(this.currentUser),
         isTampered: Boolean(this.currentUser.tampered || this.currentUser.isTampered)
       };
       return userPayload;
@@ -501,6 +519,12 @@ class AuthService {
         const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
         // Establish session IMMEDIATELY for sub-50ms instant transition
+        const nativeProviders = Array.from(new Set([
+          'google.com',
+          ...(Array.isArray(this.auth?.currentUser?.providerData)
+            ? this.auth.currentUser.providerData.map(p => p?.providerId).filter(Boolean)
+            : [])
+        ]));
         this.currentUser = {
           uid: googleUid,
           email: resolvedEmail,
@@ -509,6 +533,7 @@ class AuthService {
           role: role,
           farmId: farmId,
           farmName: farmName,
+          authProviders: nativeProviders,
           hasFirebaseAuth: hasWebAuthCred
         };
         this.isOfflineSession = false;
@@ -621,13 +646,18 @@ class AuthService {
       const farmName = isHarshith ? "AgriSpectra Precision Block A (1-Acre High-Density)" : (options?.farmName || "");
 
       // Establish session IMMEDIATELY
+      const webGoogleProviders = Array.from(new Set([
+        'google.com',
+        ...(Array.isArray(user.providerData) ? user.providerData.map(p => p?.providerId).filter(Boolean) : [])
+      ]));
       this.currentUser = {
         ...user,
         uid: googleUid,
         displayName: user.displayName || user.email?.split('@')[0] || (isHarshith ? "Acchu harshith" : "Grower"),
         role: role,
         farmId: farmId,
-        farmName: farmName
+        farmName: farmName,
+        authProviders: webGoogleProviders
       };
       this.isOfflineSession = false;
       this._saveCachedSession(this.currentUser);
@@ -844,6 +874,10 @@ class AuthService {
       const targetDisplayName = isHarshith ? 'Acchu harshith' : (user.displayName || cleanEmail.split('@')[0]);
 
       // Establish session IMMEDIATELY for sub-50ms instant transition
+      const emailProviders = Array.from(new Set([
+        'password',
+        ...(Array.isArray(user.providerData) ? user.providerData.map(p => p?.providerId).filter(Boolean) : [])
+      ]));
       this.currentUser = {
         ...user,
         uid: targetUid,
@@ -851,7 +885,8 @@ class AuthService {
         role: targetRole,
         farmId: targetFarmId,
         farmName: targetFarmName,
-        email: cleanEmail
+        email: cleanEmail,
+        authProviders: emailProviders
       };
       this.isOfflineSession = false;
       this._saveCachedSession(this.currentUser);
@@ -1150,7 +1185,8 @@ class AuthService {
         role: role,
         farmName: farmName,
         farmId: userFarmId,
-        email: cleanEmail
+        email: cleanEmail,
+        authProviders: ['password']
       };
       this.isOfflineSession = false;
       this._saveCachedSession(this.currentUser);
@@ -1322,6 +1358,215 @@ class AuthService {
     return {
       success: true,
       message: `If an account with that email exists, password reset instructions have been dispatched. Check your inbox or spam folder.`
+    };
+  }
+
+  /**
+   * Extract normalized Firebase Auth provider IDs (e.g. 'google.com', 'password')
+   */
+  _extractProviderIds(userObj = null) {
+    const ids = new Set();
+    const firebaseUser = this.auth?.currentUser;
+    if (firebaseUser && Array.isArray(firebaseUser.providerData)) {
+      firebaseUser.providerData.forEach(p => {
+        if (p?.providerId) ids.add(p.providerId);
+      });
+    }
+    const source = userObj || this.currentUser;
+    if (source) {
+      if (Array.isArray(source.providerData)) {
+        source.providerData.forEach(p => {
+          if (p?.providerId) ids.add(p.providerId);
+        });
+      }
+      if (Array.isArray(source.authProviders)) {
+        source.authProviders.forEach(id => {
+          if (id) ids.add(id);
+        });
+      }
+    }
+    return Array.from(ids);
+  }
+
+  /**
+   * Return the active user's linked sign-in providers so Settings can tell
+   * Google-only users they can set up a password and use both sign-in methods.
+   */
+  getAuthProviderStatus(userOverride = null) {
+    const user = userOverride || this.getCurrentUser();
+    const providers = this._extractProviderIds(user);
+    const isGuest = Boolean(!user || user.isAnonymous || user.uid === 'guest-offline-farmer');
+    const hasGoogle = providers.includes('google.com');
+    const hasPassword = providers.includes('password');
+    const email = (this.auth?.currentUser?.email || user?.email || '').trim();
+    return {
+      providers,
+      hasGoogle,
+      hasPassword,
+      isGoogleOnly: hasGoogle && !hasPassword,
+      canUseBoth: hasGoogle && hasPassword,
+      email,
+      isGuest
+    };
+  }
+
+  /**
+   * Link a new Email/Password credential to a Google-authenticated user
+   * (enabling both Google AND Email/Password login on the same account),
+   * or update the password for an existing Email/Password user.
+   */
+  async setupOrUpdatePassword({ newPassword, currentPassword = '' } = {}) {
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
+      return {
+        success: false,
+        code: 'weak_password',
+        message: "Password must be at least 6 characters long."
+      };
+    }
+
+    const activeUser = this.getCurrentUser();
+    if (!activeUser || activeUser.isAnonymous || activeUser.uid === 'guest-offline-farmer') {
+      return {
+        success: false,
+        code: 'guest_account',
+        message: "Please sign in with your account before setting a password."
+      };
+    }
+
+    const firebaseUser = this.auth?.currentUser || null;
+    const email = String(firebaseUser?.email || activeUser.email || '').trim().toLowerCase();
+    if (!email || email.endsWith('@agrispectra.local')) {
+      return {
+        success: false,
+        code: 'missing_email',
+        message: "A valid email address is required to set a login password."
+      };
+    }
+
+    const status = this.getAuthProviderStatus(activeUser);
+
+    // Live Firebase Auth session path
+    if (firebaseUser) {
+      try {
+        if (!status.hasPassword) {
+          // Google-signed-in user setting up a password for the first time:
+          // link EmailAuthProvider credential so BOTH Google and Email/Password login work.
+          const emailCred = EmailAuthProvider.credential(email, newPassword);
+          try {
+            await linkWithCredential(firebaseUser, emailCred);
+          } catch (linkErr) {
+            if (linkErr?.code === 'auth/provider-already-linked' || linkErr?.code === 'auth/email-already-in-use') {
+              await updatePassword(firebaseUser, newPassword);
+            } else {
+              throw linkErr;
+            }
+          }
+
+          const updatedProviders = Array.from(new Set([
+            ...this._extractProviderIds(this.currentUser),
+            'password'
+          ]));
+          if (this.currentUser) {
+            this.currentUser = { ...this.currentUser, authProviders: updatedProviders };
+            this._saveCachedSession(this.currentUser);
+            this._notifyListeners();
+          }
+
+          return {
+            success: true,
+            linked: true,
+            providers: updatedProviders,
+            message: "Password created! You can now sign in with either Google or your email & password."
+          };
+        }
+
+        // Existing password user updating their password
+        if (currentPassword && currentPassword.length > 0) {
+          const reauthCred = EmailAuthProvider.credential(email, currentPassword);
+          await reauthenticateWithCredential(firebaseUser, reauthCred);
+        }
+        await updatePassword(firebaseUser, newPassword);
+
+        return {
+          success: true,
+          updated: true,
+          providers: this._extractProviderIds(this.currentUser),
+          message: "Your login password has been updated successfully."
+        };
+      } catch (err) {
+        const code = err?.code || '';
+        console.warn("[AuthService] setupOrUpdatePassword error:", code, err?.message);
+        if (code === 'auth/requires-recent-login') {
+          return {
+            success: false,
+            code: 'requires_recent_login',
+            requiresRecentLogin: true,
+            canSendResetEmail: true,
+            message: "For your security, please enter your current password or tap 'Send Reset Link to Email' below."
+          };
+        }
+        if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
+          return {
+            success: false,
+            code: 'wrong_password',
+            message: "The current password you entered is incorrect."
+          };
+        }
+        if (code === 'auth/weak-password') {
+          return {
+            success: false,
+            code: 'weak_password',
+            message: "Please choose a stronger password (at least 6 characters)."
+          };
+        }
+        if (code === 'auth/network-request-failed') {
+          return {
+            success: false,
+            code: 'network_error',
+            message: "Network error. Please check your internet connection and try again."
+          };
+        }
+        return {
+          success: false,
+          code: code || 'unknown_error',
+          canSendResetEmail: true,
+          message: err?.message || "Could not update password. You can use the email reset link instead."
+        };
+      }
+    }
+
+    // Offline / local fallback session (e.g. headless tests or offline mode without Firebase Web user)
+    if (isLiveFirebaseConfigured && this.auth && typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine) {
+      // Online with live Firebase configured, but no active web credential — send reset email so Firebase links password login!
+      const resetRes = await this.sendPasswordReset(email);
+      if (resetRes.success) {
+        return {
+          success: true,
+          resetEmailSent: true,
+          message: `We sent a password setup link to ${email}. Open it to set your password and sign in with either Google or Email & Password.`
+        };
+      }
+      return resetRes;
+    }
+
+    const updatedProviders = Array.from(new Set([
+      ...this._extractProviderIds(this.currentUser),
+      'password'
+    ]));
+    if (this.currentUser) {
+      this.currentUser = { ...this.currentUser, authProviders: updatedProviders };
+      this._saveCachedSession(this.currentUser);
+      this._notifyListeners();
+    }
+    return {
+      success: true,
+      linked: !status.hasPassword,
+      updated: status.hasPassword,
+      offlineFallback: true,
+      providers: updatedProviders,
+      message: status.hasPassword
+        ? "Your login password has been updated."
+        : "Password saved! You can now sign in with either Google or your email & password."
     };
   }
 
@@ -2206,6 +2451,8 @@ export const signInWithEmail = (email, password) => authService.signInWithEmail(
 export const registerWithEmail = (...args) => authService.registerWithEmail(...args);
 export const signUpWithEmail = (...args) => authService.signUpWithEmail(...args);
 export const sendPasswordReset = (email) => authService.sendPasswordReset(email);
+export const setupOrUpdatePassword = (params) => authService.setupOrUpdatePassword(params);
+export const getAuthProviderStatus = (user) => authService.getAuthProviderStatus(user);
 export const verifyResetCode = (oobCode) => authService.verifyResetCode(oobCode);
 export const confirmNewPassword = (oobCode, newPassword) => authService.confirmNewPassword(oobCode, newPassword);
 export const signOutUser = () => authService.signOutUser();

@@ -42,7 +42,7 @@ import { Capacitor } from '@capacitor/core';
 class AgriSpectraApp {
   constructor() {
     this.appEl = document.getElementById('app');
-    this.currentTheme = localStorage.getItem('agrispectra_theme') || 'aero-field';
+    this.currentTheme = localStorage.getItem('agrispectra_theme') || 'creamy-agri';
 
     // Robust detection for native Android / iOS Capacitor container & mobile screens
     const isNative = (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform()) ||
@@ -838,9 +838,15 @@ class AgriSpectraApp {
 
   applyTheme(themeId) {
     const body = typeof document !== 'undefined' ? document.body : null;
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
     if (!body || !body.classList) return;
     body.classList.remove('theme-aero-field', 'theme-official-enterprise', 'theme-creamy-agri', 'theme-lush-emerald', 'theme-sunlight', 'theme-dark-soil', 'sunlight-mode');
     
+    const isDarkTheme = ['aero-field', 'sunlight', 'lush-emerald', 'dark-soil'].includes(themeId) || !['creamy-agri', 'official-enterprise'].includes(themeId);
+    if (root && root.classList) {
+      root.classList.toggle('dark', isDarkTheme);
+    }
+
     if (themeId === 'aero-field') {
       body.classList.add('theme-aero-field');
     } else if (themeId === 'sunlight') {

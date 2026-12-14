@@ -12,13 +12,9 @@
  *   8. Spanish [Español] (es)
  */
 
+import { EXTRA_TRANSLATIONS } from './i18nExtra.js';
+
 export const SUPPORTED_LOCALES = [
-  {
-    "code": "en",
-    "name": "English",
-    "native": "English",
-    "region": "Global / Agri Standard"
-  },
   {
     "code": "kn",
     "name": "Kannada",
@@ -26,16 +22,22 @@ export const SUPPORTED_LOCALES = [
     "region": "Karnataka, India"
   },
   {
-    "code": "hi",
-    "name": "Hindi",
-    "native": "हिन्दी",
-    "region": "North & Central India"
-  },
-  {
     "code": "te",
     "name": "Telugu",
     "native": "తెలుగు",
     "region": "Andhra & Telangana"
+  },
+  {
+    "code": "en",
+    "name": "English",
+    "native": "English",
+    "region": "Global / Agri Standard"
+  },
+  {
+    "code": "hi",
+    "name": "Hindi",
+    "native": "हिन्दी",
+    "region": "North & Central India"
   },
   {
     "code": "ta",
@@ -4427,6 +4429,13 @@ export const DICTIONARY = {
     "calibration_ready_badge": "Calibrado y Listo"
   }
 };
+
+// Merge supplemental translations into every supported dictionary locale
+Object.keys(EXTRA_TRANSLATIONS).forEach((locCode) => {
+  if (DICTIONARY[locCode]) {
+    Object.assign(DICTIONARY[locCode], EXTRA_TRANSLATIONS[locCode]);
+  }
+});
 
 let currentLocale = (typeof localStorage !== 'undefined' && localStorage.getItem('agrispectra_lang')) || 'en';
 const listeners = new Set();

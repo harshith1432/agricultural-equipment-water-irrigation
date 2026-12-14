@@ -98,8 +98,8 @@ export function createBottomNavBar({
               </div>
 
               <!-- Label -->
-              <span class="text-[8px] sm:text-[9px] font-bold tracking-tight mt-0.5 text-center leading-tight whitespace-nowrap overflow-hidden text-ellipsis w-full max-w-full px-0.5 block ${
-                isActive ? 'text-[#0E5431] font-bold dark:text-emerald-300' : 'text-slate-600 dark:text-slate-400 font-medium'
+              <span class="text-[10px] sm:text-[11px] font-bold tracking-tight mt-0.5 text-center leading-tight whitespace-nowrap overflow-hidden text-ellipsis w-full max-w-full px-0.5 block ${
+                isActive ? 'text-[#0E5431] font-extrabold dark:text-emerald-300' : 'text-slate-700 dark:text-slate-300 font-semibold'
               }">
                 ${label}
               </span>

@@ -95,37 +95,37 @@ export function registerUICompleteOptionsAuditTests() {
   // SUITE 1: ALL 7 TABS COMPLETE OPTION AUDIT
   // =========================================================================
 
-  describe('UI Option Audit - Tab 1: Home (Field Overview Dashboard)', () => {
-    it('renders all Dashboard modules and allows category module navigation and zone creation', async () => {
+  describe('UI Option Audit - Tab 1: Home (Simplified Temperature & Big Direct Controls)', () => {
+    it('renders ONLY temperature display and 6 big direct control buttons with zero clutter', async () => {
       let navigatedTab = null;
-      let selectedPlot = null;
-      let actuatedValveData = null;
-      let cropZoneManagerOpened = false;
 
       const dashboard = createFieldOverviewDashboard({
         plots: mockPlots,
         selectedPlotId: 'plot-1',
-        onSelectPlot: (pId) => { selectedPlot = pId; },
         onNavigateTab: (tab) => { navigatedTab = tab; },
-        onActuateValve: (data) => { actuatedValveData = data; },
-        onOpenCropZoneManager: () => { cropZoneManagerOpened = true; },
         telemetryMetrics: { mainlinePressureBar: 2.38, activeFlowLph: 480, consumedLitersToday: 1950 }
       });
 
       expect(Boolean(dashboard)).toBe(true);
       assertNoCorruptText(dashboard, 'Home / Dashboard');
 
-      // 1. Verify Customize Bento Button exists and has non-zero dimensions
-      const customizeBtn = dashboard.querySelector('#dash-customize-btn');
-      expect(Boolean(customizeBtn)).toBe(true);
-      expect(customizeBtn.getBoundingClientRect().width).toBeGreaterThan(0);
-      expect(customizeBtn.getBoundingClientRect().height).toBeGreaterThan(0);
+      // 1. Verify Temperature Hero Card & readout exist with non-zero dimensions
+      const tempCard = dashboard.querySelector('#home-temperature-card');
+      expect(Boolean(tempCard)).toBe(true);
+      const tempValue = dashboard.querySelector('#home-temp-value');
+      expect(Boolean(tempValue)).toBe(true);
+      expect(tempValue.textContent).toContain('°');
 
-      // 2. Click each category quick launcher module (soil, irrigation, spectroscopy, synergy)
+      // 2. Verify GPS refresh button works cleanly
+      const gpsBtn = dashboard.querySelector('#btn-refresh-gps');
+      expect(Boolean(gpsBtn)).toBe(true);
+      expect(gpsBtn.getBoundingClientRect().width).toBeGreaterThan(0);
+
+      // 3. Verify all 6 direct control big buttons (irrigation, soil, spectroscopy, environment, synergy, settings)
       const catButtons = dashboard.querySelectorAll('.cat-module-btn');
-      expect(catButtons.length).toBe(4);
+      expect(catButtons.length).toBe(6);
 
-      const expectedTabs = ['soil', 'irrigation', 'spectroscopy', 'synergy'];
+      const expectedTabs = ['irrigation', 'soil', 'spectroscopy', 'environment', 'synergy', 'settings'];
       catButtons.forEach((btn) => {
         const targetTab = btn.getAttribute('data-target-tab');
         expect(expectedTabs).toContain(targetTab);
@@ -133,23 +133,9 @@ export function registerUICompleteOptionsAuditTests() {
         expect(navigatedTab).toBe(targetTab);
       });
 
-      // 3. Click field zone card to select plot
-      const zoneCards = dashboard.querySelectorAll('.field-zone-card');
-      expect(zoneCards.length).toBeGreaterThan(0);
-      zoneCards[0].click();
-      expect(selectedPlot).toBe('plot-1');
-
-      // 4. Click quick valve actuate button
-      const quickValveBtn = dashboard.querySelector('.quick-valve-btn');
-      expect(Boolean(quickValveBtn)).toBe(true);
-      await quickValveBtn.click();
-      expect(Boolean(actuatedValveData)).toBe(true);
-
-      // 5. Click Add Zone button to open CropZoneManagerModal
-      const addZoneBtn = dashboard.querySelector('#btn-overview-manage-zones');
-      expect(Boolean(addZoneBtn)).toBe(true);
-      addZoneBtn.click();
-      expect(cropZoneManagerOpened).toBe(true);
+      // 4. Verify removed clutter (no Customize Bento or dense zone list on Home)
+      expect(dashboard.querySelector('#dash-customize-btn')).toBe(null);
+      expect(dashboard.querySelectorAll('.field-zone-card').length).toBe(0);
     });
   });
 
@@ -490,6 +476,54 @@ export function registerUICompleteOptionsAuditTests() {
       expect(Boolean(logoutBtn)).toBe(true);
       await logoutBtn.click();
       expect(loggedOut).toBe(true);
+    });
+
+    it('lets Google-authenticated users set up a login password in Settings so both login methods work, and highlights Kannada, Telugu, English', async () => {
+      const prevUser = authService.currentUser;
+      try {
+        authService.currentUser = {
+          uid: 'google-farmer-123',
+          displayName: 'Ramesh',
+          email: 'ramesh.farmer@gmail.com',
+          role: 'Farmer',
+          farmId: 'farm_google_farmer_123',
+          farmName: 'Green Acre',
+          authProviders: ['google.com'],
+          isOffline: true
+        };
+
+        const settingsView = createSettingsView({
+          currentUser: authService.getCurrentUser(),
+          currentTheme: 'creamy-agri'
+        });
+
+        // 1. Featured language quick pills in Kannada, Telugu, English order
+        const quickLangs = Array.from(settingsView.querySelectorAll('.settings-quick-lang-btn')).map(b => b.getAttribute('data-quick-lang'));
+        expect(quickLangs.join(',')).toBe('kn,te,en');
+
+        // 2. Password security section present for Google-only user
+        expect(Boolean(settingsView.querySelector('#password-security-section'))).toBe(true);
+        expect(settingsView.querySelector('#settings-current-password-input')).toBe(null);
+
+        const newPwdInput = settingsView.querySelector('#settings-new-password-input');
+        const confirmPwdInput = settingsView.querySelector('#settings-confirm-password-input');
+        const savePwdBtn = settingsView.querySelector('#btn-save-password');
+        const resetEmailBtn = settingsView.querySelector('#btn-send-reset-email');
+        expect(Boolean(newPwdInput && confirmPwdInput && savePwdBtn && resetEmailBtn)).toBe(true);
+
+        // 3. Set password for Google-only user
+        newPwdInput.value = 'farmPass2026';
+        confirmPwdInput.value = 'farmPass2026';
+        await savePwdBtn.click();
+
+        const statusAfter = authService.getAuthProviderStatus();
+        expect(statusAfter.hasGoogle).toBe(true);
+        expect(statusAfter.hasPassword).toBe(true);
+        expect(statusAfter.canUseBoth).toBe(true);
+      } finally {
+        authService.currentUser = prevUser;
+        setLocale('en');
+      }
     });
   });
 

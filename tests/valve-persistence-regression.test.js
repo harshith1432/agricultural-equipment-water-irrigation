@@ -180,8 +180,8 @@ export function registerValvePersistenceRegressionTests() {
         telemetryMetrics: { mainlinePressureBar: 0, activeFlowLph: 0, consumedLitersToday: 0 }
       });
       const overviewText = overview.textContent;
-      expect(overviewText.includes('Citrus Block A Valve')).toBe(true);
-      expect(overviewText.includes('Valve G4')).toBe(true);
+      expect(Boolean(overview.querySelector('#home-temperature-card'))).toBe(true);
+      expect(Boolean(overview.querySelector('#home-direct-controls'))).toBe(true);
       expect(overviewText.includes('null')).toBe(false);
       expect(overviewText.includes('Potato Crop')).toBe(false);
       expect(overviewText.includes('VALVE ON')).toBe(false);

@@ -1160,7 +1160,7 @@ export function createSpectroscopyAnalysisView({
               title="View every scan on this phone in a spreadsheet-style table"
             >
               <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
-              <span>View All</span>
+              <span>${t('spectro_view_all', 'View All')}</span>
             </button>
             <button
               type="button"
@@ -1169,7 +1169,7 @@ export function createSpectroscopyAnalysisView({
               title="Download every scan on this phone as a spreadsheet (CSV)"
             >
               <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>Export CSV</span>
+              <span>${t('export_csv', 'Export CSV')}</span>
             </button>
             <button
               type="button"
@@ -1179,10 +1179,10 @@ export function createSpectroscopyAnalysisView({
             >
               ${isSyncing ? `
                 <svg class="animate-spin w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
-                <span>Syncing...</span>
+                <span>${t('spectro_syncing', 'Syncing...')}</span>
               ` : `
                 <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
-                <span>Sync</span>
+                <span>${t('spectro_sync', 'Sync')}</span>
               `}
             </button>
           </div>
@@ -1209,10 +1209,10 @@ export function createSpectroscopyAnalysisView({
                 1
               </div>
               <div>
-                <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Step 1: Bluetooth Spectroscope Connection</span>
+                <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  <span>${t('spectro_step1_title', 'Step 1: Bluetooth Spectroscope Connection')}</span>
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isBleConnected ? 'bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788]' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}">
-                    ${isBleConnected ? 'Connected' : 'Disconnected'}
+                    ${isBleConnected ? t('status_connected', 'Connected') : t('status_disconnected', 'Disconnected')}
                   </span>
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
@@ -1235,7 +1235,7 @@ export function createSpectroscopyAnalysisView({
               class="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-[#1b4332] hover:bg-[#2d6a4f] active:scale-[0.99] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-md shadow-[#1b4332]/20"
             >
               <svg class="w-4 h-4 text-[#52b788]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="7 7 17 17 12 22 12 2 17 7 7 17"/></svg>
-              <span>Scan & Connect Bluetooth Spectroscope</span>
+              <span>${t('spectro_btn_scan_connect', 'Scan & Connect Bluetooth Spectroscope')}</span>
             </button>
           ` : `
             <div class="flex items-center justify-between p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/20 flex-wrap gap-2">
@@ -1277,12 +1277,12 @@ export function createSpectroscopyAnalysisView({
                 2
               </div>
               <div>
-                <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Step 2: Specimen Setup & Scan Preparation</span>
-                  ${isSpecimenArmed ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788] border border-emerald-500/30">✓ Spectroscope Armed</span>` : ''}
+                <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  <span>${t('spectro_step2_title', 'Step 2: Specimen Setup & Scan Preparation')}</span>
+                  ${isSpecimenArmed ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-[#1b4332] dark:bg-emerald-950/60 dark:text-[#52b788] border border-emerald-500/30">✓ ${t('spectro_armed', 'Spectroscope Armed')}</span>` : ''}
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
-                  Fill all at once, auto-increment leaf spots, and batch upload to sensor
+                  ${t('spectro_step2_desc', 'Fill all at once, auto-increment leaf spots, and batch upload to sensor')}
                 </p>
               </div>
             </div>
@@ -1308,7 +1308,7 @@ export function createSpectroscopyAnalysisView({
               class="flex-1 py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${setupMode === 'auto' ? 'bg-[#1b4332] text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
             >
               <svg class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-              <span>Automatically Fill</span>
+              <span>${t('spectro_auto_fill', 'Automatically Fill')}</span>
             </button>
             <button
               type="button"
@@ -1316,7 +1316,7 @@ export function createSpectroscopyAnalysisView({
               class="flex-1 py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${setupMode === 'manual' ? 'bg-[#1b4332] text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
             >
               <svg class="w-3.5 h-3.5 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              <span>Manually Fill</span>
+              <span>${t('spectro_manual_fill', 'Manually Fill')}</span>
             </button>
           </div>
 
@@ -1529,10 +1529,10 @@ export function createSpectroscopyAnalysisView({
               </div>
               <div>
                 <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Step 3: Cover the clip (Dark Baseline)
+                  ${t('spectro_step3_title', 'Step 3: Cover the clip (Dark Baseline)')}
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
-                  Snap the leaf clip shut with no light inside, then tap the button below.
+                  ${t('spectro_step3_desc', 'Snap the leaf clip shut with no light inside, then tap the button below.')}
                 </p>
               </div>
             </div>
@@ -1551,7 +1551,7 @@ export function createSpectroscopyAnalysisView({
             ${isCalibratingDark ? `
               <svg class="animate-spin w-4 h-4 text-emerald-400" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
             ` : icon('shieldCheck', 'w-4 h-4')}
-            <span>${isCalibratingDark ? 'Measuring Dark Baseline...' : (isDarkDone ? 'Re-scan Dark Baseline' : 'Scan Dark Baseline')}</span>
+            <span>${isCalibratingDark ? t('spectro_measuring_dark', 'Measuring Dark Baseline...') : (isDarkDone ? t('spectro_rescan_dark', 'Re-scan Dark Baseline') : t('spectro_scan_dark', 'Scan Dark Baseline'))}</span>
           </button>
         </div>
 
@@ -1564,10 +1564,10 @@ export function createSpectroscopyAnalysisView({
               </div>
               <div>
                 <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Step 4: Insert the white disc
+                  ${t('spectro_step4_title', 'Step 4: Insert the white disc')}
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
-                  Put the white reference disc in the clip, then tap the button below.
+                  ${t('spectro_step4_desc', 'Put the white reference disc in the clip, then tap the button below.')}
                 </p>
               </div>
             </div>
@@ -1586,7 +1586,7 @@ export function createSpectroscopyAnalysisView({
             ${isCalibratingWhite ? `
               <svg class="animate-spin w-4 h-4 text-slate-950" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
             ` : icon('sun', 'w-4 h-4')}
-            <span>${isCalibratingWhite ? 'Lamp Warming & Normalizing 100%...' : (isWhiteDone ? 'Re-scan White Reference' : 'Scan White Reference')}</span>
+            <span>${isCalibratingWhite ? t('spectro_measuring_white', 'Lamp Warming & Normalizing 100%...') : (isWhiteDone ? t('spectro_rescan_white', 'Re-scan White Reference') : t('spectro_scan_white', 'Scan White Reference'))}</span>
           </button>
         </div>
 
@@ -1599,10 +1599,10 @@ export function createSpectroscopyAnalysisView({
               </div>
               <div>
                 <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Step 5: Clamp the leaf <span id="step-5-leaf-spot-label">(${escapeHtml(specimenData.leafSpot || 'Leaf 1')})</span>
+                  ${t('spectro_step5_title', 'Step 5: Clamp the leaf')} <span id="step-5-leaf-spot-label">(${escapeHtml(specimenData.leafSpot || 'Leaf 1')})</span>
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
-                  Clip the leaf securely, then tap Scan Plant Leaf.
+                  ${t('spectro_step5_desc', 'Clip the leaf securely, then tap Scan Plant Leaf.')}
                 </p>
               </div>
             </div>
@@ -1621,7 +1621,7 @@ export function createSpectroscopyAnalysisView({
             ${isScanningLeaf ? `
               <svg class="animate-spin w-4 h-4 text-[#52b788]" viewBox="0 0 24 24" fill="none"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path></svg>
             ` : `<svg class="w-4 h-4 text-[#52b788]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"/></svg>`}
-            <span>${isScanningLeaf ? 'Illuminating & Capturing VIS-NIR Reflectance...' : 'Scan Plant Leaf'}</span>
+            <span>${isScanningLeaf ? t('spectro_scanning_leaf', 'Illuminating & Capturing VIS-NIR Reflectance...') : t('btn_start_leaf_scan', 'Scan Plant Leaf')}</span>
           </button>
         </div>
 
@@ -1634,10 +1634,10 @@ export function createSpectroscopyAnalysisView({
               </div>
               <div>
                 <h3 class="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  Step 6: Complete Spectral Results & Agronomic Decision Analysis
+                  ${t('spectro_step6_title', 'Step 6: Complete Spectral Results & Agronomic Decision Analysis')}
                 </h3>
                 <p class="text-[10px] sm:text-[11px] text-slate-500">
-                  76-Band VIS-NIR spectral curve & 5 precision agronomic decisions
+                  ${t('spectro_step6_desc', '76-Band VIS-NIR spectral curve & 5 precision agronomic decisions')}
                 </p>
               </div>
             </div>
@@ -1731,7 +1731,7 @@ export function createSpectroscopyAnalysisView({
                    language recommendation below, not the raw remote-sensing formula) -->
               <div class="space-y-2.5 pt-2">
                 <h4 class="text-xs font-black uppercase tracking-wider text-slate-500 px-1">
-                  What this scan means
+                  ${t('spectro_what_scan_means', 'What this scan means')}
                 </h4>
 
                 <!-- Decision 1: Crop Vitality Score -->
@@ -1819,7 +1819,7 @@ export function createSpectroscopyAnalysisView({
                     </div>
                     <div>
                       <div class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                        <span>Disease Alert</span>
+                        <span>${t('decision_disease', 'Disease Alert')}</span>
                       </div>
                       <div class="text-[11px] text-slate-500 mt-0.5">
                         ${isLeafScanDone 
@@ -1873,7 +1873,7 @@ export function createSpectroscopyAnalysisView({
               class="w-full sm:flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
             >
               ${icon('refresh', 'w-4 h-4')}
-              <span>Scan Another Spot / Leaf</span>
+              <span>${t('spectro_scan_another', 'Scan Another Spot / Leaf')}</span>
             </button>
             <button 
               type="button" 
@@ -1881,7 +1881,7 @@ export function createSpectroscopyAnalysisView({
               class="w-full sm:flex-1 min-h-[44px] py-3 px-4 rounded-2xl ${isLeafScanDone ? 'bg-[#1b4332] hover:bg-[#2d6a4f] text-white shadow-md shadow-[#1b4332]/20 cursor-pointer' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'} font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-[0.99]"
             >
               ${icon('check', 'w-4 h-4')}
-              <span>${saveRecordStatus || 'Save Scan to Field Records'}</span>
+              <span>${saveRecordStatus || t('spectro_save_record', 'Save Scan to Field Records')}</span>
             </button>
           </div>
         </div>

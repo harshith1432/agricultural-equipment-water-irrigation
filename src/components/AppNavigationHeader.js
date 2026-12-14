@@ -35,7 +35,7 @@ export function createAppNavigationHeader({
   // without this the greeting/avatar/menu row rendered right under the
   // status bar and was almost entirely hidden behind it. Resolves to 0 on
   // Android/web, so it's a no-op there.
-  header.className = "w-full bg-[#0E5431] text-white select-none z-50 shadow-md pt-[env(safe-area-inset-top)]";
+  header.className = "dark-surface w-full bg-[#0E5431] text-white select-none z-50 shadow-md pt-[env(safe-area-inset-top)]";
   if (typeof header.setAttribute === 'function') {
     header.setAttribute('style', 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transform: none !important; filter: none !important;');
   }
@@ -105,14 +105,14 @@ export function createAppNavigationHeader({
           </div>
           <div class="flex flex-col min-w-0 flex-1">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-xs sm:text-sm font-bold text-white tracking-tight leading-snug">
+              <span class="text-sm font-extrabold text-white tracking-tight leading-snug">
                 ${timeGreeting}, ${cleanDisplayName}
               </span>
-              <span class="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 whitespace-nowrap">
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-400/20 text-emerald-100 border border-emerald-300/40 whitespace-nowrap">
                 ${userRole}
               </span>
             </div>
-            <span class="text-[11px] font-medium text-emerald-200/90 tracking-wide mt-0.5 block">
+            <span class="text-xs font-medium text-emerald-100 tracking-wide mt-0.5 block">
               ${getFormattedDate()}
             </span>
           </div>
@@ -175,12 +175,12 @@ export function createAppNavigationHeader({
                     ${avatarInitial}
                   </div>
                   <div>
-                    <div class="text-xs font-bold text-slate-900">${cleanDisplayName}</div>
-                    <div class="text-[10px] text-slate-500">${activeUser?.email || 'offline.guest@agrispectra.local'}</div>
-                    <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">${activeUser?.farmName || t('farm_not_set', 'My Farm')} • ${activePlots.length} ${t('active_zones', 'Active Zones')}</div>
+                    <div class="text-sm font-bold text-slate-900">${cleanDisplayName}</div>
+                    <div class="text-xs text-slate-600">${activeUser?.email || 'offline.guest@agrispectra.local'}</div>
+                    <div class="text-xs font-semibold text-emerald-800 mt-0.5">${activeUser?.farmName || t('farm_not_set', 'My Farm')} • ${activePlots.length} ${t('active_zones', 'Active Zones')}</div>
                   </div>
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
                   ${userRole}
                 </span>
               </div>
@@ -217,8 +217,8 @@ export function createAppNavigationHeader({
                     }"
                   >
                     <div class="flex flex-col">
-                      <span class="text-xs font-semibold">${l.native}</span>
-                      <span class="text-[9px] ${l.code === locale ? 'text-emerald-700/70' : 'text-slate-400'}">${l.name}</span>
+                      <span class="text-sm font-bold">${l.native}</span>
+                      <span class="text-[11px] ${l.code === locale ? 'text-emerald-800' : 'text-slate-600'}">${l.name}</span>
                     </div>
                     ${l.code === locale ? icon('check', 'w-3.5 h-3.5 text-[#0E5431] flex-shrink-0') : ''}
                   </button>
@@ -227,70 +227,69 @@ export function createAppNavigationHeader({
             </div>
 
             <!-- Section 4: Hardware Diagnostics & Tools List -->
-            <div class="space-y-1.5 pt-1 border-t border-slate-200/80">
-              <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-bold">Farm Management & Diagnostics</span>
+            <div class="space-y-2 pt-1 border-t border-slate-200/80">
+              <span class="text-xs uppercase tracking-wider text-slate-700 font-extrabold">${t('menu_tools_section', 'Farm Tools & Devices')}</span>
               
-              <div class="space-y-1.5">
+              <div class="space-y-2">
                 <!-- Bluetooth Spectroscope In-App Scanner -->
                 <button 
                   type="button" 
                   id="menu-btn-ble-scanner"
-                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200/80 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
+                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
                 >
-                  <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-9 h-9 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
                       ${icon('bluetooth', 'w-4 h-4')}
                     </div>
-                    <div>
-                      <div class="font-bold text-slate-800 flex items-center gap-1.5">
-                        <span>${t('menu_ble_spectroscope', 'Bluetooth Spectroscope (BlueNRG)')}</span>
-                        <span class="px-1.5 py-0.5 rounded text-[8px] font-mono ${leafClipDevice.isConnected ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'} font-bold">
-                          ${leafClipDevice.isConnected ? 'CONNECTED' : 'DISCONNECTED'}
+                    <div class="min-w-0">
+                      <div class="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>${t('menu_ble_spectroscope', 'Bluetooth Leaf Scanner')}</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] ${leafClipDevice.isConnected ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-800'} font-bold">
+                          ${leafClipDevice.isConnected ? t('status_connected', 'Connected') : t('status_disconnected', 'Disconnected')}
                         </span>
                       </div>
-                      <div class="text-[10px] text-slate-500">${t('menu_ble_spectroscope_sub', 'In-App Direct Scan for BlueNRG_Chat')}</div>
+                      <div class="text-[11px] text-slate-600 mt-0.5">${t('menu_ble_spectroscope_sub', 'Connect handheld leaf scanner via Bluetooth')}</div>
                     </div>
                   </div>
-                  ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
+                  ${icon('chevronRight', 'w-4 h-4 text-slate-500 shrink-0')}
                 </button>
 
                 <!-- Crops & Field Zones Manager -->
                 <button 
                   type="button" 
                   id="menu-btn-crop-zone-manager"
-                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200/80 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
+                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
                 >
-                  <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-9 h-9 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
                       ${icon('sprout', 'w-4 h-4')}
                     </div>
-                    <div>
-                      <div class="font-bold text-slate-800 flex items-center gap-1.5">
+                    <div class="min-w-0">
+                      <div class="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                         <span>${t('menu_crop_zone_manager', 'Crops & Field Zones Manager')}</span>
-                        <span class="px-1.5 py-0.2 rounded text-[8px] font-mono bg-emerald-600 text-white font-bold">DB</span>
                       </div>
-                      <div class="text-[10px] text-slate-500">${t('menu_crop_zone_manager_sub', 'Live database plots & crop catalog')}</div>
+                      <div class="text-[11px] text-slate-600 mt-0.5">${t('menu_crop_zone_manager_sub', 'Manage your plots & crop list')}</div>
                     </div>
                   </div>
-                  ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
+                  ${icon('chevronRight', 'w-4 h-4 text-slate-500 shrink-0')}
                 </button>
 
                 <!-- Sensor Calibration Wizard -->
                 <button 
                   type="button" 
                   id="menu-btn-calibration"
-                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200/80 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
+                  class="w-full bg-white hover:bg-emerald-50/60 border border-slate-200 rounded-xl p-3 shadow-sm text-left flex items-center justify-between text-xs transition cursor-pointer"
                 >
-                  <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-9 h-9 rounded-lg bg-emerald-50 text-[#0E5431] flex items-center justify-center shrink-0">
                       ${icon('microscope', 'w-4 h-4')}
                     </div>
-                    <div>
-                      <div class="font-bold text-slate-800">${t('menu_calibration')}</div>
-                      <div class="text-[10px] text-slate-500">${t('menu_calibration_sub', 'White PTFE & Dark zeroing')}</div>
+                    <div class="min-w-0">
+                      <div class="font-bold text-slate-900">${t('menu_calibration')}</div>
+                      <div class="text-[11px] text-slate-600 mt-0.5">${t('menu_calibration_sub', 'White PTFE & Dark zeroing')}</div>
                     </div>
                   </div>
-                  ${icon('chevronRight', 'w-3.5 h-3.5 text-slate-400')}
+                  ${icon('chevronRight', 'w-4 h-4 text-slate-500 shrink-0')}
                 </button>
 
               </div>
@@ -419,7 +418,7 @@ export function createAppNavigationHeader({
     // Drawer Log Out Button
     const drawerLogoutBtn = header.querySelector('#drawer-logout-btn');
     drawerLogoutBtn?.addEventListener('click', () => {
-      if (window.confirm("Are you sure you want to log out of this field terminal?")) {
+      if (window.confirm(t('settings_logout_confirm', 'Are you sure you want to log out?'))) {
         isMoreMenuOpen = false;
         moreMenuModal?.classList.add('hidden');
         if (onSignOut) {

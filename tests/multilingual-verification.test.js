@@ -133,17 +133,17 @@ export function registerMultilingualVerificationTests() {
           expect(dock.element.innerHTML).toContain(t('nav_soil_climate'));
           expect(dock.element.innerHTML).toContain(t('nav_ai'));
 
-          // 3. FieldOverviewDashboard
+          // 3. FieldOverviewDashboard (Simplified Farmer-First Home: Temperature + Direct Controls)
           const dashboard = createFieldOverviewDashboard({
             plots: Object.values(mockFirestore.data.plots),
             selectedPlotId: 'plot-1'
           });
           expect(dashboard).toBeDefined();
           const dashHtml = dashboard.innerHTML;
-          expect(dashHtml).toContain(t('live_parcel'));
-          expect(dashHtml).toContain(t('core_precision_modules'));
-          expect(dashHtml).toContain(t('humidity'));
-          expect(dashHtml).toContain(t('pressure'));
+          expect(dashHtml).toContain(t('home_temperature_label'));
+          expect(dashHtml).toContain(t('home_direct_controls'));
+          expect(dashHtml).toContain(t('home_ctrl_water'));
+          expect(dashHtml).toContain(t('home_ctrl_soil'));
 
           // 4. IrrigationManagementView
           const irrigation = createIrrigationManagementView({
@@ -197,14 +197,16 @@ export function registerMultilingualVerificationTests() {
           expect(aiHtml).toContain(t('ai_title'));
           expect(aiHtml).toContain(t('autonomous_recommendations'));
 
-          // 9. SettingsView
+          // 9. SettingsView (incl. Login & Password section)
           const settings = createSettingsView({
-            currentUser: { displayName: 'Carlos Mendoza', role: 'Farm Owner' }
+            currentUser: { displayName: 'Carlos Mendoza', role: 'Farm Owner', authProviders: ['google.com'] }
           });
           expect(settings).toBeDefined();
           const setHtml = settings.innerHTML;
           expect(setHtml).toContain(t('menu_profile'));
           expect(setHtml).toContain(t('save_changes'));
+          expect(setHtml).toContain(t('settings_password_title'));
+          expect(setHtml).toContain(t('settings_btn_setup_pwd'));
 
           // 10. UsageAnalyticsView
           const usage = createUsageAnalyticsView({
@@ -227,6 +229,9 @@ export function registerMultilingualVerificationTests() {
           expect(modHtml).toContain(t('manage_zones_and_crops'));
           expect(modHtml).toContain(t('field_zones_tab'));
           expect(modHtml).toContain(t('crop_catalog_tab'));
+
+          // Restore English after each locale assertion so later suites always start in 'en'
+          setLocale('en');
         });
       });
     });

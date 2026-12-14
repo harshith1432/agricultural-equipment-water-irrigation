@@ -1,18 +1,16 @@
 /**
  * SettingsView Component
- * Comprehensive Farm Configuration, Profile Management & Field Preferences
- * Covers:
- *   1. Profile Details & Active Role (Farm Owner / Agronomist / Field Tech)
- *   2. Location On/Off Toggle
- *   3. Hydraulic Pipe Burst Safety (Minimum open valves interlock)
- *   4. Offline Cache Flush (Local telemetry buffer reset with safeguard)
- *   5. Audio Language Selector (Voice Readout TTS & UI Localization)
- *   6. Replay Onboarding Guide
+ * Clean, well-aligned, farmer-friendly Settings screen:
+ *   1. Farmer Profile Header Card
+ *   2. Profile Details Editor (Name, Grower ID, Email, Farm Name)
+ *   3. Login & Password Security (Set password for Google Auth users so both Google & Email/Password login work, Change Password, Send Password Reset Email)
+ *   4. Language Selection (Highlighted Kannada, Telugu, English quick pills + all languages dropdown)
+ *   5. Location & Pipe Burst Safety
+ *   6. Guide & Offline Cache
  *   7. Log Out
  */
 import { icon } from '../utils/icons.js';
 import { authService } from '../firebase/authService.js';
-import { firestoreService } from '../firebase/firestoreService.js';
 import { t, onLocaleChange, getLocale, setLocale, SUPPORTED_LOCALES } from '../utils/i18n.js';
 import { setOnboardingCompleted } from './OnboardingCarousel.js';
 import { irrigationControllerAdapter } from '../hardware/irrigationControllerAdapter.js';
@@ -29,7 +27,7 @@ export function createSettingsView({
   onOpenCalibration
 }) {
   const container = document.createElement('div');
-  container.className = "settings-view w-full space-y-4 pb-36 sm:pb-40 text-slate-800 dark:text-slate-100 select-none overflow-x-hidden";
+  container.className = "settings-view w-full space-y-4 pb-36 sm:pb-40 text-slate-900 dark:text-slate-100 select-none overflow-x-hidden";
 
   // Persistent settings state
   let activeUser = currentUser;
@@ -39,6 +37,15 @@ export function createSettingsView({
   let isUpdatingGPS = false;
   let isSavingProfile = false;
   let hasAutoSyncedOnView = false;
+
+  // Password setup / reset state
+  let isSavingPassword = false;
+  let isSendingReset = false;
+  let showPasswords = false;
+  let passwordFeedback = null; // { type: 'success' | 'error' | 'warning', message: string }
+  let currentPasswordDraft = '';
+  let newPasswordDraft = '';
+  let confirmPasswordDraft = '';
 
   function saveMinOpenValves(count) {
     const val = irrigationControllerAdapter.setMinOpenValves(count);
@@ -65,9 +72,9 @@ export function createSettingsView({
     const prevScroll = scrollParent ? scrollParent.scrollTop : 0;
 
     const user = activeUser || authService.getCurrentUser() || {
-      displayName: "Grower",
+      displayName: t('grower', 'Grower'),
       email: "grower@agrispectra.io",
-      role: "Farm Owner",
+      role: t('role_farmer_label', 'Farmer'),
       isOffline: false
     };
     activeUser = user;
@@ -76,6 +83,14 @@ export function createSettingsView({
     const location = locationService.getLocation();
     const isGPS = locationService.isGPSVerified();
     const isLocationOn = (location.permissionState === 'granted' || isGPS) && !getLocationOptOut();
+
+    const providerStatus = typeof authService.getAuthProviderStatus === 'function'
+      ? authService.getAuthProviderStatus(user)
+      : { hasGoogle: false, hasPassword: false, isGoogleOnly: false, canUseBoth: false, email: user.email || '', isGuest: Boolean(user.isAnonymous) };
+
+    const isGoogleOnly = providerStatus.isGoogleOnly || (!providerStatus.hasPassword && providerStatus.hasGoogle);
+    const hasPassword = providerStatus.hasPassword;
+    const canUseBoth = providerStatus.hasGoogle && providerStatus.hasPassword;
 
     // Auto-sync user profile to Cloud Database seamlessly upon viewing
     if (user && user.email && !user.isAnonymous && user.uid !== 'guest-offline-farmer' && !hasAutoSyncedOnView) {
@@ -87,194 +102,82 @@ export function createSettingsView({
       }).catch(() => {});
     }
 
+    const featuredLocaleCodes = ['kn', 'te', 'en'];
+    const featuredLocales = featuredLocaleCodes
+      .map(code => SUPPORTED_LOCALES.find(l => l.code === code))
+      .filter(Boolean);
+
     container.innerHTML = `
-      <!-- User Profile Card -->
-      <div class="bg-gradient-to-br from-[#0E5431] to-[#083820] text-white rounded-3xl p-5 shadow-lg border border-emerald-800/40 space-y-3">
-        <!-- Top Section: Avatar & Name + Role Badge on top/left, Profile button stacked/right -->
+      <!-- 1. User Profile Header Card -->
+      <div class="dark-surface bg-gradient-to-br from-[#0E5431] to-[#083820] text-white rounded-3xl p-5 shadow-lg border border-emerald-800/40 space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div class="flex items-center gap-3 min-w-0 flex-1">
-            <div class="w-12 h-12 rounded-full bg-emerald-700/80 border-2 border-emerald-400/50 flex items-center justify-center font-black text-lg text-white shadow-inner flex-shrink-0">
+          <div class="flex items-center gap-3.5 min-w-0 flex-1">
+            <div class="w-12 h-12 rounded-full bg-emerald-700/80 border-2 border-emerald-300/60 flex items-center justify-center font-black text-lg text-white shadow-inner flex-shrink-0">
               ${escapeHtml(String(user.displayName || 'G').charAt(0).toUpperCase())}
             </div>
             <div class="min-w-0 flex-1">
-              <h2 class="text-sm sm:text-base font-bold text-white tracking-tight">${escapeHtml(String(user.displayName || 'Grower Dave'))}</h2>
-              <span class="inline-flex items-center mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/30 whitespace-nowrap">
-                ${escapeHtml(String(user.role || t('profile_role')))}
+              <h2 class="text-base font-extrabold text-white tracking-tight leading-snug">${escapeHtml(String(user.displayName || t('grower', 'Grower')))}</h2>
+              <span class="inline-flex items-center mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-400/20 text-emerald-100 border border-emerald-300/40 whitespace-nowrap">
+                ${escapeHtml(String(user.role || t('role_farmer_label', 'Farmer')))}
               </span>
             </div>
           </div>
 
-          <!-- Switch Role / Account Action -->
           <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-            <button 
-              type="button" 
+            <button
+              type="button"
               id="settings-open-auth-btn"
-              class="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition cursor-pointer flex items-center justify-center active:scale-95 text-center"
+              class="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold text-white transition cursor-pointer flex items-center justify-center active:scale-95 text-center"
             >
               ${t('menu_profile')}
             </button>
           </div>
         </div>
 
-        <!-- Email on its own line: full width, clean, truncate -->
-        <div class="pt-1.5 border-t border-emerald-700/30">
-          <p class="text-xs text-emerald-200/90 font-mono truncate">${escapeHtml(String(user.email || 'offline.guest@agrispectra.local'))}</p>
+        <div class="pt-2 border-t border-emerald-700/40">
+          <p class="text-xs sm:text-sm text-emerald-100 font-mono truncate">${escapeHtml(String(user.email || 'offline.guest@agrispectra.local'))}</p>
         </div>
       </div>
 
-      <!-- Feedback Banner -->
+      <!-- Global Feedback Banner -->
       ${bannerMessage ? `
-        <div class="p-3 rounded-2xl ${bannerType === 'error' ? 'bg-rose-50 text-rose-800 border border-rose-300' : (bannerType === 'warning' ? 'bg-amber-50 text-amber-800 border border-amber-300' : 'bg-emerald-50 text-[#0E5431] border border-emerald-300')} text-xs font-medium flex items-center justify-between gap-2">
-          <span>${escapeHtml(String(bannerMessage))}</span>
-          <button type="button" id="dismiss-banner-btn" class="${bannerType === 'error' ? 'text-rose-700' : 'text-emerald-700'} font-bold ml-2 shrink-0">✕</button>
+        <div class="p-3.5 rounded-2xl ${bannerType === 'error' ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-800' : (bannerType === 'warning' ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800' : 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800')} text-xs sm:text-sm font-semibold flex items-center justify-between gap-2">
+          <span class="leading-snug">${escapeHtml(String(bannerMessage))}</span>
+          <button type="button" id="dismiss-banner-btn" class="${bannerType === 'error' ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-800 dark:text-emerald-300'} font-bold ml-2 shrink-0 px-2 py-1 cursor-pointer">✕</button>
         </div>
       ` : ''}
 
-      <!-- 0. Farmer Profile & Operational Scope Editor -->
-      <div id="farmer-profile-section" class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
-        <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800 flex-wrap">
-          <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
-            ${icon('user', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
-            <span class="truncate">${t('profile_details')}</span>
-          </h3>
-          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${user.isOffline ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'} font-mono shrink-0 whitespace-nowrap flex items-center gap-1">
-            <span class="w-1.5 h-1.5 rounded-full ${user.isOffline ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}"></span>
-            <span>${user.isOffline ? 'Offline Mode' : 'Cloud Database Synced'}</span>
-          </span>
-        </div>
-
-        <div class="space-y-3 text-xs">
-          <div>
-            <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('full_name_label', 'Full Name')}</label>
-            <input
-              type="text"
-              id="profile-name-input"
-              value="${escapeHtml(String(user.displayName || ''))}"
-              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
-            />
-          </div>
-
-          <div>
-            <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('grower_id_label', 'Grower ID')}</label>
-            <input
-              type="text"
-              id="profile-grower-id-input"
-              value="${escapeHtml(user.uid ? ('GRW-' + String(user.uid).slice(0, 10).toUpperCase()) : '—')}"
-              readonly
-              title="${escapeHtml(String(t('grower_id_readonly_hint', 'System-assigned - not editable')))}"
-              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 text-xs font-mono font-medium cursor-not-allowed"
-            />
-          </div>
-
-          <div>
-            <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('work_email_label', 'Work Email')}</label>
-            <input 
-              type="email" 
-              id="profile-email-input" 
-              value="${escapeHtml(String(user.email || ''))}" 
-              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500" 
-            />
-          </div>
-
-          <div>
-            <label class="font-bold text-slate-700 dark:text-slate-300 block mb-1">${t('farm_parcel_label', 'Farm / Parcel')}</label>
-            <input
-              type="text"
-              id="profile-farm-input"
-              value="${escapeHtml(String(user.farmName || ''))}"
-              placeholder="${escapeHtml(String(t('farm_parcel_placeholder', 'Not set yet')))}"
-              class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-850 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
-            />
-          </div>
-
-          <button
-            type="button" 
-            id="save-profile-btn"
-            ${isSavingProfile ? 'disabled' : ''}
-            class="w-full py-2.5 rounded-xl bg-[#0E5431] hover:bg-[#083820] disabled:opacity-60 text-white text-xs font-bold shadow-sm transition active:scale-98"
-          >
-            ${isSavingProfile ? t('saving_label', 'Saving...') : t('save_changes')}
-          </button>
-        </div>
-      </div>
-
-      <!-- Location -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center">
-            ${icon('satellite', 'w-4 h-4')}
-          </div>
-          <div>
-            <h3 class="text-xs font-bold text-slate-900 dark:text-white">${t('location_title', 'Location')}</h3>
-            <p class="text-[10px] text-slate-500">${t('location_desc', 'Used for local weather and watering recommendations')}</p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          id="btn-toggle-location"
-          class="min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-            isLocationOn
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-          }"
-          ${isUpdatingGPS ? 'disabled' : ''}
-        >
-          ${isUpdatingGPS ? `
-            <svg class="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-            </svg>
-          ` : `<span>${isLocationOn ? t('status_active', 'ON') : t('status_off', 'OFF')}</span>`}
-        </button>
-      </div>
-
-      <!-- 4b. Hydraulic Pipe Burst Safety & Always Open Valves Interlock -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-3">
-        <div class="flex items-center justify-between">
-          <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-            ${icon('shieldCheck', 'w-4 h-4 text-emerald-600')}
-            <span>${t('min_valves_title')}</span>
-          </h3>
-          <span class="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-500/20">
-            ${minOpenValves > 0 ? `${minOpenValves} ${t('valve_always_open')}` : t('manual_mode')}
-          </span>
-        </div>
-        <p class="text-[10px] text-slate-500 leading-relaxed">${t('min_valves_desc')}</p>
-
-        <div class="grid grid-cols-3 gap-2">
-          ${[
-            { count: 1, label: t('min_valves_opt_1'), sub: t('min_valves_sub_1') },
-            { count: 2, label: t('min_valves_opt_2'), sub: t('min_valves_sub_2') },
-            { count: 0, label: t('min_valves_opt_0'), sub: t('min_valves_sub_0') }
-          ].map(opt => `
-            <button 
-              type="button" 
-              data-min-valves="${opt.count}"
-              class="min-valves-btn p-2.5 rounded-2xl border text-center transition cursor-pointer flex flex-col items-center justify-center ${
-                minOpenValves === opt.count 
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 text-[#0E5431] dark:text-emerald-300 font-bold shadow-sm' 
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 hover:bg-slate-100'
-              }"
-            >
-              <span class="text-xs font-bold font-mono">${opt.label}</span>
-              <span class="text-[9px] text-slate-400 mt-0.5 leading-tight">${opt.sub}</span>
-            </button>
-          `).join('')}
-        </div>
-      </div>
-
-      <!-- 5. Regional Audio Language (Voice Readout TTS & UI) -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <h3 class="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-            ${icon('globe', 'w-4 h-4 text-emerald-600')}
+      <!-- 2. Language Selector (Highlighted Kannada, Telugu, English) -->
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            ${icon('globe', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
             <span>${t('audio_voice_language')}</span>
           </h3>
-          <span class="text-[10px] font-mono text-slate-400">${SUPPORTED_LOCALES.length} Languages</span>
+          <span class="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">${SUPPORTED_LOCALES.length} ${t('languages_label', 'Languages')}</span>
         </div>
 
-        <select id="settings-language-select" class="w-full min-h-[44px] px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer">
+        <!-- Featured Quick Language Pills: Kannada, Telugu, English -->
+        <div class="grid grid-cols-3 gap-2">
+          ${featuredLocales.map(loc => {
+            const selected = loc.code === activeLocaleCode;
+            return `
+              <button
+                type="button"
+                data-quick-lang="${escapeHtml(loc.code)}"
+                class="settings-quick-lang-btn min-h-[44px] px-2 py-2 rounded-2xl border-2 text-center transition cursor-pointer active:scale-95 ${
+                  selected
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-[#0E5431] dark:border-emerald-400 text-[#0E5431] dark:text-emerald-200 font-extrabold shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-bold hover:border-emerald-300'
+                }"
+              >
+                <span class="text-sm block leading-tight">${escapeHtml(loc.native)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <select id="settings-language-select" class="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer">
           ${SUPPORTED_LOCALES.map(loc => `
             <option value="${escapeHtml(String(loc.code))}" ${loc.code === activeLocaleCode ? 'selected' : ''}>
               ${escapeHtml(String(loc.native || loc.name))} (${escapeHtml(String(loc.name))})
@@ -283,41 +186,312 @@ export function createSettingsView({
         </select>
       </div>
 
-      <!-- 7. Offline Cache Flush & Guide Replay -->
-      <div class="bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-2">
-        <h3 class="text-[11px] font-bold text-slate-500 dark:text-slate-400">${t('offline_telemetry_cache')}</h3>
+      <!-- 3. Login & Password Security (Google-to-Password Setup & Password Reset) -->
+      <div id="password-security-section" class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 space-y-3.5">
+        <div class="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 flex-wrap">
+          <div class="flex items-center gap-2 min-w-0">
+            <div class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center shrink-0">
+              ${icon('lock', 'w-4 h-4')}
+            </div>
+            <div>
+              <h3 class="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
+                ${t('settings_password_title', 'Login & Password')}
+              </h3>
+              <p class="text-xs font-medium text-slate-600 dark:text-slate-300 leading-snug">
+                ${isGoogleOnly
+                  ? t('settings_google_setup_sub', 'Add a password to also sign in with email & password')
+                  : (canUseBoth
+                      ? t('settings_both_methods_sub', 'You can sign in with Google or Email & Password')
+                      : t('settings_password_change_sub', 'Update or reset your login password'))}
+              </p>
+            </div>
+          </div>
+        </div>
 
-        <div class="grid grid-cols-2 gap-1.5">
-          <!-- Replay Onboarding Guide -->
+        <!-- Linked Sign-In Method Badges -->
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+            providerStatus.hasGoogle
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+          }">
+            <span class="w-2 h-2 rounded-full ${providerStatus.hasGoogle ? 'bg-emerald-500' : 'bg-slate-400'}"></span>
+            <span>${providerStatus.hasGoogle ? t('settings_google_linked', 'Google: Linked') : t('settings_google_not_linked', 'Google: Not linked')}</span>
+          </span>
+
+          <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
+            hasPassword
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+              : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+          }">
+            <span class="w-2 h-2 rounded-full ${hasPassword ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
+            <span>${hasPassword ? t('settings_pwd_active', 'Password: Active') : t('settings_pwd_not_set', 'Password: Not set')}</span>
+          </span>
+        </div>
+
+        ${isGoogleOnly ? `
+          <div class="p-3 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-950 dark:text-emerald-100 leading-relaxed">
+            ${t('settings_google_both_hint', 'Signed in with Google. Set a password below so you can log in using either Google or Email & Password next time.')}
+          </div>
+        ` : ''}
+
+        ${passwordFeedback ? `
+          <div id="password-feedback-banner" class="p-3 rounded-2xl text-xs font-semibold leading-snug ${
+            passwordFeedback.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 border border-rose-300 dark:border-rose-800'
+              : (passwordFeedback.type === 'warning'
+                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-800'
+                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800')
+          }">
+            ${escapeHtml(passwordFeedback.message)}
+          </div>
+        ` : ''}
+
+        <div class="space-y-3 text-xs sm:text-sm">
+          ${hasPassword ? `
+            <div>
+              <label for="settings-current-password-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">
+                ${t('settings_current_password', 'Current Password')}
+              </label>
+              <input
+                type="${showPasswords ? 'text' : 'password'}"
+                id="settings-current-password-input"
+                autocomplete="current-password"
+                value="${escapeHtml(currentPasswordDraft)}"
+                placeholder="${escapeHtml(t('settings_current_password_ph', 'Enter current password'))}"
+                class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          ` : ''}
+
+          <div>
+            <label for="settings-new-password-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">
+              ${t('settings_new_password', 'New Password')}
+            </label>
+            <input
+              type="${showPasswords ? 'text' : 'password'}"
+              id="settings-new-password-input"
+              autocomplete="new-password"
+              minlength="6"
+              value="${escapeHtml(newPasswordDraft)}"
+              placeholder="${escapeHtml(t('settings_new_password_ph', 'Minimum 6 characters'))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label for="settings-confirm-password-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">
+              ${t('settings_confirm_password', 'Confirm New Password')}
+            </label>
+            <input
+              type="${showPasswords ? 'text' : 'password'}"
+              id="settings-confirm-password-input"
+              autocomplete="new-password"
+              minlength="6"
+              value="${escapeHtml(confirmPasswordDraft)}"
+              placeholder="${escapeHtml(t('settings_confirm_password_ph', 'Re-enter new password'))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input type="checkbox" id="settings-show-password-toggle" ${showPasswords ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 cursor-pointer" />
+            <span>${t('settings_show_password', 'Show passwords')}</span>
+          </label>
+
+          <div class="grid grid-cols-1 gap-2.5 pt-1">
+            <button
+              type="button"
+              id="btn-save-password"
+              ${isSavingPassword ? 'disabled' : ''}
+              class="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-[#0E5431] hover:bg-[#083820] disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition active:scale-[0.98] cursor-pointer"
+            >
+              ${isSavingPassword
+                ? t('saving_label', 'Saving...')
+                : (hasPassword ? t('settings_btn_update_pwd', 'Update Password') : t('settings_btn_setup_pwd', 'Set Up Login Password'))}
+            </button>
+
+            <button
+              type="button"
+              id="btn-send-reset-email"
+              ${isSendingReset ? 'disabled' : ''}
+              class="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-bold transition active:scale-[0.98] cursor-pointer"
+            >
+              ${isSendingReset
+                ? t('processing_auth', 'Sending...')
+                : t('settings_btn_reset_email', 'Send Password Reset Link to Email')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Farmer Profile Details -->
+      <div id="farmer-profile-section" class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 space-y-3.5">
+        <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800 flex-wrap">
+          <h3 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
+            ${icon('user', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
+            <span>${t('profile_details')}</span>
+          </h3>
+          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${user.isOffline ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200' : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'} shrink-0 whitespace-nowrap flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full ${user.isOffline ? 'bg-amber-500' : 'bg-emerald-500'}"></span>
+            <span>${user.isOffline ? t('status_offline_mode', 'Offline Mode') : t('status_cloud_synced', 'Synced')}</span>
+          </span>
+        </div>
+
+        <div class="space-y-3 text-xs sm:text-sm">
+          <div>
+            <label for="profile-name-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">${t('full_name_label', 'Full Name')}</label>
+            <input
+              type="text"
+              id="profile-name-input"
+              value="${escapeHtml(String(user.displayName || ''))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label for="profile-grower-id-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">${t('grower_id_label', 'Grower ID')}</label>
+            <input
+              type="text"
+              id="profile-grower-id-input"
+              value="${escapeHtml(user.uid ? ('GRW-' + String(user.uid).slice(0, 10).toUpperCase()) : '—')}"
+              readonly
+              title="${escapeHtml(String(t('grower_id_readonly_hint', 'System-assigned - not editable')))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 text-sm font-mono font-medium cursor-not-allowed"
+            />
+          </div>
+
+          <div>
+            <label for="profile-email-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">${t('work_email_label', 'Email Address')}</label>
+            <input
+              type="email"
+              id="profile-email-input"
+              value="${escapeHtml(String(user.email || ''))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <div>
+            <label for="profile-farm-input" class="font-bold text-slate-800 dark:text-slate-200 block mb-1">${t('farm_parcel_label', 'Farm Name')}</label>
+            <input
+              type="text"
+              id="profile-farm-input"
+              value="${escapeHtml(String(user.farmName || ''))}"
+              placeholder="${escapeHtml(String(t('farm_parcel_placeholder', 'Not set yet')))}"
+              class="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+
+          <button
+            type="button"
+            id="save-profile-btn"
+            ${isSavingProfile ? 'disabled' : ''}
+            class="w-full min-h-[46px] py-2.5 rounded-2xl bg-[#0E5431] hover:bg-[#083820] disabled:opacity-60 text-white text-sm font-extrabold shadow-sm transition active:scale-[0.98] cursor-pointer"
+          >
+            ${isSavingProfile ? t('saving_label', 'Saving...') : t('save_changes')}
+          </button>
+        </div>
+      </div>
+
+      <!-- 5. Location Toggle -->
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-[#0E5431] dark:text-emerald-300 flex items-center justify-center shrink-0">
+            ${icon('satellite', 'w-5 h-5')}
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-sm font-extrabold text-slate-900 dark:text-white">${t('location_title', 'Location')}</h3>
+            <p class="text-xs font-medium text-slate-600 dark:text-slate-300 leading-snug">${t('location_desc', 'Used for local weather and watering advice')}</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          id="btn-toggle-location"
+          class="min-h-[42px] px-4 py-2 rounded-full text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+            isLocationOn
+              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-[#0E5431] dark:text-emerald-200 border border-emerald-400 dark:border-emerald-700'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:bg-slate-200'
+          }"
+          ${isUpdatingGPS ? 'disabled' : ''}
+        >
+          ${isUpdatingGPS ? `
+            <svg class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+          ` : `<span>${isLocationOn ? t('status_active', 'ON') : t('status_off', 'OFF')}</span>`}
+        </button>
+      </div>
+
+      <!-- 6. Pipe Burst Safety Interlock -->
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 space-y-3">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <h3 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            ${icon('shieldCheck', 'w-4 h-4 text-emerald-600 shrink-0')}
+            <span>${t('min_valves_title')}</span>
+          </h3>
+          <span class="text-xs font-bold text-[#0E5431] dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-full border border-emerald-500/20">
+            ${minOpenValves > 0 ? `${minOpenValves} ${t('valve_always_open')}` : t('manual_mode')}
+          </span>
+        </div>
+        <p class="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">${t('min_valves_desc')}</p>
+
+        <div class="grid grid-cols-3 gap-2">
+          ${[
+            { count: 1, label: t('min_valves_opt_1'), sub: t('min_valves_sub_1') },
+            { count: 2, label: t('min_valves_opt_2'), sub: t('min_valves_sub_2') },
+            { count: 0, label: t('min_valves_opt_0'), sub: t('min_valves_sub_0') }
+          ].map(opt => `
+            <button
+              type="button"
+              data-min-valves="${opt.count}"
+              class="min-valves-btn min-h-[64px] p-2.5 rounded-2xl border-2 text-center transition cursor-pointer flex flex-col items-center justify-center ${
+                minOpenValves === opt.count
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-600 text-[#0E5431] dark:text-emerald-200 font-bold shadow-xs'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+              }"
+            >
+              <span class="text-xs sm:text-sm font-extrabold">${opt.label}</span>
+              <span class="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5 leading-tight">${opt.sub}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- 7. Guide & Offline Cache -->
+      <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 space-y-3">
+        <h3 class="text-sm font-extrabold text-slate-800 dark:text-slate-200">${t('offline_telemetry_cache')}</h3>
+
+        <div class="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             id="replay-onboard-btn"
-            class="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
+            class="min-h-[44px] px-3 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer text-center"
           >
-            ${icon('helpCircle', 'w-3.5 h-3.5 text-slate-400')}
+            ${icon('helpCircle', 'w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0')}
             <span>${t('replay_onboarding')}</span>
           </button>
 
-          <!-- Flush Offline Cache -->
           <button
             type="button"
             id="flush-cache-btn"
-            class="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-[11px] font-semibold transition flex items-center justify-center gap-1 cursor-pointer"
+            class="min-h-[44px] px-3 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer text-center"
           >
-            ${icon('trash', 'w-3.5 h-3.5 text-slate-400')}
+            ${icon('trash', 'w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0')}
             <span>${t('clear_cache')}</span>
           </button>
         </div>
       </div>
 
-      <!-- 7. Log Out Button -->
-      <div class="pt-2">
-        <button 
-          type="button" 
+      <!-- 8. Log Out Button -->
+      <div class="pt-1">
+        <button
+          type="button"
           id="settings-logout-btn"
-          class="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-white hover:bg-rose-50 text-rose-600 font-bold text-xs sm:text-sm border border-rose-200 shadow-sm flex items-center justify-center gap-2 transition duration-200 cursor-pointer active:scale-98"
+          class="w-full min-h-[50px] px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-400 font-extrabold text-sm border-2 border-rose-200 dark:border-rose-900 shadow-sm flex items-center justify-center gap-2 transition duration-200 cursor-pointer active:scale-[0.98]"
         >
-          ${icon('logOut', 'w-4 h-4 text-rose-600')}
+          ${icon('logOut', 'w-4 h-4 text-rose-600 dark:text-rose-400')}
           <span>${t('logout_session')}</span>
         </button>
       </div>
@@ -339,11 +513,130 @@ export function createSettingsView({
 
   function attachEvents() {
     const user = activeUser || authService.getCurrentUser() || {
-      displayName: "Grower",
+      displayName: t('grower', 'Grower'),
       email: "grower@agrispectra.io",
-      role: "Farm Owner",
+      role: t('role_farmer_label', 'Farmer'),
       farmName: ""
     };
+
+    // Password input drafts preserved across re-renders (e.g., show password toggle)
+    container.querySelector('#settings-current-password-input')?.addEventListener('input', (e) => {
+      currentPasswordDraft = e.target.value;
+    });
+    container.querySelector('#settings-new-password-input')?.addEventListener('input', (e) => {
+      newPasswordDraft = e.target.value;
+    });
+    container.querySelector('#settings-confirm-password-input')?.addEventListener('input', (e) => {
+      confirmPasswordDraft = e.target.value;
+    });
+
+    // Show/hide password toggle
+    container.querySelector('#settings-show-password-toggle')?.addEventListener('change', (e) => {
+      showPasswords = Boolean(e.target.checked);
+      render();
+    });
+
+    // Save / Setup Password (links password to Google accounts so both login methods work)
+    container.querySelector('#btn-save-password')?.addEventListener('click', async () => {
+      if (isSavingPassword) return;
+      const currentPwd = container.querySelector('#settings-current-password-input')?.value || '';
+      const newPwd = container.querySelector('#settings-new-password-input')?.value || '';
+      const confirmPwd = container.querySelector('#settings-confirm-password-input')?.value || '';
+
+      currentPasswordDraft = currentPwd;
+      newPasswordDraft = newPwd;
+      confirmPasswordDraft = confirmPwd;
+
+      if (!newPwd || newPwd.length < 6) {
+        passwordFeedback = {
+          type: 'error',
+          message: t('settings_pwd_min_err', 'Password must be at least 6 characters long.')
+        };
+        render();
+        return;
+      }
+
+      if (newPwd !== confirmPwd) {
+        passwordFeedback = {
+          type: 'error',
+          message: t('settings_pwd_mismatch_err', 'Passwords do not match. Please re-enter.')
+        };
+        render();
+        return;
+      }
+
+      isSavingPassword = true;
+      passwordFeedback = null;
+      render();
+
+      try {
+        const res = await authService.setupOrUpdatePassword({
+          newPassword: newPwd,
+          currentPassword: currentPwd
+        });
+        if (res?.success) {
+          currentPasswordDraft = '';
+          newPasswordDraft = '';
+          confirmPasswordDraft = '';
+          activeUser = authService.getCurrentUser() || activeUser;
+          passwordFeedback = {
+            type: 'success',
+            message: res.linked
+              ? t('settings_pwd_linked_ok', 'Password set! You can now sign in with Google or Email & Password.')
+              : (res.message || t('settings_pwd_updated_ok', 'Your login password has been updated.'))
+          };
+        } else {
+          passwordFeedback = {
+            type: res?.requiresRecentLogin ? 'warning' : 'error',
+            message: res?.message || t('settings_pwd_update_fail', 'Could not update password. Try sending a reset email below.')
+          };
+        }
+      } catch (err) {
+        passwordFeedback = {
+          type: 'error',
+          message: err?.message || t('settings_pwd_update_fail', 'Could not update password.')
+        };
+      } finally {
+        isSavingPassword = false;
+        render();
+      }
+    });
+
+    // Send Password Reset / Setup Link via Email
+    container.querySelector('#btn-send-reset-email')?.addEventListener('click', async () => {
+      if (isSendingReset) return;
+      const email = (container.querySelector('#profile-email-input')?.value || user.email || '').trim();
+      if (!email) {
+        passwordFeedback = {
+          type: 'error',
+          message: t('settings_email_required_err', 'Please add your email address first.')
+        };
+        render();
+        return;
+      }
+
+      isSendingReset = true;
+      passwordFeedback = null;
+      render();
+
+      try {
+        const res = await authService.sendPasswordReset(email);
+        passwordFeedback = {
+          type: res?.success ? 'success' : 'error',
+          message: res?.success
+            ? `${t('settings_reset_sent_ok', 'Password reset link sent to')} ${email}`
+            : (res?.message || t('settings_pwd_update_fail', 'Could not send reset email.'))
+        };
+      } catch (err) {
+        passwordFeedback = {
+          type: 'error',
+          message: err?.message || t('settings_pwd_update_fail', 'Could not send reset email.')
+        };
+      } finally {
+        isSendingReset = false;
+        render();
+      }
+    });
 
     // Save Profile Changes
     container.querySelector('#save-profile-btn')?.addEventListener('click', async () => {
@@ -354,7 +647,7 @@ export function createSettingsView({
 
       if (!name) {
         bannerType = 'error';
-        bannerMessage = "Please enter your full name before saving.";
+        bannerMessage = t('settings_name_required_err', 'Please enter your full name before saving.');
         render();
         return;
       }
@@ -402,29 +695,26 @@ export function createSettingsView({
 
         if (res?.success && res?.cloudSynced !== false) {
           bannerType = 'success';
-          bannerMessage = "Profile updated and synchronized with Cloud Database.";
+          bannerMessage = t('settings_profile_saved_ok', 'Profile updated and synced.');
         } else if (res?.success) {
           bannerType = 'warning';
           bannerMessage = res?.error
-            ? `Saved on this device, but cloud sync reported: ${res.error}`
-            : "Saved on this device; waiting for cloud sync connection.";
+            ? `${t('settings_profile_saved_local', 'Saved on this device')}: ${res.error}`
+            : t('settings_profile_saved_local', 'Saved on this device; waiting for cloud sync.');
         } else {
           bannerType = 'error';
-          bannerMessage = res?.error || "Could not save profile changes.";
+          bannerMessage = res?.error || t('settings_profile_save_fail', 'Could not save profile changes.');
         }
       } catch (err) {
         bannerType = 'error';
-        bannerMessage = err?.message || "Could not save profile changes.";
+        bannerMessage = err?.message || t('settings_profile_save_fail', 'Could not save profile changes.');
       } finally {
         isSavingProfile = false;
         render();
       }
     });
 
-    // "Farm Profile & Grower ID" - jump to the profile editor already on this
-    // screen. Previously opened the sign-in modal instead (leftover wiring
-    // from before this button's label/purpose changed), which made an
-    // already-authenticated user appear logged out.
+    // Jump to profile editor
     container.querySelector('#settings-open-auth-btn')?.addEventListener('click', () => {
       if (user.isOffline && onOpenAuthModal) {
         onOpenAuthModal();
@@ -445,16 +735,31 @@ export function createSettingsView({
       btn.addEventListener('click', () => {
         const count = Number(btn.getAttribute('data-min-valves'));
         saveMinOpenValves(count);
+        bannerType = 'success';
         bannerMessage = `${t('min_valves_title')}: ${count > 0 ? `${count} ${t('valve_always_open')}` : t('manual_mode')}`;
         render();
       });
     });
 
-    // Language selector
+    // Quick featured language pills (Kannada, Telugu, English)
+    container.querySelectorAll('.settings-quick-lang-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-quick-lang');
+        if (code) {
+          setLocale(code);
+          bannerType = 'success';
+          bannerMessage = t('settings_lang_updated', 'Language updated.');
+          render();
+        }
+      });
+    });
+
+    // Full language dropdown
     container.querySelector('#settings-language-select')?.addEventListener('change', (e) => {
       const code = e.target.value;
       setLocale(code);
-      bannerMessage = `Regional voice language updated.`;
+      bannerType = 'success';
+      bannerMessage = t('settings_lang_updated', 'Language updated.');
       render();
     });
 
@@ -466,14 +771,16 @@ export function createSettingsView({
 
     // Flush cache
     container.querySelector('#flush-cache-btn')?.addEventListener('click', () => {
-      if (window.confirm("Flush offline telemetry buffer and cached scan vectors? Any unsaved local edits will be cleared.")) {
+      if (window.confirm(t('settings_flush_confirm', 'Clear offline cached data? Unsaved local edits will be cleared.'))) {
         try {
           localStorage.removeItem('agrispectra_offline_mutation_queue');
           localStorage.removeItem('agrispectra_last_telemetry');
-          bannerMessage = "Offline cache flushed successfully. Storage refreshed.";
+          bannerType = 'success';
+          bannerMessage = t('settings_flush_ok', 'Offline cache cleared.');
           render();
         } catch (e) {
-          bannerMessage = "Error flushing cache: " + e.message;
+          bannerType = 'error';
+          bannerMessage = e.message;
           render();
         }
       }
@@ -485,7 +792,8 @@ export function createSettingsView({
 
       if (currentlyOn) {
         setLocationOptOut(true);
-        bannerMessage = "Location turned off.";
+        bannerType = 'success';
+        bannerMessage = t('settings_location_off_ok', 'Location turned off.');
         render();
         return;
       }
@@ -495,9 +803,11 @@ export function createSettingsView({
       render();
       try {
         const res = await locationService.requestLocationPermission({ silent: false });
-        bannerMessage = res.success ? "Location turned on." : `Location: ${res.error || 'Permission denied'}`;
+        bannerType = res.success ? 'success' : 'warning';
+        bannerMessage = res.success ? t('settings_location_on_ok', 'Location turned on.') : `${t('location_title', 'Location')}: ${res.error || 'Permission denied'}`;
       } catch (err) {
-        bannerMessage = `Location error: ${err.message}`;
+        bannerType = 'error';
+        bannerMessage = `${t('location_title', 'Location')}: ${err.message}`;
       } finally {
         isUpdatingGPS = false;
         render();
@@ -506,7 +816,7 @@ export function createSettingsView({
 
     // Log Out
     container.querySelector('#settings-logout-btn')?.addEventListener('click', async () => {
-      if (window.confirm("Are you sure you want to log out of this field terminal?")) {
+      if (window.confirm(t('settings_logout_confirm', 'Are you sure you want to log out?'))) {
         await authService.signOut();
         if (onSignOut) onSignOut();
         else if (onOpenAuthModal) onOpenAuthModal();
@@ -515,7 +825,6 @@ export function createSettingsView({
   }
 
   locationService.on('locationUpdated', () => render());
-
   onLocaleChange(() => render());
 
   container.updateUser = (nextUser) => {

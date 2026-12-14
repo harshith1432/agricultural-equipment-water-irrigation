@@ -27,7 +27,7 @@ function escapeHtml(str) {
 
 export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 'creamy-agri' }) {
   const container = document.createElement('div');
-  container.className = "w-full min-h-screen min-h-[100dvh] flex flex-col bg-[#FBF9F4] dark:bg-[#0a1a0f] text-[#1E462A] dark:text-emerald-100 transition-colors duration-300 selection:bg-[#1E462A] selection:text-white";
+  container.className = "auth-screen w-full min-h-screen min-h-[100dvh] flex flex-col bg-[#FBF9F4] dark:bg-[#0a1a0f] text-[#1E462A] dark:text-emerald-100 transition-colors duration-300 selection:bg-[#1E462A] selection:text-white";
 
   let mode = 'SIGN_IN'; // 'SIGN_IN' | 'SIGN_UP' | 'FORGOT_PASSWORD'
   let showPassword = false;
@@ -55,11 +55,15 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
     syncFormState();
     const activeLocale = getLocale();
 
+    const featuredLangs = ['kn', 'te', 'en']
+      .map(code => SUPPORTED_LOCALES.find(l => l.code === code))
+      .filter(Boolean);
+
     container.innerHTML = `
-      <!-- Top Navigation Header: Branding + Language + Theme Switcher -->
-      <header class="w-full px-4 py-3 sm:px-6 sm:py-4 flex items-center justify-between border-b border-emerald-900/60 bg-[#071f11] backdrop-blur-md sticky top-0 z-30 shadow-sm">
+      <!-- Top Navigation Header: Clean Brand + Language Switcher -->
+      <header class="dark-surface w-full px-4 py-3 sm:px-6 sm:py-3.5 flex items-center justify-between gap-2 border-b border-emerald-900/60 bg-[#0E5431] sticky top-0 z-30 shadow-sm">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-900/40 ring-2 ring-emerald-400/60 shrink-0">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-md shadow-emerald-900/40 ring-2 ring-emerald-300/60 shrink-0">
             <svg class="w-5 h-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2a10 10 0 0 1 10 10c0 5.523-4.477 10-10 10S2 17.523 2 12a10 10 0 0 1 10-10Z"/>
               <path d="m9 12 2 2 4-4"/>
@@ -68,11 +72,8 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
             </svg>
           </div>
           <div class="min-w-0">
-            <span class="text-xs sm:text-sm font-black tracking-wide text-white uppercase font-sans block truncate drop-shadow-sm">
-              AGRISPECTRA FLOW & FIELD
-            </span>
-            <span class="text-[10px] text-emerald-300 font-mono hidden sm:block">
-              Precision Agronomy & Hydraulic Infrastructure
+            <span class="text-base font-black tracking-tight text-white font-sans block whitespace-nowrap">
+              AgriSpectra
             </span>
           </div>
         </div>
@@ -80,33 +81,53 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
         <div class="flex items-center gap-2 shrink-0">
           <!-- Multilingual Language Selector -->
           <div class="relative">
-            <select id="auth-lang-select" class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DDD5C7] dark:border-emerald-800 text-xs font-bold text-[#1E462A] dark:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer shadow-sm">
+            <select id="auth-lang-select" aria-label="${escapeHtml(t('menu_language', 'Language'))}" class="min-h-[38px] max-w-[165px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DDD5C7] dark:border-emerald-800 text-xs font-bold text-[#1E462A] dark:text-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer shadow-sm">
               ${SUPPORTED_LOCALES.map(loc => `
                 <option value="${loc.code}" ${loc.code === activeLocale ? 'selected' : ''}>
-                  ${loc.native} (${loc.name})
+                  ${loc.native}${loc.native !== loc.name ? ` (${loc.name})` : ''}
                 </option>
               `).join('')}
             </select>
           </div>
 
           <!-- Theme Selector -->
-          <select id="auth-theme-select" class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DDD5C7] dark:border-emerald-800 text-xs font-bold text-[#1E462A] dark:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer shadow-sm hidden xs:block">
-            <option value="creamy-agri" ${currentTheme === 'creamy-agri' ? 'selected' : ''}>🌾 Cream & Green</option>
-            <option value="lush-emerald" ${currentTheme === 'lush-emerald' ? 'selected' : ''}>🌿 Lush Emerald</option>
-            <option value="sunlight" ${currentTheme === 'sunlight' ? 'selected' : ''}>☀️ Sunlight</option>
-            <option value="dark-soil" ${currentTheme === 'dark-soil' ? 'selected' : ''}>🌙 Dark Soil</option>
+          <select id="auth-theme-select" class="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DDD5C7] dark:border-emerald-800 text-xs font-bold text-[#1E462A] dark:text-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer shadow-sm hidden sm:block">
+            <option value="creamy-agri" ${currentTheme === 'creamy-agri' ? 'selected' : ''}>Cream & Green</option>
+            <option value="lush-emerald" ${currentTheme === 'lush-emerald' ? 'selected' : ''}>Lush Emerald</option>
+            <option value="sunlight" ${currentTheme === 'sunlight' ? 'selected' : ''}>Sunlight</option>
+            <option value="dark-soil" ${currentTheme === 'dark-soil' ? 'selected' : ''}>Dark Soil</option>
           </select>
         </div>
       </header>
 
       <!-- Main Scrollable Content Area -->
-      <main class="flex-1 flex flex-col items-center justify-center px-4 py-8 sm:py-12 max-w-lg mx-auto w-full">
+      <main class="flex-1 flex flex-col items-center justify-center px-4 py-5 sm:py-8 max-w-lg mx-auto w-full space-y-4">
+
+        <!-- Prominent Quick Language Strip: Kannada, Telugu, English -->
+        <div class="w-full grid grid-cols-3 gap-2">
+          ${featuredLangs.map(loc => {
+            const isSel = loc.code === activeLocale;
+            return `
+              <button
+                type="button"
+                data-auth-quick-lang="${loc.code}"
+                class="auth-quick-lang-btn min-h-[42px] px-2 py-2 rounded-2xl border-2 text-sm font-extrabold text-center transition cursor-pointer active:scale-95 ${
+                  isSel
+                    ? 'bg-[#0E5431] border-[#0E5431] text-white shadow-sm'
+                    : 'bg-white dark:bg-slate-900 border-[#DDD5C7] dark:border-emerald-800 text-[#1E462A] dark:text-emerald-100 hover:border-emerald-500'
+                }"
+              >
+                ${escapeHtml(loc.native)}
+              </button>
+            `;
+          }).join('')}
+        </div>
         
         <!-- Auth Card Container -->
-        <div class="w-full bg-white dark:bg-[#0c2214] rounded-3xl border border-[#E5DDCF] dark:border-emerald-950/80 shadow-2xl shadow-emerald-950/10 overflow-hidden transition-all duration-300 animate-fadeIn">
+        <div class="w-full bg-white dark:bg-[#0c2214] rounded-3xl border border-[#E5DDCF] dark:border-emerald-950/80 shadow-xl shadow-emerald-950/10 overflow-hidden transition-all duration-300 animate-fadeIn">
           
           <!-- Card Header / Agricultural Hero Banner -->
-          <div class="relative bg-gradient-to-br from-[#1E462A] via-[#2A603B] to-[#12301A] text-white p-6 sm:p-7">
+          <div class="dark-surface relative bg-gradient-to-br from-[#0E5431] via-[#1B5E37] to-[#083820] text-white p-6">
             <!-- Botanical SVG Pattern Background -->
             <div class="absolute inset-0 opacity-10 pointer-events-none overflow-hidden">
               <svg class="w-full h-full" viewBox="0 0 400 200" fill="none">
@@ -117,12 +138,12 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
             </div>
 
             <div class="relative z-10">
-              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-[11px] font-mono font-bold uppercase tracking-wider mb-2.5">
-                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                <span>${mode === 'SIGN_IN' ? t('auth_status_secure', 'SECURE FIELD TERMINAL') : (mode === 'SIGN_UP' ? t('auth_status_register', 'NEW FARM REGISTRATION') : t('auth_status_recovery', 'ACCOUNT RECOVERY'))}</span>
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-emerald-100 text-xs font-bold tracking-wide mb-2.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-300"></span>
+                <span>${mode === 'SIGN_IN' ? t('auth_status_secure', 'Farmer Login') : (mode === 'SIGN_UP' ? t('auth_status_register', 'New Farmer Account') : t('auth_status_recovery', 'Reset Password'))}</span>
               </div>
 
-              <h1 class="text-xl sm:text-2xl font-black tracking-tight text-white leading-tight">
+              <h1 class="text-2xl font-black tracking-tight text-white leading-tight">
                 ${mode === 'SIGN_IN' 
                   ? t('auth_welcome_title', 'Welcome to AgriSpectra') 
                   : (mode === 'SIGN_UP' 
@@ -130,21 +151,21 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
                       : t('auth_reset_title', 'Reset Password'))}
               </h1>
 
-              <p class="text-xs sm:text-sm text-emerald-100/90 mt-1.5 font-medium leading-relaxed">
+              <p class="text-sm text-emerald-100 mt-1.5 font-medium leading-relaxed">
                 ${mode === 'SIGN_IN' 
-                  ? t('auth_signin_desc', 'Sign in to access your 6-zone precision irrigation & leaf spectroscopy terminal.') 
+                  ? t('auth_signin_desc', 'Sign in to check field weather, control water valves, and monitor your crops.') 
                   : (mode === 'SIGN_UP' 
-                      ? t('auth_signup_desc', 'Equip your farm team with real-time closed-loop telemetry & chemometrics.') 
-                      : t('auth_forgot_desc', 'Enter your registered email address to receive immediate password reset steps.'))}
+                      ? t('auth_signup_desc', 'Create your free farmer account to manage your farm easily.') 
+                      : t('auth_forgot_desc', 'Enter your email address to receive a password reset link.'))}
               </p>
 
               <!-- Segmented Tab Toggle (Sign In vs Create Account) -->
               ${(mode === 'SIGN_IN' || mode === 'SIGN_UP') ? `
-                <div class="mt-5 flex bg-black/30 p-1 rounded-2xl border border-white/15 backdrop-blur-sm">
-                  <button type="button" id="tab-mode-signin" class="flex-1 py-2 rounded-xl text-xs font-extrabold transition-all text-center cursor-pointer ${mode === 'SIGN_IN' ? 'bg-white text-[#1E462A] shadow-md shadow-black/20' : 'text-emerald-100/80 hover:text-white'}">
+                <div class="mt-5 flex bg-black/25 p-1 rounded-2xl border border-white/20">
+                  <button type="button" id="tab-mode-signin" class="flex-1 min-h-[40px] py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all text-center cursor-pointer ${mode === 'SIGN_IN' ? 'bg-white text-[#0E5431] shadow-md' : 'text-white/90 hover:text-white'}">
                     ${t('sign_in', 'Sign In')}
                   </button>
-                  <button type="button" id="tab-mode-signup" class="flex-1 py-2 rounded-xl text-xs font-extrabold transition-all text-center cursor-pointer ${mode === 'SIGN_UP' ? 'bg-white text-[#1E462A] shadow-md shadow-black/20' : 'text-emerald-100/80 hover:text-white'}">
+                  <button type="button" id="tab-mode-signup" class="flex-1 min-h-[40px] py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-all text-center cursor-pointer ${mode === 'SIGN_UP' ? 'bg-white text-[#0E5431] shadow-md' : 'text-white/90 hover:text-white'}">
                     ${t('create_account', 'Create Account')}
                   </button>
                 </div>
@@ -316,8 +337,8 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
                 ${mode === 'SIGN_IN' ? `
                   <div class="flex items-center gap-2 pt-0.5">
                     <input type="checkbox" id="auth-remember-check" ${rememberMe ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-stone-300 cursor-pointer" />
-                    <label for="auth-remember-check" class="text-xs text-stone-600 dark:text-emerald-300 select-none cursor-pointer">
-                      ${t('stay_signed_in', 'Stay signed in on this field terminal')}
+                    <label for="auth-remember-check" class="text-xs sm:text-sm font-medium text-stone-700 dark:text-emerald-200 select-none cursor-pointer">
+                      ${t('stay_signed_in', 'Keep me signed in')}
                     </label>
                   </div>
                 ` : ''}
@@ -346,19 +367,19 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
             </form>
 
             <!-- Mode Switch Footer Link -->
-            <div class="pt-3 border-t border-[#E5DDCF] dark:border-emerald-950 text-center text-xs text-stone-600 dark:text-emerald-300/80">
+            <div class="pt-3 border-t border-[#E5DDCF] dark:border-emerald-950 text-center text-xs sm:text-sm text-stone-700 dark:text-emerald-200">
               ${mode === 'SIGN_IN' ? `
-                <span>${t('no_account_prompt', "Don't have an enterprise account?")}</span>
-                <button type="button" id="auth-goto-signup" class="ml-1.5 font-bold text-[#1E462A] dark:text-emerald-400 hover:text-[#10B981] transition cursor-pointer hover:underline">
+                <span>${t('no_account_prompt', 'New to AgriSpectra?')}</span>
+                <button type="button" id="auth-goto-signup" class="ml-1.5 font-extrabold text-[#0E5431] dark:text-emerald-300 hover:text-[#10B981] transition cursor-pointer hover:underline">
                   ${t('create_account', 'Create Account')}
                 </button>
               ` : (mode === 'SIGN_UP' ? `
                 <span>${t('have_account_prompt', 'Already have an account?')}</span>
-                <button type="button" id="auth-goto-signin" class="ml-1.5 font-bold text-[#1E462A] dark:text-emerald-400 hover:text-[#10B981] transition cursor-pointer hover:underline">
+                <button type="button" id="auth-goto-signin" class="ml-1.5 font-extrabold text-[#0E5431] dark:text-emerald-300 hover:text-[#10B981] transition cursor-pointer hover:underline">
                   ${t('sign_in', 'Sign In')}
                 </button>
               ` : `
-                <button type="button" id="auth-goto-signin" class="inline-flex items-center gap-1.5 font-bold text-[#1E462A] dark:text-emerald-400 hover:text-[#10B981] transition cursor-pointer hover:underline">
+                <button type="button" id="auth-goto-signin" class="inline-flex items-center gap-1.5 font-extrabold text-[#0E5431] dark:text-emerald-300 hover:text-[#10B981] transition cursor-pointer hover:underline">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
                   <span>${t('back_to_signin', 'Back to Sign In')}</span>
                 </button>
@@ -368,10 +389,9 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
           </div>
         </div>
 
-        <!-- Footer Notice -->
-        <footer class="mt-6 text-center text-[11px] text-stone-500 dark:text-emerald-500/70 font-mono space-y-1">
-          <div>AgriSpectra Flow & Field • Precision Agronomy Infrastructure</div>
-          <div>AES-256 Encrypted Session • ±12V Hydraulic Solenoid Control</div>
+        <!-- Clean Simple Footer -->
+        <footer class="mt-4 text-center text-xs text-stone-600 dark:text-emerald-300/80 font-medium">
+          <div>AgriSpectra • ${t('auth_footer_tagline', 'Smart Farming Made Simple')}</div>
         </footer>
 
       </main>
@@ -381,11 +401,20 @@ export function createAuthScreen({ onAuthSuccess, onThemeChange, currentTheme = 
   }
 
   function attachEvents() {
-    // Language change
+    // Language change (dropdown + quick featured pills)
     const langSelect = container.querySelector('#auth-lang-select');
     langSelect?.addEventListener('change', (e) => {
       setLocale(e.target.value);
       render();
+    });
+    container.querySelectorAll('.auth-quick-lang-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-auth-quick-lang');
+        if (code) {
+          setLocale(code);
+          render();
+        }
+      });
     });
 
     // Theme change

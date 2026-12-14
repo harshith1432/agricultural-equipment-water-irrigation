@@ -1,30 +1,17 @@
 /**
- * Module 0 Dashboard: Home / Field Overview
- * Faithfully styled after the lush forest green farm mobile theme.
- * Strict NO-EMOJI vector UI.
- * Features customizable Bento grid modules:
- *   - Weather Widget Card: Location, Large Temp, 4 Metrics, Sunrise/Sunset Arc
- *   - Vitality Gauge, Mainline Pressure, and Water Accounting KPI Bento cards
- *   - Core Category Quick Modules (Soil 8-in-1, Drip Hub, Spectroscopy, AI Insights)
- *   - Closed-Loop Leaf-to-Valve Synergy Recommendations
- *   - Live Field Zones & Solenoid Valve Actuations
- *   - Direct "Customize Layout" modal access
+ * Module 0 Dashboard: Home (Farmer-First Clean View)
+ * Intentionally minimal, high-contrast, and ultra-intuitive:
+ *   1. Clear Live Temperature Display Card (temperature, weather condition, high/low, location refresh)
+ *   2. Direct Controls Grid with Big, Easy-to-Tap Buttons (Water Control, Soil Check, Leaf Scan, Weather, Smart Advice, Settings)
+ * Zero content overload, zero jargon, 100% localized across all supported languages.
  */
 
 import { icon } from '../../utils/icons.js';
-import { t, onLocaleChange, getCropName, getStageName } from '../../utils/i18n.js';
+import { t, onLocaleChange } from '../../utils/i18n.js';
 import { escapeHtml } from '../../utils/sanitizer.js';
 import { irrigationControllerAdapter, VALVE_STATES } from '../../hardware/irrigationControllerAdapter.js';
-import { getDashboardWidgetSettings, createDashboardSettingsModal } from '../DashboardSettingsModal.js';
-import { createClosedLoopSynergySection } from '../ClosedLoopSynergyCard.js';
 import { locationService } from '../../services/locationService.js';
 import { openGPSPermissionModal } from '../GPSPermissionModal.js';
-import { authService } from '../../firebase/authService.js';
-
-function stripLeadingPlus(text) {
-  if (!text) return '';
-  return String(text).replace(/^\s*\+\s*/, '');
-}
 
 export function createFieldOverviewDashboard({
   plots = [],
@@ -38,571 +25,353 @@ export function createFieldOverviewDashboard({
   telemetryMetrics = {}
 }) {
   const container = document.createElement('div');
-  container.className = "field-overview-dashboard w-full space-y-4 pb-32 text-slate-800 dark:text-slate-100 select-none overflow-x-hidden";
+  container.className = "field-overview-dashboard w-full space-y-5 pb-32 text-slate-900 dark:text-slate-100 select-none overflow-x-hidden";
 
-  let widgetSettings = getDashboardWidgetSettings();
   let isRefreshingLocation = false;
+  let isDestroyed = false;
 
   function render() {
+    if (isDestroyed) return;
     try {
       const scrollParent = container.closest('main') || container.parentElement;
       const prevScroll = scrollParent ? scrollParent.scrollTop : 0;
 
       const valves = irrigationControllerAdapter.getAllValves ? irrigationControllerAdapter.getAllValves() : [];
-      const openValves = valves.filter(v => v.state === VALVE_STATES.OPEN);
-      const openValvesCount = openValves.length;
-      const pressure = telemetryMetrics.mainlinePressureBar || 0;
-      const consumedLiters = telemetryMetrics.consumedLitersToday || 0;
-      const openNominalFlow = openValves.reduce((sum, v) => sum + (Number(v.nominalFlowRateLph ?? v.flowRate) || 0), 0);
-      const activeFlow = telemetryMetrics.activeFlowLph || openNominalFlow;
-      const currentUser = authService.getCurrentUser ? authService.getCurrentUser() : null;
-      const parcelTitle = currentUser?.farmName
-        ? `${currentUser.farmName} (${plots.length} Zone${plots.length === 1 ? '' : 's'})`
-        : t('dash_parcel_title_generic', `My Farm (${plots.length} Zone${plots.length === 1 ? '' : 's'})`);
+      const openValvesCount = valves.filter(v => v.state === VALVE_STATES.OPEN).length;
+      const pendingAiCount = Array.isArray(actionRecommendations)
+        ? actionRecommendations.filter(r => r && r.status === 'PENDING').length
+        : 0;
 
       const location = locationService.getLocation();
       const weather = locationService.getWeather();
       const isGPS = locationService.isGPSVerified();
-      const formattedTemp = (weather.temperatureC > 0 ? '+' : '') + weather.temperatureC + '°C';
 
-    container.innerHTML = `
-      <!-- Dashboard Subheader with Customize Bento Button -->
-      <div class="flex items-center justify-between px-1 pt-1">
-        <div class="flex items-center gap-2">
-          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          <h2 class="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            ${parcelTitle}
-          </h2>
-        </div>
+      const rawTemp = weather?.temperatureC ?? weather?.temp;
+      const rawHigh = weather?.tempMaxC ?? weather?.tempHigh;
+      const rawLow = weather?.tempMinC ?? weather?.tempLow;
+      const tempVal = Number.isFinite(Number(rawTemp)) ? Math.round(Number(rawTemp)) : '--';
+      const tempHigh = Number.isFinite(Number(rawHigh)) ? Math.round(Number(rawHigh)) : '--';
+      const tempLow = Number.isFinite(Number(rawLow)) ? Math.round(Number(rawLow)) : '--';
+      const rawCond = String(weather?.conditionText || weather?.condition || 'Clear Sky');
+      const condKeyMap = {
+        'Clear Sky': 'cond_clear_sky',
+        'Mainly Clear': 'cond_mainly_clear',
+        'Partly Cloudy': 'cond_partly_cloudy',
+        'Overcast': 'cond_overcast',
+        'Fog': 'cond_fog',
+        'Drizzle': 'cond_drizzle',
+        'Rain': 'cond_rain',
+        'Showers': 'cond_showers',
+        'Thunderstorm': 'cond_thunderstorm'
+      };
+      const condKey = weather?.conditionKey || condKeyMap[rawCond] || 'cond_clear_sky';
+      const condText = t(condKey, rawCond);
+      const weatherCode = Number(weather?.weatherCode ?? 0);
+      const weatherIconName = weatherCode >= 51 ? 'droplet' : 'sun';
+      const locationLabel = (location?.city && !String(location.city).includes('0.00'))
+        ? `${location.city}${location.region ? `, ${location.region}` : ''}`
+        : t('home_tap_location', 'Tap to detect location');
 
-        <button 
-          type="button" 
-          id="dash-customize-btn"
-          class="min-h-[34px] px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 hover:bg-stone-50 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300 shadow-sm flex items-center gap-1.5 transition cursor-pointer active:scale-95"
-          title="${t('customize_bento', 'Customize Bento')}"
-        >
-          ${icon('sliders', 'w-3.5 h-3.5 text-[#0E5431] dark:text-emerald-400')}
-          <span>${t('customize_bento', 'Customize Bento')}</span>
-        </button>
-      </div>
+      const waterActive = openValvesCount > 0;
 
-      <!-- 1. Overlapping Weather / Location Hero Card -->
-      ${widgetSettings.weather_hero ? `
-        <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-[0_8px_30px_rgba(14,84,49,0.08)] border border-emerald-900/5 dark:border-slate-800 space-y-4">
-          <!-- Location & Header -->
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 min-w-0">
-              ${icon('mapPin', 'w-4 h-4 text-[#0E5431] dark:text-emerald-400 shrink-0')}
-              <span class="text-xs font-bold tracking-tight truncate">${location.displayName || t('parcel_location_unset', 'Location not set')}</span>
-            </div>
-
-            <div class="flex items-center gap-1.5 shrink-0">
-              ${isGPS ? `
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/70 text-[#0E5431] dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700/60 flex items-center gap-1 shadow-2xs">
-                  ${icon('satellite', 'w-3 h-3 text-[#0E5431] dark:text-emerald-400')}
-                  <span>${t('gps_verified', 'GPS Active')}</span>
-                </span>
-              ` : `
-                <button 
-                  type="button" 
-                  id="btn-request-gps" 
-                  class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/50 flex items-center gap-1 hover:bg-amber-100 transition cursor-pointer active:scale-95 shadow-2xs"
-                  title="${t('allow_gps', 'Verify GPS Location')}"
-                >
-                  ${icon('crosshair', 'w-3 h-3 text-amber-600 dark:text-amber-400')}
-                  <span>GPS</span>
-                </button>
-              `}
-
-              <button 
-                type="button" 
-                id="btn-refresh-location" 
-                class="p-1 rounded-lg text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-800 transition cursor-pointer active:scale-90"
-                title="${t('gps_refresh', 'Refresh GPS Location')}"
-              >
-                ${icon('refresh', `w-3.5 h-3.5 ${isRefreshingLocation ? 'animate-spin text-emerald-600' : ''}`)}
-              </button>
-
-              <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-[#0E5431] dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40">
-                ${t('live_parcel', 'Live Parcel')}
-              </span>
-            </div>
-          </div>
-
-          <!-- Non-intrusive GPS verification prompt banner if not granted -->
-          ${(!isGPS && location.permissionState !== 'granted') ? `
-            <div class="p-2.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-500/20 flex items-center justify-between gap-2 transition">
-              <div class="flex items-center gap-2 min-w-0">
-                <div class="w-6 h-6 rounded-lg bg-[#0E5431] text-emerald-200 flex items-center justify-center shrink-0">
-                  ${icon('satellite', 'w-3.5 h-3.5')}
-                </div>
-                <div class="text-[11px] font-medium text-emerald-900 dark:text-emerald-200 truncate">
-                  ${t('gps_permission_desc', 'AgriSpectra requires physical location for live weather and VPD.')}
-                </div>
-              </div>
-              <button 
-                type="button" 
-                id="btn-banner-verify-gps"
-                class="px-2.5 py-1 rounded-xl bg-[#0E5431] hover:bg-[#0A3D23] text-white text-[10px] font-bold shrink-0 transition active:scale-95 shadow-xs"
-              >
-                ${t('allow_gps', 'Allow GPS')}
-              </button>
-            </div>
-          ` : ''}
-
-          <!-- Big Temperature & Weather Icon -->
-          <div class="flex items-center justify-between">
-            <div>
-              <div class="flex items-baseline gap-2">
-                <span class="text-4xl font-black text-slate-900 dark:text-white font-mono tracking-tight">${formattedTemp}</span>
-                <span class="text-xs font-semibold text-slate-400 font-mono">H: ${weather.tempMaxC}°C • L: ${weather.tempMinC}°C</span>
-              </div>
-              <p class="text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium">${weather.conditionText || t('weather_light_breeze', 'Light Breeze • Ideal photosynthetic light')}</p>
-            </div>
-
-            <div class="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/40 flex items-center justify-center text-amber-500 shadow-sm flex-shrink-0">
-              ${icon('sunMoon', 'w-8 h-8')}
-            </div>
-          </div>
-
-          <!-- 4 Key Environmental Metrics Row -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div class="bg-slate-50/80 dark:bg-slate-800/60 rounded-2xl py-2 px-1.5 text-center border border-slate-100/80 dark:border-slate-800 flex flex-col justify-center min-w-0 overflow-hidden break-words">
-              <span class="text-[9.5px] text-slate-400 font-medium truncate block">${t('humidity', 'Humidity')}</span>
-              <span class="text-xs font-bold text-slate-800 dark:text-white font-mono mt-0.5 block truncate">${weather.humidityPercent}%</span>
-            </div>
-            <div class="bg-slate-50/80 dark:bg-slate-800/60 rounded-2xl py-2 px-1.5 text-center border border-slate-100/80 dark:border-slate-800 flex flex-col justify-center min-w-0 overflow-hidden break-words">
-              <span class="text-[9.5px] text-slate-400 font-medium truncate block">${t('precipitation', 'Precip')}</span>
-              <span class="text-xs font-bold text-slate-800 dark:text-white font-mono mt-0.5 block truncate">${weather.precipitationMm} mm</span>
-            </div>
-            <div class="bg-slate-50/80 dark:bg-slate-800/60 rounded-2xl py-2 px-1.5 text-center border border-slate-100/80 dark:border-slate-800 flex flex-col justify-center min-w-0 overflow-hidden break-words">
-              <span class="text-[9.5px] text-slate-400 font-medium truncate block">${t('pressure', 'Pressure')}</span>
-              <span class="text-xs font-bold text-slate-800 dark:text-white font-mono mt-0.5 block truncate">${weather.pressureHpa} hPa</span>
-            </div>
-            <div class="bg-slate-50/80 dark:bg-slate-800/60 rounded-2xl py-2 px-1.5 text-center border border-slate-100/80 dark:border-slate-800 flex flex-col justify-center min-w-0 overflow-hidden break-words">
-              <span class="text-[9.5px] text-slate-400 font-medium truncate block">${t('wind', 'Wind')}</span>
-              <span class="text-xs font-bold text-slate-800 dark:text-white font-mono mt-0.5 block truncate">${weather.windSpeedKmh} km/h</span>
-            </div>
-          </div>
-
-          <!-- Sunrise / Sunset Daylight Arc -->
-          <div class="bg-slate-50 dark:bg-slate-850 rounded-2xl p-3 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-mono min-w-0 overflow-hidden">
-            <div class="flex items-center gap-1.5 shrink-0">
-              ${icon('sun', 'w-4 h-4 text-amber-500')}
-              <span>${weather.sunriseStr}</span>
-            </div>
-            <div class="flex-1 mx-2 sm:mx-4 h-0.5 border-t border-dashed border-amber-400/60 relative flex items-center justify-center min-w-[20px]">
-              <div class="w-2.5 h-2.5 rounded-full bg-amber-400 border-2 border-white shadow-sm"></div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              ${icon('cloud', 'w-4 h-4 text-slate-400')}
-              <span>${weather.sunsetStr}</span>
-            </div>
-          </div>
-        </div>
-      ` : ''}
-
-      <!-- 2. Bento Summary Row: Pressure, Vitality, and Water Accounting -->
-      ${(widgetSettings.pressure_meter || widgetSettings.vitality_gauge || widgetSettings.water_ledger) ? `
-        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          ${widgetSettings.pressure_meter ? `
-            <div class="bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-1">
-              <div class="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                <span>${t('pressure', 'Pressure')}</span>
-                <span class="w-2 h-2 rounded-full ${pressure > 3.0 ? 'bg-rose-500 animate-ping' : 'bg-emerald-500'}"></span>
-              </div>
-              <div class="flex items-baseline gap-1 mt-1">
-                <span id="dash-kpi-pressure" class="text-2xl font-black font-mono text-slate-900 dark:text-white">${pressure}</span>
-                <span class="text-xs font-mono text-slate-500">Bar</span>
-              </div>
-              <span class="text-[10px] text-slate-400 font-mono block">${t('piezo_resistive', 'Piezo-Resistive')}</span>
-            </div>
-          ` : ''}
-
-          ${widgetSettings.vitality_gauge ? `
-            <div class="bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-1">
-              <div class="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                <span>${t('canopy_vitality', 'Canopy Vitality')}</span>
-                <span class="text-[10px] text-emerald-600 font-mono font-bold">NDVI 0.76</span>
-              </div>
-              <div class="flex items-baseline gap-1 mt-1">
-                <span class="text-2xl font-black font-mono text-[#0E5431] dark:text-emerald-400">84%</span>
-                <span class="text-xs font-mono text-slate-500">${t('optimum', 'Optimum')}</span>
-              </div>
-              <span class="text-[10px] text-slate-400 font-mono block">${t('chemometrics_76band', '76-Band Chemometrics')}</span>
-            </div>
-          ` : ''}
-
-          ${widgetSettings.water_ledger ? `
-            <div class="col-span-2 sm:col-span-1 bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-1">
-              <div class="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                <span>${t('daily_volume', 'Daily Volume')}</span>
-                <span class="text-[10px] text-blue-600 font-mono font-bold">${activeFlow} L/hr</span>
-              </div>
-              <div class="flex items-baseline gap-1 mt-1">
-                <span id="dash-kpi-volume" class="text-2xl font-black font-mono text-blue-600 dark:text-blue-400">${consumedLiters.toLocaleString()}</span>
-                <span class="text-xs font-mono text-slate-500">${t('liters', 'Liters')}</span>
-              </div>
-              <span class="text-[10px] text-slate-400 font-mono block">${t('gates_cumulative', '6 Gates Cumulative')}</span>
-            </div>
-          ` : ''}
-        </div>
-      ` : ''}
-
-      <!-- 4. Quick Category Modules -->
-      ${widgetSettings.quick_modules ? `
-        <div class="space-y-2.5">
-          <div class="flex items-center justify-between px-1">
-            <h3 class="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              ${t('core_precision_modules', 'Core Precision Modules')}
-            </h3>
-            <span class="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">${t('active_hubs', '4 Active Hubs')}</span>
-          </div>
-
-          <div class="grid grid-cols-4 gap-2">
-            <!-- Soil Tester 8-in-1 -->
-            <button 
-              type="button" 
-              data-target-tab="soil"
-              class="cat-module-btn bg-white dark:bg-slate-900 rounded-3xl p-3 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex flex-col items-center justify-center gap-2 hover:border-[#0E5431]/30 transition transform active:scale-95 text-center cursor-pointer min-w-0 overflow-hidden"
-            >
-              <div class="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-500/20 flex items-center justify-center text-[#0E5431] dark:text-emerald-300 shrink-0">
-                ${icon('soil', 'w-5 h-5')}
-              </div>
-              <span class="text-[10px] font-bold text-slate-800 dark:text-slate-200 leading-tight w-full min-w-0 flex-1 truncate">${t('cat_soil', 'Soil 8-in-1')}</span>
-            </button>
-
-            <!-- Drip Hub -->
-            <button 
-              type="button" 
-              data-target-tab="irrigation"
-              class="cat-module-btn bg-white dark:bg-slate-900 rounded-3xl p-3 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex flex-col items-center justify-center gap-2 hover:border-[#0E5431]/30 transition transform active:scale-95 text-center cursor-pointer min-w-0 overflow-hidden"
-            >
-              <div class="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/60 border border-blue-500/20 flex items-center justify-center text-blue-600 shrink-0">
-                ${icon('droplet', 'w-5 h-5')}
-              </div>
-              <span class="text-[10px] font-bold text-slate-800 dark:text-slate-200 leading-tight w-full min-w-0 flex-1 truncate">${t('cat_drip', 'Drip Hub')}</span>
-            </button>
-
-            <!-- Spectroscopy -->
-            <button 
-              type="button" 
-              data-target-tab="spectroscopy"
-              class="cat-module-btn bg-white dark:bg-slate-900 rounded-3xl p-3 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex flex-col items-center justify-center gap-2 hover:border-[#0E5431]/30 transition transform active:scale-95 text-center cursor-pointer min-w-0 overflow-hidden"
-            >
-              <div class="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-950/60 border border-teal-500/20 flex items-center justify-center text-teal-700 dark:text-teal-300 shrink-0">
-                ${icon('spectroscopy', 'w-5 h-5')}
-              </div>
-              <span class="text-[10px] font-bold text-slate-800 dark:text-slate-200 leading-tight w-full min-w-0 flex-1 truncate">${t('cat_spectro', 'Spectro')}</span>
-            </button>
-
-            <!-- Synergy / AI Insights -->
-            <button 
-              type="button" 
-              data-target-tab="synergy"
-              class="cat-module-btn bg-white dark:bg-slate-900 rounded-3xl p-3 shadow-sm border border-emerald-900/5 dark:border-slate-800 flex flex-col items-center justify-center gap-2 hover:border-[#0E5431]/30 transition transform active:scale-95 text-center cursor-pointer min-w-0 overflow-hidden"
-            >
-              <div class="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-500/20 flex items-center justify-center text-amber-600 shrink-0">
-                ${icon('synergy', 'w-5 h-5')}
-              </div>
-              <span class="text-[10px] font-bold text-slate-800 dark:text-slate-200 leading-tight w-full min-w-0 flex-1 truncate">${t('cat_synergy', 'Synergy')}</span>
-            </button>
-          </div>
-        </div>
-      ` : ''}
-
-      <!-- 5. Closed-Loop Leaf-to-Valve Synergy Recommendations Host -->
-      ${widgetSettings.synergy_recommendations ? `
-        <div id="synergy-recommendations-host" class="w-full"></div>
-      ` : ''}
-
-      <!-- 6. Live Field Zones & Solenoid Controls -->
-      ${widgetSettings.zone_valves ? `
-        <div class="space-y-3">
-          <div class="flex items-center justify-between px-1">
-            <h3 class="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              ${t('field_zones_irrigation_states', 'Field Zones & Irrigation States')}
-            </h3>
-            <div class="flex items-center gap-2">
-              <span class="text-[10px] text-slate-400 font-mono">${openValvesCount} ${t('gates_active', 'Gates Active')}</span>
-              <button 
-                type="button" 
-                id="btn-overview-manage-zones"
-                class="px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-[#0E5431] dark:text-emerald-300 text-[11px] font-bold transition flex items-center gap-1 border border-emerald-600/20 active:scale-95 cursor-pointer"
-                title="${t('manage_zones_and_crops', 'Manage Zones & Crops')}"
-              >
-                ${icon('plus', 'w-3 h-3')}
-                <span>${t('quick_add_zone', '+ Add Zone')}</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="space-y-2.5">
-            ${plots.length === 0 ? `
-              <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-dashed border-slate-200 dark:border-slate-700 text-center">
-                <p class="text-xs font-bold text-slate-700 dark:text-slate-300">${t('no_zones_yet', 'No zones yet')}</p>
-                <p class="text-[11px] text-slate-400 mt-1">${t('no_zones_yet_desc', 'Add your first irrigation zone to start monitoring and controlling a valve.')}</p>
-              </div>
-            ` : plots.map(plot => {
-              const valve = valves.find(v => v.plotId === plot.id || v.id === plot.id) || (plot.valve ? {
-                id: plot.id,
-                plotId: plot.id,
-                gateIdentifier: plot.valve.id || `G${plot.plotNumber || ''}`,
-                state: plot.valve.state === 'OPEN' ? VALVE_STATES.OPEN : VALVE_STATES.CLOSED
-              } : null);
-              const isOpen = valve?.state === VALVE_STATES.OPEN;
-              const isSelected = plot.id === selectedPlotId;
-              const sensors = Array.isArray(plot.soilSensors) ? plot.soilSensors : [];
-              const avgVwc = sensors.length
-                ? sensors.reduce((sum, s) => sum + (Number(s.vwc) || 0), 0) / sensors.length
-                : null;
-              const vwcMax = Number(plot.targetVwcMax) || 40;
-              const vwcPct = avgVwc !== null ? Math.min(100, Math.round((avgVwc / vwcMax) * 100)) : 0;
-              const zoneTitle = plot.crop
-                ? getCropName(plot.crop)
-                : escapeHtml(plot.name || plot.valve?.name || `Zone ${plot.plotNumber || 1}`);
-              const zoneSubtitle = plot.stage
-                ? getStageName(plot.stage)
-                : escapeHtml(plot.valve?.id ? `Valve ${plot.valve.id}` : t('status_ready', 'Ready'));
-              const valveIdAttr = escapeHtml(valve?.id || plot.id || '');
-              const gateIdAttr = escapeHtml(valve?.gateIdentifier || plot.valve?.id || `G${plot.plotNumber || 1}`);
-
-              return `
-                <div 
-                  data-plot-id="${escapeHtml(plot.id)}"
-                  class="field-zone-card bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border transition-all cursor-pointer ${
-                    isSelected 
-                      ? 'border-[#0E5431] ring-2 ring-[#0E5431]/10' 
-                      : 'border-emerald-900/5 dark:border-slate-800 hover:border-slate-300'
-                  }"
-                >
-                  <div class="flex items-center justify-between gap-3 min-w-0">
-                    <div class="flex items-center gap-3 min-w-0 flex-1">
-                      <div class="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-500/20 flex items-center justify-center text-[#0E5431] dark:text-emerald-300 font-bold font-mono text-sm shrink-0">
-                        Z${plot.plotNumber}
-                      </div>
-
-                      <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <h4 class="text-xs font-bold text-slate-900 dark:text-white truncate">${zoneTitle}</h4>
-                          <span class="px-2 py-0.5 rounded-full text-[9px] font-mono font-bold shrink-0 ${
-                            isOpen ? 'bg-emerald-100 text-[#0E5431]' : 'bg-slate-100 text-slate-500'
-                          }">
-                            ${isOpen ? t('valve_on', 'VALVE ON') : t('valve_idle', 'IDLE')}
-                          </span>
-                        </div>
-                        <p class="text-[10px] text-slate-400 mt-0.5 truncate">${zoneSubtitle}</p>
-                      </div>
-                    </div>
-
-                    <!-- Quick Actuate Action Button -->
-                    <button 
-                      type="button" 
-                      data-plot-id="${escapeHtml(plot.id)}"
-                      data-valve-id="${valveIdAttr}"
-                      data-gate-id="${gateIdAttr}"
-                      data-action="${isOpen ? 'CLOSE' : 'OPEN'}"
-                      class="valve-actuate-btn quick-valve-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                        isOpen 
-                          ? 'bg-rose-600 hover:bg-rose-700 text-white' 
-                          : 'bg-[#0E5431] hover:bg-[#083820] text-white'
-                      }"
-                    >
-                      ${isOpen ? icon('pause', 'w-3 h-3') : icon('play', 'w-3 h-3')}
-                      <span class="truncate">${isOpen ? t('valve_close', 'Close') : t('valve_irrigate', 'Irrigate')}</span>
-                    </button>
-                  </div>
-
-                  <!-- Soil Moisture Progress Bar -->
-                  <div class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                    <span class="text-slate-500">${t('root_zone_vwc', 'Root-zone VWC:')}</span>
-                    <div class="flex items-center gap-2">
-                      <div class="w-24 h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                        <div class="h-full bg-[#0E5431] rounded-full" style="width: ${vwcPct}%"></div>
-                      </div>
-                      <span class="font-mono font-bold text-slate-800 dark:text-white">${avgVwc !== null ? avgVwc.toFixed(1) + '%' : t('no_sensor_data', 'No sensor yet')}</span>
-                    </div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-
-            <!-- Quick Add Zone Card -->
-            <button 
-              type="button" 
-              id="card-overview-add-zone"
-              aria-label="+ Add New Zone"
-              class="w-full bg-emerald-50/60 dark:bg-slate-900/50 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded-3xl p-3.5 border-2 border-dashed border-emerald-600/30 dark:border-emerald-500/20 text-[#0E5431] dark:text-emerald-300 transition flex items-center justify-center gap-2 font-bold text-xs active:scale-98 cursor-pointer shadow-xs"
-            >
-              <div class="w-6 h-6 rounded-full bg-emerald-700 text-white flex items-center justify-center">
-                ${icon('plus', 'w-3.5 h-3.5')}
-              </div>
-              <span>${stripLeadingPlus(t('add_new_zone_db', 'Add New Zone to Database'))}</span>
-            </button>
-          </div>
-        </div>
-      ` : ''}
-    `;
-
-    // Render Synergy Recommendations if enabled
-    if (widgetSettings.synergy_recommendations) {
-      const synHost = container.querySelector('#synergy-recommendations-host');
-      if (synHost && actionRecommendations) {
-        const synergyCard = createClosedLoopSynergySection(actionRecommendations, (recId, action) => {
-          if (onSynergyAction) {
-            onSynergyAction(recId, action);
-          } else if (onActuateValve) {
-            onActuateValve({ recId, action });
-          }
-        });
-        synHost.appendChild(synergyCard);
-      }
-    }
-
-    attachEvents();
-
-    if (scrollParent && prevScroll > 0) {
-      scrollParent.scrollTop = prevScroll;
-      requestAnimationFrame(() => {
-        if (scrollParent.scrollTop !== prevScroll) {
-          scrollParent.scrollTop = prevScroll;
-        }
-      });
-    }
-    } catch (err) {
-      console.error("[FieldOverviewDashboard] Safe render fallback:", err);
       container.innerHTML = `
-        <div class="bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-sm border border-emerald-900/10 dark:border-slate-800 text-center space-y-3">
-          <div class="w-12 h-12 mx-auto rounded-full bg-emerald-50 text-[#0E5431] flex items-center justify-center">
-            ${icon('home', 'w-6 h-6')}
+        <!-- 1. HERO TEMPERATURE DISPLAY CARD -->
+        <section
+          id="home-temperature-card"
+          aria-label="${escapeHtml(t('home_temperature_label', 'Current Temperature'))}"
+          class="dark-surface relative overflow-hidden rounded-[28px] bg-gradient-to-br from-[#0E5431] via-[#136A3E] to-[#083820] text-white p-5 sm:p-6 shadow-lg shadow-emerald-950/20 border border-emerald-700/40"
+        >
+          <!-- Subtle decorative sun/leaf rings -->
+          <div class="pointer-events-none absolute -top-12 -right-12 w-44 h-44 rounded-full bg-white/10"></div>
+          <div class="pointer-events-none absolute -bottom-16 -left-10 w-40 h-40 rounded-full bg-emerald-400/10"></div>
+
+          <div class="relative z-10 space-y-5">
+            <!-- Top Bar: Location Pill + GPS Refresh -->
+            <div class="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                id="btn-refresh-location-pill"
+                class="inline-flex items-center gap-2 min-h-[38px] px-3.5 py-1.5 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/20 text-white text-xs sm:text-sm font-bold transition cursor-pointer min-w-0 max-w-[82%]"
+                title="${escapeHtml(t('tap_detect_gps', 'Tap to refresh location'))}"
+              >
+                ${icon('mapPin', 'w-4 h-4 text-emerald-200 shrink-0')}
+                <span class="truncate text-white">${escapeHtml(locationLabel)}</span>
+                ${isGPS ? `<span class="w-2 h-2 rounded-full bg-emerald-300 shrink-0" aria-hidden="true"></span>` : ''}
+              </button>
+
+              <button
+                type="button"
+                id="btn-refresh-gps"
+                class="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/20 text-white flex items-center justify-center transition cursor-pointer shrink-0 ${isRefreshingLocation ? 'animate-spin' : ''}"
+                title="${escapeHtml(t('tap_detect_gps', 'Tap to refresh location'))}"
+                aria-label="${escapeHtml(t('tap_detect_gps', 'Refresh Location'))}"
+              >
+                ${icon('refresh', 'w-4 h-4 text-white')}
+              </button>
+            </div>
+
+            <!-- Main Temperature Readout -->
+            <div class="flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <div class="text-xs sm:text-sm font-bold uppercase tracking-wider text-emerald-100 mb-1">
+                  ${t('home_temperature_label', 'Field Temperature')}
+                </div>
+                <div class="flex items-baseline gap-1">
+                  <span id="home-temp-value" class="text-6xl sm:text-7xl font-black tracking-tighter leading-none text-white">
+                    ${tempVal}°
+                  </span>
+                  <span class="text-2xl sm:text-3xl font-extrabold text-emerald-200">C</span>
+                </div>
+              </div>
+
+              <div class="flex flex-col items-end text-right shrink-0">
+                <div class="w-16 h-16 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shadow-inner mb-2">
+                  ${icon(weatherIconName, 'w-9 h-9 text-amber-300')}
+                </div>
+                <div class="text-sm sm:text-base font-extrabold text-white leading-snug max-w-[150px]">
+                  ${escapeHtml(condText)}
+                </div>
+                <div class="mt-1 inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-100">
+                  <span>${t('home_temp_high', 'High')}: ${tempHigh}°</span>
+                  <span aria-hidden="true">•</span>
+                  <span>${t('home_temp_low', 'Low')}: ${tempLow}°</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <h3 class="text-sm font-bold text-slate-900 dark:text-white">Field Overview Active</h3>
-          <p class="text-xs text-slate-500">Live parcel telemetry and hydraulic gates synced.</p>
-          <button type="button" id="btn-overview-recovery-retry" class="px-4 py-2 rounded-full bg-[#0E5431] text-white text-xs font-bold">
-            Refresh Overview
+        </section>
+
+        <!-- 2. DIRECT CONTROLS — BIG FARMER-FRIENDLY BUTTONS -->
+        <section id="home-direct-controls" aria-label="${escapeHtml(t('home_direct_controls', 'Direct Controls'))}" class="space-y-3">
+          <h2 class="text-sm sm:text-base font-extrabold text-slate-800 dark:text-slate-100 px-1 tracking-tight">
+            ${t('home_direct_controls', 'Direct Controls')}
+          </h2>
+
+          <div class="grid grid-cols-2 gap-3.5">
+            <!-- Control 1: Water / Drip Control -->
+            <button
+              type="button"
+              data-target-tab="irrigation"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm border-2 ${
+                waterActive
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 shadow-emerald-900/10'
+                  : 'bg-white dark:bg-slate-900 border-emerald-900/10 dark:border-slate-700 hover:border-emerald-400'
+              }"
+            >
+              <div class="flex items-start justify-between gap-2 w-full">
+                <div class="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                  waterActive
+                    ? 'bg-[#0E5431] text-white'
+                    : 'bg-emerald-100 dark:bg-emerald-900/60 text-[#0E5431] dark:text-emerald-300'
+                }">
+                  ${icon('droplet', 'w-7 h-7')}
+                </div>
+                ${waterActive ? `
+                  <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-extrabold bg-[#0E5431] text-white shadow-xs shrink-0">
+                    <span class="w-2 h-2 rounded-full bg-emerald-300 animate-pulse"></span>
+                    <span>${openValvesCount} ${t('status_active', 'ON')}</span>
+                  </span>
+                ` : `
+                  <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                    ${t('status_off', 'OFF')}
+                  </span>
+                `}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('home_ctrl_water', 'Water Control')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_water_sub', 'Open or close valves')}
+                </div>
+              </div>
+            </button>
+
+            <!-- Control 2: Soil Check -->
+            <button
+              type="button"
+              data-target-tab="soil"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-900/10 dark:border-slate-700 hover:border-amber-400 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm"
+            >
+              <div class="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
+                ${icon('soil', 'w-7 h-7')}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('home_ctrl_soil', 'Soil Check')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_soil_sub', 'Moisture & nutrients')}
+                </div>
+              </div>
+            </button>
+
+            <!-- Control 3: Leaf Scan -->
+            <button
+              type="button"
+              data-target-tab="spectroscopy"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-900/10 dark:border-slate-700 hover:border-teal-400 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm"
+            >
+              <div class="w-12 h-12 rounded-2xl bg-teal-100 dark:bg-teal-900/50 text-teal-800 dark:text-teal-300 flex items-center justify-center shrink-0">
+                ${icon('spectroscopy', 'w-7 h-7')}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('home_ctrl_leaf', 'Leaf Scan')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_leaf_sub', 'Check crop health')}
+                </div>
+              </div>
+            </button>
+
+            <!-- Control 4: Weather & Humidity -->
+            <button
+              type="button"
+              data-target-tab="environment"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-900/10 dark:border-slate-700 hover:border-sky-400 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm"
+            >
+              <div class="w-12 h-12 rounded-2xl bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                ${icon('sun', 'w-7 h-7')}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('home_ctrl_weather', 'Weather')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_weather_sub', 'Humidity & climate')}
+                </div>
+              </div>
+            </button>
+
+            <!-- Control 5: Smart Advice (AI) -->
+            <button
+              type="button"
+              data-target-tab="synergy"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-900/10 dark:border-slate-700 hover:border-indigo-400 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm"
+            >
+              <div class="flex items-start justify-between gap-2 w-full">
+                <div class="w-12 h-12 rounded-2xl bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                  ${icon('synergy', 'w-7 h-7')}
+                </div>
+                ${pendingAiCount > 0 ? `
+                  <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-extrabold bg-amber-500 text-slate-950 shrink-0">
+                    ${pendingAiCount > 9 ? '9+' : pendingAiCount}
+                  </span>
+                ` : ''}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('home_ctrl_ai', 'Smart Advice')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_ai_sub', 'Farm tips & alerts')}
+                </div>
+              </div>
+            </button>
+
+            <!-- Control 6: Settings -->
+            <button
+              type="button"
+              data-target-tab="settings"
+              class="cat-module-btn group w-full min-h-[126px] p-4 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-900/10 dark:border-slate-700 hover:border-emerald-400 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.97] cursor-pointer shadow-sm"
+            >
+              <div class="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                ${icon('settings', 'w-7 h-7')}
+              </div>
+              <div class="mt-3">
+                <div class="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                  ${t('nav_settings', 'Settings')}
+                </div>
+                <div class="text-xs font-semibold text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                  ${t('home_ctrl_settings_sub', 'Language & password')}
+                </div>
+              </div>
+            </button>
+          </div>
+        </section>
+      `;
+
+      attachEvents();
+
+      if (scrollParent && prevScroll > 0) {
+        scrollParent.scrollTop = prevScroll;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (scrollParent.scrollTop !== prevScroll) {
+              scrollParent.scrollTop = prevScroll;
+            }
+          });
+        }
+      }
+    } catch (renderErr) {
+      console.error('[FieldOverviewDashboard] Render error:', renderErr);
+      container.innerHTML = `
+        <div class="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-sm border border-emerald-900/10 text-center space-y-3">
+          <p class="text-sm font-bold text-slate-900 dark:text-white">${t('home_temperature_label', 'Field Temperature')}</p>
+          <button type="button" id="btn-home-reload" class="px-5 py-3 rounded-2xl bg-[#0E5431] text-white text-sm font-bold cursor-pointer">
+            ${t('retry', 'Retry')}
           </button>
         </div>
       `;
-      container.querySelector('#btn-overview-recovery-retry')?.addEventListener('click', () => render());
+      container.querySelector('#btn-home-reload')?.addEventListener('click', () => render());
     }
+  }
+
+  function triggerLocationRefresh() {
+    if (isRefreshingLocation) return;
+    isRefreshingLocation = true;
+    render();
+    const req = typeof locationService.requestLocationPermission === 'function'
+      ? locationService.requestLocationPermission({ silent: false })
+      : (typeof locationService.refreshWeather === 'function' ? locationService.refreshWeather() : Promise.resolve());
+    Promise.resolve(req).finally(() => {
+      isRefreshingLocation = false;
+      render();
+    });
   }
 
   function attachEvents() {
-    // Open Customizer Modal
-    container.querySelector('#dash-customize-btn')?.addEventListener('click', () => {
-      const modal = createDashboardSettingsModal({
-        onSettingsChanged: (newSettings) => {
-          widgetSettings = newSettings;
-          render();
-        }
-      });
-      document.body.appendChild(modal);
+    container.querySelector('#btn-refresh-gps')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      triggerLocationRefresh();
     });
 
-    // Manage Zones / Add Zone Buttons
-    container.querySelector('#btn-overview-manage-zones')?.addEventListener('click', () => {
-      if (typeof onOpenCropZoneManager === 'function') onOpenCropZoneManager('zones');
+    container.querySelector('#btn-refresh-location-pill')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      triggerLocationRefresh();
     });
 
-    container.querySelector('#card-overview-add-zone')?.addEventListener('click', () => {
-      if (typeof onOpenCropZoneManager === 'function') onOpenCropZoneManager('zones');
-    });
-
-    // Quick Category Module Buttons
     container.querySelectorAll('.cat-module-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        const tab = btn.getAttribute('data-target-tab');
-        if (tab && onNavigateTab) onNavigateTab(tab);
-      });
-    });
-
-    // Select Plot Click
-    container.querySelectorAll('.field-zone-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
-        const pId = card.getAttribute('data-plot-id');
-        if (pId && onSelectPlot) onSelectPlot(pId);
-      });
-    });
-
-    // GPS Location Refresh & Request
-    container.querySelector('#btn-refresh-location')?.addEventListener('click', async () => {
-      isRefreshingLocation = true;
-      render();
-      try {
-        await locationService.requestLocationPermission({ silent: false });
-      } catch (e) {
-        console.warn('GPS refresh error:', e);
-      } finally {
-        isRefreshingLocation = false;
-        render();
-      }
-    });
-
-    container.querySelector('#btn-request-gps')?.addEventListener('click', () => {
-      openGPSPermissionModal({
-        onResolved: () => render(),
-        onDismiss: () => render()
-      });
-    });
-
-    container.querySelector('#btn-banner-verify-gps')?.addEventListener('click', () => {
-      openGPSPermissionModal({
-        onResolved: () => render(),
-        onDismiss: () => render()
-      });
-    });
-
-    // Quick Valve Actuate
-    container.querySelectorAll('.quick-valve-btn').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const plotId = btn.getAttribute('data-plot-id');
-        const vId = btn.getAttribute('data-valve-id');
-        const gId = btn.getAttribute('data-gate-id');
-        const act = btn.getAttribute('data-action');
-        if (vId) {
-          try {
-            if (act === 'OPEN') {
-              await irrigationControllerAdapter.openValve(vId, { durationMinutes: 30 });
-            } else {
-              await irrigationControllerAdapter.closeValve(vId);
-            }
-          } catch (err) {
-            // Safe fallback if valve adapter is simulated or not pre-registered
-          }
-          if (onActuateValve) onActuateValve({ plotId, valveId: vId, gateId: gId, action: act, duration: 30 });
-          render();
+        const target = btn.getAttribute('data-target-tab');
+        if (target && onNavigateTab) {
+          onNavigateTab(target);
         }
       });
     });
   }
 
-  // Non-destructive in-place dynamic metric update without wiping innerHTML
-  container.updateTelemetry = function(metrics = {}) {
-    if (metrics.mainlinePressureBar !== undefined) {
-      const pEl = container.querySelector('#dash-kpi-pressure');
-      if (pEl) pEl.textContent = metrics.mainlinePressureBar;
-    }
-    if (metrics.consumedLitersToday !== undefined) {
-      const vEl = container.querySelector('#dash-kpi-volume');
-      if (vEl) vEl.textContent = Number(metrics.consumedLitersToday).toLocaleString();
-    }
-  };
+  // Non-destructive telemetry hook kept for compatibility with NativeMobileAppView
+  container.updateTelemetry = function() {};
 
-  // Subscribe to live location and weather updates
+  // Subscribe to live location, weather, and locale updates
   const unsubLocation = locationService.on('locationUpdated', () => render());
   const unsubWeather = locationService.on('weatherUpdated', () => render());
+  const unsubLocale = onLocaleChange(() => render());
 
-  onLocaleChange(() => render());
+  container.destroy = function() {
+    isDestroyed = true;
+    try { if (typeof unsubLocation === 'function') unsubLocation(); } catch (e) {}
+    try { if (typeof unsubWeather === 'function') unsubWeather(); } catch (e) {}
+    try { if (typeof unsubLocale === 'function') unsubLocale(); } catch (e) {}
+  };
 
   render();
 
-  // If initial load and GPS not yet prompted or granted, non-intrusively open modal after short delay
   if (!locationService.hasPrompted() && !locationService.isGPSVerified()) {
     setTimeout(() => {
-      // Check again in case prompted elsewhere
-      if (!locationService.hasPrompted() && !locationService.isGPSVerified()) {
+      if (!isDestroyed && !locationService.hasPrompted() && !locationService.isGPSVerified()) {
         openGPSPermissionModal({
           onResolved: () => render(),
           onDismiss: () => render()

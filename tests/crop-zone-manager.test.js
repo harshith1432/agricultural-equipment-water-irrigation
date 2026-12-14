@@ -225,29 +225,23 @@ export function registerCropZoneManagerTests() {
       expect(openedManager).toBe(true);
     });
 
-    it('renders + Add Zone quick card and button in FieldOverviewDashboard', () => {
+    it('renders simplified temperature + direct controls on FieldOverviewDashboard without cluttered zone cards', () => {
       const plots = Object.values(mockFirestore.data.plots || {});
-      let openedManager = false;
+      let navigatedTo = null;
 
       const dashboard = createFieldOverviewDashboard({
         plots,
         selectedPlotId: 'plot-1',
-        onOpenCropZoneManager: () => { openedManager = true; }
+        onNavigateTab: (tab) => { navigatedTo = tab; }
       });
 
-      expect(dashboard.innerHTML).toContain('+ Add Zone');
-      expect(dashboard.innerHTML).toContain('+ Add New Zone');
+      expect(Boolean(dashboard.querySelector('#home-temperature-card'))).toBe(true);
+      expect(Boolean(dashboard.querySelector('#home-direct-controls'))).toBe(true);
 
-      const topAddBtn = dashboard.querySelector('#btn-overview-manage-zones');
-      expect(topAddBtn).toBeDefined();
-      topAddBtn.click();
-      expect(openedManager).toBe(true);
-
-      openedManager = false;
-      const bottomAddCard = dashboard.querySelector('#card-overview-add-zone');
-      expect(bottomAddCard).toBeDefined();
-      bottomAddCard.click();
-      expect(openedManager).toBe(true);
+      const waterBtn = dashboard.querySelector('[data-target-tab="irrigation"]');
+      expect(Boolean(waterBtn)).toBe(true);
+      waterBtn.click();
+      expect(navigatedTo).toBe('irrigation');
     });
   });
 }
