@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtDate, fmtRelativeAge,
   statusBadge, createSortableTable, openFormModal, closeDialog,
-  openDrawer, showToast, errorBox, emptyBox, attachInfiniteScroll
+  openDrawer, showToast, errorBox, emptyBox, renderPaginationBar
 } from '../dom.js';
 import { state, refreshFarmsCache, triggerSectionRefresh } from '../state.js';
 
@@ -17,8 +17,8 @@ const filterState = {
   status: '',
   farmId: null,
   lastGlobalScope: '',
-  offset: 0,
-  limit: 20
+  page: 0,
+  limit: 10
 };
 
 export async function renderIdentitySection(container) {
@@ -90,17 +90,15 @@ export async function renderIdentitySection(container) {
   });
   tableMount.appendChild(tableObj.region);
 
-  let loadedRows = [];
   let searchTimer = null;
-  let disconnectInfiniteScroll = () => {};
 
   async function reload(reset = true) {
     if (reset) {
-      filterState.offset = 0;
-      loadedRows = [];
+      filterState.page = 0;
     }
     try {
       const effectiveFarm = farmSelect.value;
+      const offset = filterState.page * filterState.limit;
       const res = await apiRequest('/api/admin/users', {
         query: {
           search: filterState.search,
@@ -108,7 +106,7 @@ export async function renderIdentitySection(container) {
           status: filterState.status,
           farmId: effectiveFarm,
           limit: filterState.limit,
-          offset: filterState.offset
+          offset
         }
       });
 
@@ -117,7 +115,6 @@ export async function renderIdentitySection(container) {
       }
 
       const items = res.users || [];
-      loadedRows = reset ? items : loadedRows.concat(items);
 
       // Update summary strip
       clear(summaryHost);
@@ -131,7 +128,7 @@ export async function renderIdentitySection(container) {
         summaryHost.appendChild(el('span', { className: 'stat-summary-item' }, `${sk}: `, el('strong', null, fmtInt(sv))));
       }
 
-      const rowNodes = loadedRows.map((u) => {
+      const rowNodes = items.map((u) => {
         const farmsList = (u.assignedFarms || []).join(', ') || '—';
         const lastMs = u.lastActiveAt ? new Date(u.lastActiveAt).getTime() : 0;
         return el('tr', null,
@@ -149,7 +146,7 @@ export async function renderIdentitySection(container) {
               el('button', {
                 type: 'button',
                 className: 'btn btn-outline btn-xs',
-                onClick: () => openUserInspector(u, () => reload(true))
+                onClick: () => openUserInspector(u, () => reload(false))
               }, 'Inspect')
             )
           )
@@ -158,28 +155,28 @@ export async function renderIdentitySection(container) {
 
       tableObj.setRows(rowNodes);
 
-      disconnectInfiniteScroll();
-      clear(footerMount);
-      const total = res.total ?? loadedRows.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedRows.length} of ${fmtInt(total)}`));
-      if (loadedRows.length < total) {
-        const loadMoreBtn = el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            filterState.offset += filterState.limit;
-            reload(false);
-          }
-        }, `Load ${filterState.limit} more`);
-        footerMount.appendChild(loadMoreBtn);
-        // Infinite scroll: auto-load the next page once this button scrolls
-        // into view, so the user doesn't have to click it explicitly.
-        disconnectInfiniteScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
-      }
+      const total = res.total ?? items.length;
+      renderPaginationBar(footerMount, {
+        page: filterState.page,
+        pageSize: filterState.limit,
+        itemCount: items.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'users',
+        onPageChange: (nextPage) => {
+          filterState.page = nextPage;
+          reload(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          filterState.limit = nextSize;
+          filterState.page = 0;
+          reload(false);
+        }
+      });
     } catch (err) {
       clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load users: ${err.message}`, () => reload(true)));
+      tableMount.appendChild(errorBox(`Failed to load users: ${err.message}`, () => reload(false)));
     }
   }
 

@@ -126,7 +126,7 @@ function matchesWhereClauses(doc, whereClauses = []) {
   return true;
 }
 
-function sortAndSliceDocs(docs, { whereClauses = [], orderByField = null, direction = 'desc', limit = 100, startAfterValue = null } = {}) {
+function sortAndSliceDocs(docs, { whereClauses = [], orderByField = null, direction = 'desc', limit = 100, offset = 0, startAfterValue = null, startAfterDocId = null } = {}) {
   let filtered = whereClauses.length > 0 ? docs.filter(d => matchesWhereClauses(d, whereClauses)) : [...docs];
   if (orderByField) {
     filtered.sort((a, b) => {
@@ -141,11 +141,20 @@ function sortAndSliceDocs(docs, { whereClauses = [], orderByField = null, direct
         ? String(bv ?? '').localeCompare(String(av ?? ''))
         : String(av ?? '').localeCompare(String(bv ?? ''));
     });
+  } else {
+    filtered.sort((a, b) =>
+      direction === 'desc'
+        ? String(b.id ?? '').localeCompare(String(a.id ?? ''))
+        : String(a.id ?? '').localeCompare(String(b.id ?? ''))
+    );
   }
-  let startIdx = 0;
-  if (orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+  let startIdx = Math.max(Number(offset) || 0, 0);
+  if (startAfterDocId) {
+    const idx = filtered.findIndex(d => String(d.id) === String(startAfterDocId));
+    if (idx >= 0) startIdx = idx + 1;
+  } else if (orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
     const idx = filtered.findIndex(d => String(d[orderByField]) === String(startAfterValue));
-    startIdx = idx >= 0 ? idx + 1 : 0;
+    if (idx >= 0) startIdx = idx + 1;
   }
   const parsedLimit = limit ? Math.max(Number(limit), 1) : filtered.length;
   return filtered.slice(startIdx, startIdx + parsedLimit);
@@ -499,35 +508,66 @@ export class FirestoreClient {
   }
 
   /**
-   * Cursor-paginated query: fetches up to `limit` documents ordered by
-   * `orderByField`, optionally starting after `startAfterValue` (the
-   * orderByField value of the last doc on the previous page) for "load
-   * more" pagination. Reads only this page's documents from Firestore -
-   * never the whole collection - so it scales independent of collection size.
+   * Cursor & page-bounded query: fetches strictly up to `limit` documents from
+   * Firestore (default 10), optionally starting after `startAfterDocId` or
+   * `startAfterValue`, or skipping `offset` documents. Never downloads the full
+   * collection on the happy path so Firebase reads stay bounded to page size.
    */
   async queryPage(collectionPath, {
     orderByField = 'createdAt',
     direction = 'desc',
-    limit = 20,
+    limit = 10,
+    offset = 0,
     startAfterValue = null,
+    startAfterDocId = null,
     whereClauses = []
   } = {}) {
     await this.ensureReady();
+    const parsedLimit = Math.max(Number(limit) || 10, 1);
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
+
     if (this.adminDb) {
       try {
+        const FieldPath = adminFirestore?.FieldPath || (await import('firebase-admin/firestore')).FieldPath;
         let ref = this.adminDb.collection(collectionPath);
         for (const [field, op, value] of whereClauses) {
           ref = ref.where(field, op, value);
         }
-        ref = ref.orderBy(orderByField, direction).limit(limit);
-        if (startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
-          ref = ref.startAfter(startAfterValue);
+        if (orderByField) {
+          ref = ref.orderBy(orderByField, direction);
+        } else if (FieldPath?.documentId) {
+          ref = ref.orderBy(FieldPath.documentId(), direction);
         }
+
+        let appliedCursor = false;
+        if (startAfterDocId) {
+          try {
+            const cursorSnap = await this.adminDb.doc(`${collectionPath}/${startAfterDocId}`).get();
+            if (cursorSnap.exists) {
+              ref = ref.startAfter(cursorSnap);
+              appliedCursor = true;
+            }
+          } catch {
+            // Fall back to offset if cursor lookup fails
+          }
+        }
+        if (!appliedCursor && orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
+          ref = ref.startAfter(startAfterValue);
+          appliedCursor = true;
+        }
+        if (!appliedCursor && parsedOffset > 0 && typeof ref.offset === 'function') {
+          ref = ref.offset(parsedOffset);
+        }
+
+        ref = ref.limit(parsedLimit);
         const snap = await ref.get();
         const docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         const lastDoc = snap.docs[snap.docs.length - 1];
-        const nextCursor = lastDoc ? (lastDoc.get(orderByField) ?? null) : null;
-        return { docs, nextCursor, hasMore: docs.length === limit };
+        const lastDocId = lastDoc ? lastDoc.id : null;
+        const nextCursor = lastDoc
+          ? (orderByField ? (lastDoc.get(orderByField) ?? lastDocId) : lastDocId)
+          : null;
+        return { docs, nextCursor, lastDocId, hasMore: docs.length === parsedLimit };
       } catch (err) {
         if (err.code !== 9 && !String(err.message).includes('FAILED_PRECONDITION')) {
           console.warn(`[FirestoreClient] queryPage error: ${err.message}`);
@@ -541,9 +581,11 @@ export class FirestoreClient {
             }
             const snap = await ref.get();
             const allFiltered = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-            const page = sortAndSliceDocs(allFiltered, { orderByField, direction, limit, startAfterValue });
-            const nextCursor = page.length ? (page[page.length - 1][orderByField] ?? null) : null;
-            return { docs: page, nextCursor, hasMore: page.length === limit };
+            const page = sortAndSliceDocs(allFiltered, { orderByField, direction, limit: parsedLimit, offset: parsedOffset, startAfterValue, startAfterDocId });
+            const last = page[page.length - 1];
+            const lastDocId = last ? last.id : null;
+            const nextCursor = last ? (orderByField ? (last[orderByField] ?? lastDocId) : lastDocId) : null;
+            return { docs: page, nextCursor, lastDocId, hasMore: page.length === parsedLimit };
           } catch {
             // Fall through to full fetch fallback
           }
@@ -552,9 +594,11 @@ export class FirestoreClient {
     }
     // REST/offline fallback: full fetch + in-memory filter/sort/slice.
     const all = (await this.getCollection(collectionPath)) || [];
-    const page = sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit, startAfterValue });
-    const nextCursor = page.length ? (page[page.length - 1][orderByField] ?? null) : null;
-    return { docs: page, nextCursor, hasMore: page.length === limit };
+    const page = sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit: parsedLimit, offset: parsedOffset, startAfterValue, startAfterDocId });
+    const last = page[page.length - 1];
+    const lastDocId = last ? last.id : null;
+    const nextCursor = last ? (orderByField ? (last[orderByField] ?? lastDocId) : lastDocId) : null;
+    return { docs: page, nextCursor, lastDocId, hasMore: page.length === parsedLimit };
   }
 
   /**

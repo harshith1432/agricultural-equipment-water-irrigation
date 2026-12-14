@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtRelativeAge,
   statusBadge, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, showToast, errorBox, attachInfiniteScroll
+  openFormModal, closeDialog, showToast, errorBox, renderPaginationBar
 } from '../dom.js';
 import { state, getFarmLabel } from '../state.js';
 
@@ -109,15 +109,12 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
   });
   tableMount.appendChild(tableObj.region);
 
-  let loadedIncidents = [];
-  let incidentOffset = 0;
-  const incidentLimit = 20;
-  let disconnectIncidentScroll = () => {};
+  let page = 0;
+  let pageSize = 10;
 
   async function loadIncidents(reset = true) {
     if (reset) {
-      incidentOffset = 0;
-      loadedIncidents = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/safety-incidents', {
@@ -125,17 +122,14 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
           status: statusFilter.value,
           severity: sevFilter.value,
           farmId: state.scopeFarmId,
-          limit: incidentLimit,
-          offset: incidentOffset
-        },
-        forceRefresh: reset
+          limit: pageSize,
+          offset: page * pageSize
+        }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
-      const page = res.incidents || [];
-      loadedIncidents = reset ? page : loadedIncidents.concat(page);
-      const list = loadedIncidents;
+      const list = res.incidents || [];
       tableObj.setRows(list.map((inc) => {
         const st = String(inc.status || 'open').toLowerCase();
         const sev = String(inc.severity || 'WARN').toUpperCase();
@@ -154,9 +148,9 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
               ? el('div', { className: 'cell-actions' },
                   createActionMenu([
                     st === 'open'
-                      ? { label: 'Acknowledge', onClick: () => openIncidentActionModal(inc, 'acknowledge', loadIncidents) }
+                      ? { label: 'Acknowledge', onClick: () => openIncidentActionModal(inc, 'acknowledge', () => loadIncidents(false)) }
                       : null,
-                    { label: 'Resolve', onClick: () => openIncidentActionModal(inc, 'resolve', loadIncidents) }
+                    { label: 'Resolve', onClick: () => openIncidentActionModal(inc, 'resolve', () => loadIncidents(false)) }
                   ])
                 )
               : el('span', { className: 'mono-meta' }, inc.resolvedBy || 'Resolved')
@@ -164,25 +158,28 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
         );
       }));
 
-      disconnectIncidentScroll();
-      clear(footerMount);
-      const total = res.total ?? loadedIncidents.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedIncidents.length} of ${fmtInt(total)}`));
-      if (res.hasMore || loadedIncidents.length < total) {
-        const loadMoreBtn = el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            incidentOffset += incidentLimit;
-            loadIncidents(false);
-          }
-        }, `Load ${incidentLimit} more`);
-        footerMount.appendChild(loadMoreBtn);
-        disconnectIncidentScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
-      }
+      const total = res.total ?? list.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: list.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'incidents',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          loadIncidents(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          loadIncidents(false);
+        }
+      });
     } catch (err) {
+      clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load safety incidents: ${err.message}`, () => loadIncidents(true)));
+      tableMount.appendChild(errorBox(`Failed to load safety incidents: ${err.message}`, () => loadIncidents(false)));
     }
   }
 

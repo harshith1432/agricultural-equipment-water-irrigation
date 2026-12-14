@@ -284,10 +284,15 @@ router.get('/admin/stream', requireAdmin, (req, res) => {
 // 2. OVERVIEW, HEALTH & PLATFORM SETTINGS
 // ===========================================================================
 
+function isForceRefresh(req) {
+  return req.query?.refresh === 'true' || req.query?.forceRefresh === 'true';
+}
+
 router.get('/admin/overview', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.getOverview({
     farmId: req.query.farmId || null,
-    window: req.query.window || '24h'
+    window: req.query.window || '24h',
+    forceRefresh: isForceRefresh(req)
   });
   res.status(200).json({ success: true, ...result });
 }));
@@ -369,7 +374,8 @@ router.get('/admin/users', requireRole(['superadmin', 'admin', 'farm_owner']), a
   }
 
   const parsedOffset = Math.max(Number(req.query.offset) || 0, 0);
-  const parsedLimit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 200);
+  const parsedLimit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 200);
+  const forceRefresh = isForceRefresh(req);
 
   if (!isUnrestricted) {
     // Enforce multi-tenant isolation strictly across user's assignedFarms
@@ -413,7 +419,9 @@ router.get('/admin/users', requireRole(['superadmin', 'admin', 'farm_owner']), a
     sortBy: sortBy || 'lastActiveAt',
     sortDir: sortDir || 'desc',
     limit: parsedLimit,
-    offset: parsedOffset
+    offset: parsedOffset,
+    cursor: req.query.cursor || null,
+    forceRefresh
   });
 
   return res.status(200).json({ success: true, ...result });
@@ -542,7 +550,10 @@ router.get('/admin/farms', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listFarms({
     search: req.query.search || null,
     limit: req.query.limit,
-    offset: req.query.offset
+    offset: req.query.offset,
+    cursor: req.query.cursor || null,
+    summaryOnly: req.query.summaryOnly === 'true',
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -623,7 +634,9 @@ router.get('/admin/devices', requireAdmin, asyncHandler(async (req, res) => {
     search: req.query.search || null,
     farmId: req.query.farmId || null,
     limit: req.query.limit,
-    offset: req.query.offset
+    offset: req.query.offset,
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -794,7 +807,8 @@ router.get('/admin/irrigation-logs', requireAdmin, asyncHandler(async (req, res)
     action: req.query.action || null,
     limit: isCsv ? (req.query.limit || 1000) : req.query.limit,
     offset: req.query.offset,
-    cursor: req.query.cursor || null
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
 
   if (isCsv) {
@@ -819,7 +833,8 @@ router.get('/admin/irrigation-logs', requireAdmin, asyncHandler(async (req, res)
 router.get('/admin/water-accounting', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.getWaterAccounting({
     farmId: req.query.farmId || null,
-    window: req.query.window || '30d'
+    window: req.query.window || '30d',
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -838,7 +853,8 @@ router.get('/admin/scans/spectral', requireAdmin, asyncHandler(async (req, res) 
     search: req.query.search || null,
     limit: isCsv ? (req.query.limit || 1000) : req.query.limit,
     offset: req.query.offset,
-    cursor: req.query.cursor || null
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
 
   if (isCsv) {
@@ -890,7 +906,8 @@ router.get('/admin/scans/soil', requireAdmin, asyncHandler(async (req, res) => {
     plotId: req.query.plotId || null,
     limit: req.query.limit,
     offset: req.query.offset,
-    cursor: req.query.cursor || null
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -983,7 +1000,9 @@ router.get('/admin/safety-incidents', requireAdmin, asyncHandler(async (req, res
     severity: req.query.severity || null,
     farmId: req.query.farmId || null,
     limit: req.query.limit,
-    offset: req.query.offset
+    offset: req.query.offset,
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -1021,7 +1040,9 @@ router.get('/admin/audit-logs', requireAdmin, asyncHandler(async (req, res) => {
     limit: isCsv ? (req.query.limit || 1000) : req.query.limit,
     offset: req.query.offset,
     before: req.query.before || null,
-    includeStats: req.query.includeStats === 'true'
+    cursor: req.query.cursor || null,
+    includeStats: req.query.includeStats === 'true',
+    forceRefresh: isForceRefresh(req)
   });
 
   if (isCsv) {
@@ -1126,7 +1147,9 @@ router.get('/admin/tickets', requireAdmin, asyncHandler(async (req, res) => {
     farmId: req.query.farmId || null,
     search: req.query.search || null,
     limit: req.query.limit,
-    offset: req.query.offset
+    offset: req.query.offset,
+    cursor: req.query.cursor || null,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));

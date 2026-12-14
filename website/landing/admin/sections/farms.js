@@ -90,8 +90,7 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
     if (resetPage) { page = 0; lastQuery = q; }
     try {
       const res = await apiRequest('/api/admin/farms', {
-        query: { search: q, limit: pageSize, offset: page * pageSize },
-        forceRefresh: true
+        query: { search: q, limit: pageSize, offset: page * pageSize }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);

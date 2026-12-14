@@ -516,7 +516,85 @@ function buildWaterAccountingPayload(logs, farms, window = '30d', farmId = null)
   };
 }
 
+const DEFAULT_READ_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const READ_CACHE_MAX_ENTRIES = 250;
+
 export class AdminConsoleService {
+  constructor() {
+    this._readCache = new Map(); // key -> { expiresAt, cachedAt, value }
+  }
+
+  _cacheKey(namespace, params = {}) {
+    const clean = {};
+    for (const k of Object.keys(params || {}).sort()) {
+      const v = params[k];
+      if (v !== undefined && v !== null && v !== '' && k !== 'forceRefresh' && k !== 'refresh') {
+        clean[k] = v;
+      }
+    }
+    return `${namespace}:${JSON.stringify(clean)}`;
+  }
+
+  async _cached(namespace, params, loader, { ttlMs = DEFAULT_READ_CACHE_TTL_MS, forceRefresh = false } = {}) {
+    // Keep test runs deterministic unless explicitly testing cache behavior
+    const useCache = process.env.NODE_ENV !== 'test' || Boolean(this._enableCacheInTest);
+    const key = this._cacheKey(namespace, params);
+    const now = Date.now();
+
+    if (useCache && !forceRefresh) {
+      const hit = this._readCache.get(key);
+      if (hit && hit.expiresAt > now) {
+        return { ...hit.value, cached: true, cachedAt: hit.cachedAt };
+      }
+    }
+
+    const value = await loader();
+    const cachedAt = new Date().toISOString();
+
+    if (useCache && value && typeof value === 'object') {
+      if (this._readCache.size >= READ_CACHE_MAX_ENTRIES) {
+        const oldestKey = this._readCache.keys().next().value;
+        if (oldestKey) this._readCache.delete(oldestKey);
+      }
+      this._readCache.set(key, {
+        expiresAt: now + ttlMs,
+        cachedAt,
+        value
+      });
+    }
+
+    return { ...value, cached: false, cachedAt };
+  }
+
+  invalidateReadCache(scope = null) {
+    if (!scope || scope === 'all') {
+      this._readCache.clear();
+      return;
+    }
+    const scopeMap = {
+      users: ['users:', 'overview:'],
+      farms: ['farms:', 'plots:', 'overview:', 'quotas:'],
+      plots: ['plots:', 'farms:', 'overview:', 'quotas:'],
+      crops: ['crops:', 'overview:'],
+      devices: ['devices:', 'farms:', 'plots:', 'overview:', 'quotas:'],
+      irrigation: ['irrigation_logs:', 'water_accounting:', 'plots:', 'farms:', 'overview:'],
+      schedules: ['schedules:', 'overview:'],
+      spectral: ['spectral_scans:', 'overview:', 'quotas:'],
+      soil: ['soil_scans:', 'overview:'],
+      safety: ['safety_incidents:', 'overview:'],
+      audit: ['audit_logs:'],
+      tickets: ['tickets:', 'overview:'],
+      settings: ['settings:', 'overview:'],
+      subscriptions: ['farms:', 'subscriptions:', 'quotas:', 'overview:']
+    };
+    const prefixes = scopeMap[scope] || [`${scope}:`, 'overview:'];
+    for (const key of this._readCache.keys()) {
+      if (prefixes.some(p => key.startsWith(p))) {
+        this._readCache.delete(key);
+      }
+    }
+  }
+
   emitEvent(eventName, payload) {
     const data = { ...payload, ts: payload?.ts || new Date().toISOString() };
     adminEvents.emit(eventName, data);
@@ -525,6 +603,7 @@ export class AdminConsoleService {
   }
 
   emitInvalidation(scope, farmId = null, reason = 'mutation') {
+    this.invalidateReadCache(scope);
     this.emitEvent('metrics_invalidate', {
       scope,
       farmId,
@@ -580,6 +659,7 @@ export class AdminConsoleService {
     record.integrityHash = crypto.createHash('sha256').update(auditIntegrityPayload(record)).digest('hex');
 
     await firestoreClient.setDocument(`audit_logs/${id}`, record, { merge: false });
+    this.invalidateReadCache('audit');
 
     // Keep enterpriseStore ring buffer coherent for immediate reads
     enterpriseStore.auditLogs.unshift(record);
@@ -601,132 +681,161 @@ export class AdminConsoleService {
     status = null,
     riskLevel = null,
     since = null,
-    limit = 20,
+    limit = 10,
     offset = 0,
     before = null,
-    includeStats = false
+    cursor = null,
+    includeStats = false,
+    forceRefresh = false
   } = {}) {
-    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 1000);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
+    return this._cached(
+      'audit_logs',
+      { category, severity, action, actor, farmId, search, status, riskLevel, since, limit, offset, before, cursor, includeStats },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 1000);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const effectiveCursor = cursor || before || null;
 
-    // Fetch live Firestore audit_logs (capped page or full if filters active)
-    const whereClauses = [];
-    if (category) whereClauses.push(['category', '==', String(category).toUpperCase()]);
-    if (severity) whereClauses.push(['severity', '==', String(severity).toUpperCase()]);
-    if (farmId) whereClauses.push(['farmId', '==', farmId]);
+        const whereClauses = [];
+        if (category) whereClauses.push(['category', '==', String(category).toUpperCase()]);
+        if (severity) whereClauses.push(['severity', '==', String(severity).toUpperCase()]);
+        if (farmId) whereClauses.push(['farmId', '==', farmId]);
 
-    const pageRes = await firestoreClient.queryPage('audit_logs', {
-      orderByField: 'timestamp',
-      direction: 'desc',
-      limit: Math.max(parsedLimit + parsedOffset + 100, 300),
-      whereClauses
-    });
+        const hasInMemoryFilters = Boolean(action || actor || search || status || riskLevel || since);
 
-    const merged = new Map();
-    for (const l of (pageRes.docs || [])) {
-      const norm = normalizeAuditLogRecord(l);
-      merged.set(norm.id, norm);
-    }
-    for (const l of enterpriseStore.auditLogs) {
-      const norm = normalizeAuditLogRecord(l);
-      merged.set(norm.id, norm);
-    }
+        // Strictly read ONLY the requested page size (e.g. 10 docs) from Firestore
+        // when no free-text/in-memory filter requires scanning a wider slice.
+        const queryLimit = hasInMemoryFilters
+          ? Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 500)
+          : parsedLimit;
 
-    let logs = Array.from(merged.values()).sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+        const [pageRes, exactCount] = await Promise.all([
+          firestoreClient.queryPage('audit_logs', {
+            orderByField: 'timestamp',
+            direction: 'desc',
+            limit: queryLimit,
+            offset: hasInMemoryFilters ? 0 : (effectiveCursor ? 0 : parsedOffset),
+            startAfterValue: hasInMemoryFilters ? null : effectiveCursor,
+            whereClauses
+          }),
+          hasInMemoryFilters
+            ? Promise.resolve(null)
+            : firestoreClient.countCollection('audit_logs', whereClauses).catch(() => null)
+        ]);
 
-    if (category) {
-      const cat = String(category).toUpperCase();
-      logs = logs.filter(l => String(l.category || '').toUpperCase() === cat);
-    }
-    if (severity) {
-      const sev = String(severity).toUpperCase();
-      logs = logs.filter(l => String(l.severity || '').toUpperCase() === sev);
-    }
-    if (action) {
-      const act = String(action).toLowerCase();
-      logs = logs.filter(l => String(l.action || '').toLowerCase().includes(act));
-    }
-    if (actor) {
-      const actr = String(actor).toLowerCase();
-      logs = logs.filter(l => String(l.actor || '').toLowerCase().includes(actr) || String(l.actorUid || '').toLowerCase() === actr);
-    }
-    if (farmId) {
-      logs = logs.filter(l => l.farmId === farmId);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      logs = logs.filter(l =>
-        String(l.action || '').toLowerCase().includes(q) ||
-        String(l.actor || '').toLowerCase().includes(q) ||
-        String(l.targetId || '').toLowerCase().includes(q) ||
-        String(l.reason || '').toLowerCase().includes(q) ||
-        String(l.category || '').toLowerCase().includes(q)
-      );
-    }
-    if (before) {
-      const beforeMs = toMillis(before);
-      if (beforeMs > 0) {
-        logs = logs.filter(l => toMillis(l.timestamp) < beforeMs);
-      }
-    }
-    if (since) {
-      const sinceMs = toMillis(since);
-      if (sinceMs > 0) {
-        logs = logs.filter(l => toMillis(l.timestamp) >= sinceMs);
-      }
-    }
-    if (status) {
-      const st = String(status).toUpperCase();
-      logs = logs.filter(l => l.status === st);
-    }
-    if (riskLevel) {
-      const rl = String(riskLevel).toLowerCase();
-      logs = logs.filter(l => String(l.riskLevel || '').toLowerCase() === rl);
-    }
+        const merged = new Map();
+        for (const l of (pageRes.docs || [])) {
+          const norm = normalizeAuditLogRecord(l);
+          merged.set(norm.id, norm);
+        }
+        // Only merge local in-memory store when Firestore returned nothing or in test/offline mode
+        if (!firestoreClient.adminDb || process.env.NODE_ENV === 'test') {
+          for (const l of enterpriseStore.auditLogs) {
+            const norm = normalizeAuditLogRecord(l);
+            merged.set(norm.id, norm);
+          }
+        }
 
-    const total = logs.length;
-    const page = logs.slice(parsedOffset, parsedOffset + parsedLimit);
-    const last = page[page.length - 1];
+        let logs = Array.from(merged.values()).sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
 
-    // Resolve geo-location + device label only for the page actually being
-    // returned (not the whole filtered set) - geolocation is a per-IP
-    // network call, so bounding it to ~1000 rows max keeps this cheap.
-    const ipLocations = await resolveLocations(page.map(l => l.ipAddress));
-    const enrichedPage = page.map(l => {
-      const ua = parseUserAgent(l.userAgent);
-      return {
-        ...l,
-        location: l.ipAddress ? formatLocation(ipLocations.get(l.ipAddress)) : null,
-        device: ua.device,
-        deviceLabel: ua.label
-      };
-    });
+        if (category) {
+          const cat = String(category).toUpperCase();
+          logs = logs.filter(l => String(l.category || '').toUpperCase() === cat);
+        }
+        if (severity) {
+          const sev = String(severity).toUpperCase();
+          logs = logs.filter(l => String(l.severity || '').toUpperCase() === sev);
+        }
+        if (action) {
+          const act = String(action).toLowerCase();
+          logs = logs.filter(l => String(l.action || '').toLowerCase().includes(act));
+        }
+        if (actor) {
+          const actr = String(actor).toLowerCase();
+          logs = logs.filter(l => String(l.actor || '').toLowerCase().includes(actr) || String(l.actorUid || '').toLowerCase() === actr);
+        }
+        if (farmId) {
+          logs = logs.filter(l => l.farmId === farmId);
+        }
+        if (search) {
+          const q = String(search).trim().toLowerCase();
+          logs = logs.filter(l =>
+            String(l.action || '').toLowerCase().includes(q) ||
+            String(l.actor || '').toLowerCase().includes(q) ||
+            String(l.targetId || '').toLowerCase().includes(q) ||
+            String(l.reason || '').toLowerCase().includes(q) ||
+            String(l.category || '').toLowerCase().includes(q)
+          );
+        }
+        if (effectiveCursor && hasInMemoryFilters) {
+          const beforeMs = toMillis(effectiveCursor);
+          if (beforeMs > 0) {
+            logs = logs.filter(l => toMillis(l.timestamp) < beforeMs);
+          }
+        }
+        if (since) {
+          const sinceMs = toMillis(since);
+          if (sinceMs > 0) {
+            logs = logs.filter(l => toMillis(l.timestamp) >= sinceMs);
+          }
+        }
+        if (status) {
+          const st = String(status).toUpperCase();
+          logs = logs.filter(l => l.status === st);
+        }
+        if (riskLevel) {
+          const rl = String(riskLevel).toLowerCase();
+          logs = logs.filter(l => String(l.riskLevel || '').toLowerCase() === rl);
+        }
 
-    let stats = null;
-    if (includeStats) {
-      const [totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions] = await Promise.all([
-        firestoreClient.countCollection('audit_logs'),
-        firestoreClient.countCollection('audit_logs', [['severity', '==', 'CRITICAL']]),
-        firestoreClient.countCollection('audit_logs', [['severity', '==', 'WARN']]),
-        firestoreClient.countCollection('audit_logs', [['oldState', '!=', null]]),
-        adminSessionStore.listActive().then(s => s.length)
-      ]);
-      stats = { totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions };
-    }
+        const useServerSlice = Boolean(firestoreClient.adminDb) && !hasInMemoryFilters && process.env.NODE_ENV !== 'test';
+        const page = useServerSlice
+          ? logs.slice(0, parsedLimit)
+          : logs.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? exactCount : logs.length;
+        const last = page[page.length - 1];
 
-    return {
-      ok: true,
-      logs: enrichedPage,
-      data: enrichedPage,
-      count: enrichedPage.length,
-      total,
-      totalMatching: total,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < total,
-      nextCursor: last ? last.timestamp : null,
-      stats
-    };
+        const ipLocations = await resolveLocations(page.map(l => l.ipAddress));
+        const enrichedPage = page.map(l => {
+          const ua = parseUserAgent(l.userAgent);
+          return {
+            ...l,
+            location: l.ipAddress ? formatLocation(ipLocations.get(l.ipAddress)) : null,
+            device: ua.device,
+            deviceLabel: ua.label
+          };
+        });
+
+        let stats = null;
+        if (includeStats) {
+          const [totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions] = await Promise.all([
+            firestoreClient.countCollection('audit_logs'),
+            firestoreClient.countCollection('audit_logs', [['severity', '==', 'CRITICAL']]),
+            firestoreClient.countCollection('audit_logs', [['severity', '==', 'WARN']]),
+            firestoreClient.countCollection('audit_logs', [['oldState', '!=', null]]),
+            adminSessionStore.listActive().then(s => s.length)
+          ]);
+          stats = { totalEvents, criticalIncidents, securityAlerts, dataModifications, activeSessions };
+        }
+
+        return {
+          ok: true,
+          logs: enrichedPage,
+          data: enrichedPage,
+          count: enrichedPage.length,
+          total,
+          totalMatching: total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (page.length === parsedLimit && parsedOffset + page.length < total)
+            : (parsedOffset + page.length < total),
+          nextCursor: last ? last.timestamp : null,
+          stats
+        };
+      },
+      { ttlMs: 60 * 1000, forceRefresh }
+    );
   }
 
   /**
@@ -768,11 +877,19 @@ export class AdminConsoleService {
   // 2. OVERVIEW, LIVE AGGREGATIONS, HEALTH & SETTINGS
   // =========================================================================
 
-  async getOverview({ farmId = null, window = '24h' } = {}) {
+  async getOverview({ farmId = null, window = '24h', forceRefresh = false } = {}) {
+    return this._cached('overview', { farmId, window }, async () => {
+      return this._computeOverview({ farmId, window });
+    }, { ttlMs: 2 * 60 * 1000, forceRefresh });
+  }
+
+  async _computeOverview({ farmId = null, window = '24h' } = {}) {
     const winSpec = resolveWindowSpec(window);
     const { nowMs, startMs, bucketMs, buckets } = winSpec;
     const dayAgoMs = nowMs - 24 * 60 * 60 * 1000;
 
+    // Tightly bounded recent slices (instead of pulling 2,000+ historical docs per
+    // collection) paired with server-side count() aggregations for accurate totals.
     const [
       farmsRaw,
       plotsRaw,
@@ -795,10 +912,10 @@ export class AdminConsoleService {
       envReadingsPage,
       settingsRes
     ] = await Promise.all([
-      farmId ? firestoreClient.getDoc(`farms/${farmId}`).then(f => (f ? [f] : [])) : firestoreClient.getCollection('farms'),
-      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
-      firestoreClient.getCollection('users'),
-      firestoreClient.getCollection('devices'),
+      farmId ? firestoreClient.getDoc(`farms/${farmId}`).then(f => (f ? [f] : [])) : firestoreClient.queryPage('farms', { orderByField: null, limit: 100 }).then(r => r.docs || []),
+      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 200 }),
+      firestoreClient.queryPage('users', { orderByField: null, limit: 200 }).then(r => r.docs || []),
+      firestoreClient.queryPage('devices', { orderByField: null, limit: 200 }).then(r => r.docs || []),
       farmId
         ? firestoreClient.countCollection('spectral_scans', [['farmId', '==', farmId]])
         : firestoreClient.countCollection('spectral_scans'),
@@ -808,28 +925,22 @@ export class AdminConsoleService {
       firestoreClient.queryPage('spectral_scans', {
         orderByField: 'syncedAt',
         direction: 'desc',
-        limit: 500,
+        limit: 100,
         ...(farmId ? { whereClauses: [['farmId', '==', farmId]] } : {})
       }),
       farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/spectralScans`)
-        : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: 500 }),
+        ? firestoreClient.queryPage(`farms/${farmId}/spectralScans`, { orderByField: 'timestamp', direction: 'desc', limit: 50 }).then(r => r.docs || [])
+        : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: 50 }),
       farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/leafScans`)
-        : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 500 }),
-      // soil_scans/irrigation_logs/safety_incidents/support_tickets/environment_readings
-      // are unbounded, ever-growing collections - getCollection() downloaded
-      // every document in full history on every single overview load. These
-      // all need at most a recent, ordered slice for the time-series buckets
-      // and breakdown counts actually rendered, so bound them with queryPage()
-      // the same way spectral_scans/appEvents already are above.
-      firestoreClient.queryPage('soil_scans', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
-      firestoreClient.queryPage('irrigation_logs', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
+        ? firestoreClient.queryPage(`farms/${farmId}/leafScans`, { orderByField: 'scannedAt', direction: 'desc', limit: 50 }).then(r => r.docs || [])
+        : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 50 }),
+      firestoreClient.queryPage('soil_scans', { orderByField: 'timestamp', direction: 'desc', limit: 100 }),
+      firestoreClient.queryPage('irrigation_logs', { orderByField: 'timestamp', direction: 'desc', limit: 150 }),
       farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
-        : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 1000 }),
-      firestoreClient.queryPage('safety_incidents', { orderByField: 'createdAt', direction: 'desc', limit: 1000 }),
-      firestoreClient.queryPage('support_tickets', { orderByField: 'createdAt', direction: 'desc', limit: 1000 }),
+        ? firestoreClient.queryPage(`farms/${farmId}/irrigationLogs`, { orderByField: 'timestamp', direction: 'desc', limit: 50 }).then(r => r.docs || [])
+        : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 50 }),
+      firestoreClient.queryPage('safety_incidents', { orderByField: 'createdAt', direction: 'desc', limit: 50 }),
+      firestoreClient.queryPage('support_tickets', { orderByField: 'createdAt', direction: 'desc', limit: 50 }),
       firestoreClient.getDoc('platformStats/downloads'),
       farmId
         ? firestoreClient.countCollection('appEvents', [['farmId', '==', farmId]])
@@ -837,11 +948,11 @@ export class AdminConsoleService {
       firestoreClient.queryPage('appEvents', {
         orderByField: 'createdAt',
         direction: 'desc',
-        limit: 500,
+        limit: 100,
         ...(farmId ? { whereClauses: [['farmId', '==', farmId]] } : {})
       }),
-      firestoreClient.getCollection('peripherals'),
-      firestoreClient.queryPage('environment_readings', { orderByField: 'timestamp', direction: 'desc', limit: 2000 }),
+      firestoreClient.queryPage('peripherals', { orderByField: null, limit: 100 }).then(r => r.docs || []),
+      firestoreClient.queryPage('environment_readings', { orderByField: 'timestamp', direction: 'desc', limit: 50 }),
       this.getSettings()
     ]);
 
@@ -1230,70 +1341,131 @@ export class AdminConsoleService {
     farmId = null,
     sortBy = 'lastActiveAt',
     sortDir = 'desc',
-    limit = 20,
-    offset = 0
+    limit = 10,
+    offset = 0,
+    cursor = null,
+    forceRefresh = false
   } = {}) {
-    const fetchedUsers = await firestoreClient.getCollection('users');
-    const rawUsers = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
-    const normalized = rawUsers.map(normalizeUserRecord);
+    return this._cached(
+      'users',
+      { search, role, status, farmId, sortBy, sortDir, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 200);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const canServerPaginate = Boolean(firestoreClient.adminDb) && !search && !farmId && process.env.NODE_ENV !== 'test';
 
-    const rolesBreakdown = {};
-    const statusBreakdown = {};
-    for (const u of normalized) {
-      rolesBreakdown[u.role] = (rolesBreakdown[u.role] || 0) + 1;
-      statusBreakdown[u.status] = (statusBreakdown[u.status] || 0) + 1;
-    }
+        if (canServerPaginate) {
+          const whereClauses = [];
+          if (role) whereClauses.push(['role', '==', normalizeRole(role)]);
+          if (status) whereClauses.push(['status', '==', String(status).trim().toLowerCase()]);
 
-    let filtered = [...normalized];
-    if (role) {
-      const targetRole = normalizeRole(role);
-      filtered = filtered.filter(u => u.role === targetRole);
-    }
-    if (status) {
-      const st = String(status).trim().toLowerCase();
-      filtered = filtered.filter(u => u.status === st);
-    }
-    if (farmId) {
-      filtered = filtered.filter(u => u.assignedFarms.includes(farmId) || u.farmId === farmId);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      filtered = filtered.filter(u =>
-        String(u.name || '').toLowerCase().includes(q) ||
-        String(u.email || '').toLowerCase().includes(q) ||
-        String(u.uid || '').toLowerCase().includes(q) ||
-        String(u.title || '').toLowerCase().includes(q) ||
-        String(u.organization || '').toLowerCase().includes(q)
-      );
-    }
+          const [pageRes, exactCount, ...roleCounts] = await Promise.all([
+            firestoreClient.queryPage('users', {
+              orderByField: null,
+              direction: 'desc',
+              limit: parsedLimit,
+              offset: cursor ? 0 : parsedOffset,
+              startAfterDocId: cursor || null,
+              whereClauses
+            }),
+            firestoreClient.countCollection('users', whereClauses).catch(() => null),
+            ...VALID_ROLES.map(r => firestoreClient.countCollection('users', [['role', '==', r]]).catch(() => 0)),
+            firestoreClient.countCollection('users', [['status', '==', 'active']]).catch(() => 0),
+            firestoreClient.countCollection('users', [['status', '==', 'suspended']]).catch(() => 0)
+          ]);
 
-    const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
-    filtered.sort((a, b) => {
-      if (sortBy === 'name' || sortBy === 'email' || sortBy === 'role') {
-        return String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir;
-      }
-      const am = toMillis(a[sortBy] || a.lastActiveAt || a.createdAt);
-      const bm = toMillis(b[sortBy] || b.lastActiveAt || b.createdAt);
-      return (am - bm) * dir;
-    });
+          const page = (pageRes.docs || []).map(normalizeUserRecord);
+          const rolesBreakdown = {};
+          VALID_ROLES.forEach((r, idx) => {
+            if (roleCounts[idx] > 0) rolesBreakdown[r] = roleCounts[idx];
+          });
+          const activeCount = roleCounts[VALID_ROLES.length] || 0;
+          const suspendedCount = roleCounts[VALID_ROLES.length + 1] || 0;
+          const statusBreakdown = {};
+          if (activeCount > 0) statusBreakdown.active = activeCount;
+          if (suspendedCount > 0) statusBreakdown.suspended = suspendedCount;
 
-    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 200);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+          const total = exactCount !== null ? exactCount : page.length;
+          return {
+            ok: true,
+            users: page,
+            data: page,
+            count: page.length,
+            total,
+            totalMatching: total,
+            limit: parsedLimit,
+            offset: parsedOffset,
+            hasMore: page.length === parsedLimit && parsedOffset + page.length < total,
+            nextCursor: pageRes.lastDocId || null,
+            rolesBreakdown,
+            statusBreakdown
+          };
+        }
 
-    return {
-      ok: true,
-      users: page,
-      data: page,
-      count: page.length,
-      total: filtered.length,
-      totalMatching: filtered.length,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < filtered.length,
-      rolesBreakdown,
-      statusBreakdown
-    };
+        const fetchedUsers = await firestoreClient.getCollection('users');
+        const rawUsers = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
+        const normalized = rawUsers.map(normalizeUserRecord);
+
+        const rolesBreakdown = {};
+        const statusBreakdown = {};
+        for (const u of normalized) {
+          rolesBreakdown[u.role] = (rolesBreakdown[u.role] || 0) + 1;
+          statusBreakdown[u.status] = (statusBreakdown[u.status] || 0) + 1;
+        }
+
+        let filtered = [...normalized];
+        if (role) {
+          const targetRole = normalizeRole(role);
+          filtered = filtered.filter(u => u.role === targetRole);
+        }
+        if (status) {
+          const st = String(status).trim().toLowerCase();
+          filtered = filtered.filter(u => u.status === st);
+        }
+        if (farmId) {
+          filtered = filtered.filter(u => u.assignedFarms.includes(farmId) || u.farmId === farmId);
+        }
+        if (search) {
+          const q = String(search).trim().toLowerCase();
+          filtered = filtered.filter(u =>
+            String(u.name || '').toLowerCase().includes(q) ||
+            String(u.email || '').toLowerCase().includes(q) ||
+            String(u.uid || '').toLowerCase().includes(q) ||
+            String(u.title || '').toLowerCase().includes(q) ||
+            String(u.organization || '').toLowerCase().includes(q)
+          );
+        }
+
+        const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
+        filtered.sort((a, b) => {
+          if (sortBy === 'name' || sortBy === 'email' || sortBy === 'role') {
+            return String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir;
+          }
+          const am = toMillis(a[sortBy] || a.lastActiveAt || a.createdAt);
+          const bm = toMillis(b[sortBy] || b.lastActiveAt || b.createdAt);
+          return (am - bm) * dir;
+        });
+
+        const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+        const last = page[page.length - 1];
+
+        return {
+          ok: true,
+          users: page,
+          data: page,
+          count: page.length,
+          total: filtered.length,
+          totalMatching: filtered.length,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: parsedOffset + page.length < filtered.length,
+          nextCursor: last ? (last.id || last.uid) : null,
+          rolesBreakdown,
+          statusBreakdown
+        };
+      },
+      { ttlMs: 2 * 60 * 1000, forceRefresh }
+    );
   }
 
   async createUser({ name, email, role = 'field_operator', title = null, organization = null, assignedFarms = [], actor = 'superadmin_console' } = {}) {
@@ -1574,116 +1746,160 @@ export class AdminConsoleService {
    * farmId-in-page-farmIds filter, so the amount of data pulled scales
    * with the page size, not the whole platform.
    */
-  async listFarms({ search = null, limit = 10, offset = 0 } = {}) {
-    const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 50);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
+  async listFarms({ search = null, limit = 10, offset = 0, cursor = null, summaryOnly = false, forceRefresh = false } = {}) {
+    return this._cached(
+      'farms',
+      { search, limit, offset, cursor, summaryOnly: Boolean(summaryOnly) },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), summaryOnly ? 200 : 50);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
 
-    const farmsRaw = (await firestoreClient.getCollection('farms')) || [];
-    let bases = farmsRaw.map(f => ({
-      id: f.id,
-      name: f.name || f.id,
-      location: formatGeoLocation(f.location),
-      region: f.region || null,
-      totalArea: f.totalArea || null,
-      totalHectares: numOrNull(f.totalHectares),
-      timezone: f.timezone || null,
-      status: f.status || 'active',
-      ownerId: f.ownerId || null,
-      ownerEmail: f.ownerEmail || null,
-      ownerName: f.ownerName || null,
-      ownerPhone: f.ownerPhone || null,
-      createdAt: toIso(f.createdAt),
-      updatedAt: toIso(f.updatedAt)
-    }));
+        const mapFarmBase = (f) => ({
+          id: f.id,
+          name: f.name || f.id,
+          location: formatGeoLocation(f.location),
+          region: f.region || null,
+          totalArea: f.totalArea || null,
+          totalHectares: numOrNull(f.totalHectares),
+          timezone: f.timezone || null,
+          status: f.status || 'active',
+          ownerId: f.ownerId || null,
+          ownerEmail: f.ownerEmail || null,
+          ownerName: f.ownerName || null,
+          ownerPhone: f.ownerPhone || null,
+          createdAt: toIso(f.createdAt),
+          updatedAt: toIso(f.updatedAt)
+        });
 
-    if (search) {
-      // Admins look farms up by what they actually know about the farmer --
-      // their name, email, or phone number -- not the farm's own name/id, so
-      // match against the owner identity fields too (spaces/case-insensitive).
-      const q = String(search).trim().toLowerCase().replace(/\s+/g, '');
-      const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
-      bases = bases.filter(f =>
-        norm(f.id).includes(q) ||
-        norm(f.name).includes(q) ||
-        norm(f.ownerEmail).includes(q) ||
-        norm(f.ownerName).includes(q) ||
-        norm(f.ownerPhone).includes(q) ||
-        norm(f.region).includes(q)
-      );
-    }
-    bases.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        let page = [];
+        let total = 0;
+        let nextCursor = null;
 
-    const total = bases.length;
-    const page = bases.slice(parsedOffset, parsedOffset + parsedLimit);
-    const pageFarmIds = page.map(f => f.id);
+        const canServerPaginate = Boolean(firestoreClient.adminDb) && !search && process.env.NODE_ENV !== 'test';
+        if (canServerPaginate) {
+          const [pageRes, exactCount] = await Promise.all([
+            firestoreClient.queryPage('farms', {
+              orderByField: null,
+              direction: 'desc',
+              limit: parsedLimit,
+              offset: cursor ? 0 : parsedOffset,
+              startAfterDocId: cursor || null
+            }),
+            firestoreClient.countCollection('farms').catch(() => null)
+          ]);
+          page = (pageRes.docs || []).map(mapFarmBase);
+          total = exactCount !== null ? exactCount : page.length;
+          nextCursor = pageRes.lastDocId || null;
+        } else {
+          const farmsRaw = (await firestoreClient.getCollection('farms')) || [];
+          let bases = farmsRaw.map(mapFarmBase);
 
-    let enrichedPage = page;
-    if (pageFarmIds.length > 0) {
-      const idChunks = chunkArray(pageFarmIds, 30); // Firestore 'in' cap
+          if (search) {
+            const q = String(search).trim().toLowerCase().replace(/\s+/g, '');
+            const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, '');
+            bases = bases.filter(f =>
+              norm(f.id).includes(q) ||
+              norm(f.name).includes(q) ||
+              norm(f.ownerEmail).includes(q) ||
+              norm(f.ownerName).includes(q) ||
+              norm(f.ownerPhone).includes(q) ||
+              norm(f.region).includes(q)
+            );
+          }
+          bases.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
-      const [plotsByFarm, devicesByChunk, subsByChunk, subsByDocId, rootIrrByChunk, subIrrByChunk, telemetryByChunk] = await Promise.all([
-        Promise.all(pageFarmIds.map(id =>
-          firestoreClient.getCollection(`farms/${id}/plots`).then(list =>
-            (list || []).map(p => ({ ...p, farmId: p.farmId || id }))
-          ).catch(() => [])
-        )),
-        Promise.all(idChunks.map(ids => firestoreClient.queryPage('devices', { whereClauses: [['farmId', 'in', ids]], limit: 500 }))),
-        Promise.all(idChunks.map(ids => firestoreClient.queryPage('subscriptions', { whereClauses: [['farmId', 'in', ids]], limit: 60 }))),
-        Promise.all(pageFarmIds.map(id => firestoreClient.getDoc(`subscriptions/${id}`).catch(() => null))),
-        Promise.all(idChunks.map(ids => firestoreClient.queryPage('irrigation_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 2000 }))),
-        Promise.all(idChunks.map(ids => firestoreClient.queryCollectionGroup('irrigationLogs', { whereClauses: [['farmId', 'in', ids]], limit: 2000 }))),
-        Promise.all(idChunks.map(ids => firestoreClient.queryPage('telemetry_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 300 })))
-      ]);
+          total = bases.length;
+          page = bases.slice(parsedOffset, parsedOffset + parsedLimit);
+          nextCursor = page.length ? page[page.length - 1].id : null;
+        }
 
-      const plots = plotsByFarm.flat();
-      const devices = devicesByChunk.flatMap(p => p?.docs || []);
-      const subs = [
-        ...subsByChunk.flatMap(p => p?.docs || []),
-        ...subsByDocId.filter(Boolean)
-      ];
-      const irrLogs = deduplicateIrrigationLogs(
-        rootIrrByChunk.flatMap(p => p?.docs || []),
-        subIrrByChunk.flat()
-      );
-      const telemetry = telemetryByChunk.flatMap(p => p?.docs || []);
+        // Lightweight summary mode (used by scope dropdowns) skips all plot/device/log enrichment reads.
+        if (summaryOnly) {
+          return {
+            ok: true,
+            farms: page,
+            data: page,
+            count: page.length,
+            total,
+            limit: parsedLimit,
+            offset: parsedOffset,
+            hasMore: parsedOffset + page.length < total,
+            nextCursor
+          };
+        }
 
-      enrichedPage = page.map(f => {
-        const farmPlots = plots.filter(p => p.farmId === f.id);
-        const farmDevices = devices.filter(d => (d.farmId || d.assignedFarmId) === f.id);
-        const openValveCount = farmPlots.filter(p => String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase() === 'OPEN').length;
-        const farmLogs = irrLogs.filter(l => l.farmId === f.id);
-        const totalLitersDelivered = farmLogs.reduce((sum, l) => sum + (Number(l.litersDelivered) || 0), 0);
-        const sub = subs.find(s => s.farmId === f.id || s.id === f.id);
+        const pageFarmIds = page.map(f => f.id);
+        let enrichedPage = page;
+        if (pageFarmIds.length > 0) {
+          const idChunks = chunkArray(pageFarmIds, 30);
 
-        const telemetryTimestamps = [
-          ...telemetry.filter(t => t.farmId === f.id).map(t => toMillis(t.timestamp || t.createdAt)),
-          ...farmDevices.map(d => toMillis(d.lastSeenAt)),
-          ...farmPlots.map(p => toMillis(p.lastUpdated || p.updatedAt))
-        ].filter(ms => ms > 0);
-        const lastTelemetryMs = telemetryTimestamps.length ? Math.max(...telemetryTimestamps) : 0;
+          const [plotsByFarm, devicesByChunk, subsByChunk, subsByDocId, rootIrrByChunk, subIrrByChunk, telemetryByChunk] = await Promise.all([
+            Promise.all(pageFarmIds.map(id =>
+              firestoreClient.getCollection(`farms/${id}/plots`).then(list =>
+                (list || []).map(p => ({ ...p, farmId: p.farmId || id }))
+              ).catch(() => [])
+            )),
+            Promise.all(idChunks.map(ids => firestoreClient.queryPage('devices', { whereClauses: [['farmId', 'in', ids]], orderByField: null, limit: 100 }))),
+            Promise.all(idChunks.map(ids => firestoreClient.queryPage('subscriptions', { whereClauses: [['farmId', 'in', ids]], orderByField: null, limit: 30 }))),
+            Promise.all(pageFarmIds.map(id => firestoreClient.getDoc(`subscriptions/${id}`).catch(() => null))),
+            Promise.all(idChunks.map(ids => firestoreClient.queryPage('irrigation_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 100 }))),
+            Promise.all(idChunks.map(ids => firestoreClient.queryCollectionGroup('irrigationLogs', { whereClauses: [['farmId', 'in', ids]], limit: 100 }))),
+            Promise.all(idChunks.map(ids => firestoreClient.queryPage('telemetry_logs', { whereClauses: [['farmId', 'in', ids]], orderByField: 'timestamp', direction: 'desc', limit: 50 })))
+          ]);
+
+          const plots = plotsByFarm.flat();
+          const devices = devicesByChunk.flatMap(p => p?.docs || []);
+          const subs = [
+            ...subsByChunk.flatMap(p => p?.docs || []),
+            ...subsByDocId.filter(Boolean)
+          ];
+          const irrLogs = deduplicateIrrigationLogs(
+            rootIrrByChunk.flatMap(p => p?.docs || []),
+            subIrrByChunk.flat()
+          );
+          const telemetry = telemetryByChunk.flatMap(p => p?.docs || []);
+
+          enrichedPage = page.map(f => {
+            const farmPlots = plots.filter(p => p.farmId === f.id);
+            const farmDevices = devices.filter(d => (d.farmId || d.assignedFarmId) === f.id);
+            const openValveCount = farmPlots.filter(p => String(p.valve?.state || p.valveStatus || 'CLOSED').toUpperCase() === 'OPEN').length;
+            const farmLogs = irrLogs.filter(l => l.farmId === f.id);
+            const totalLitersDelivered = farmLogs.reduce((sum, l) => sum + (Number(l.litersDelivered) || 0), 0);
+            const sub = subs.find(s => s.farmId === f.id || s.id === f.id);
+
+            const telemetryTimestamps = [
+              ...telemetry.filter(t => t.farmId === f.id).map(t => toMillis(t.timestamp || t.createdAt)),
+              ...farmDevices.map(d => toMillis(d.lastSeenAt)),
+              ...farmPlots.map(p => toMillis(p.lastUpdated || p.updatedAt))
+            ].filter(ms => ms > 0);
+            const lastTelemetryMs = telemetryTimestamps.length ? Math.max(...telemetryTimestamps) : 0;
+
+            return {
+              ...f,
+              plotCount: farmPlots.length,
+              deviceCount: farmDevices.length,
+              openValveCount,
+              totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
+              subscriptionTier: sub?.planName || sub?.planId || null,
+              lastTelemetryAt: lastTelemetryMs > 0 ? new Date(lastTelemetryMs).toISOString() : null
+            };
+          });
+        }
 
         return {
-          ...f,
-          plotCount: farmPlots.length,
-          deviceCount: farmDevices.length,
-          openValveCount,
-          totalLitersDelivered: Number(totalLitersDelivered.toFixed(2)),
-          subscriptionTier: sub?.planName || sub?.planId || null,
-          lastTelemetryAt: lastTelemetryMs > 0 ? new Date(lastTelemetryMs).toISOString() : null
+          ok: true,
+          farms: enrichedPage,
+          data: enrichedPage,
+          count: enrichedPage.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: parsedOffset + enrichedPage.length < total,
+          nextCursor
         };
-      });
-    }
-
-    return {
-      ok: true,
-      farms: enrichedPage,
-      data: enrichedPage,
-      count: enrichedPage.length,
-      total,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + enrichedPage.length < total
-    };
+      },
+      { ttlMs: summaryOnly ? 5 * 60 * 1000 : 2 * 60 * 1000, forceRefresh }
+    );
   }
 
   async createFarm(payload = {}, actor = 'superadmin_console') {
@@ -2227,58 +2443,120 @@ export class AdminConsoleService {
   // 5. HARDWARE FLEET, ESP32 PROVISIONING & PERIPHERALS
   // =========================================================================
 
-  async listDevices({ status = null, search = null, farmId = null, limit = 50, offset = 0 } = {}) {
-    const raw = (await firestoreClient.getCollection('devices')) || [];
-    const sanitized = raw.map(sanitizeDeviceRecord);
+  async listDevices({ status = null, search = null, farmId = null, limit = 10, offset = 0, cursor = null, forceRefresh = false } = {}) {
+    return this._cached(
+      'devices',
+      { status, search, farmId, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 200);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const st = status ? String(status).trim().toUpperCase() : null;
+        const isOnlineDerivedFilter = st === 'ONLINE' || st === 'OFFLINE';
+        const canServerPaginate = Boolean(firestoreClient.adminDb) && !search && !isOnlineDerivedFilter && process.env.NODE_ENV !== 'test';
 
-    const summary = {
-      total: sanitized.length,
-      online: sanitized.filter(d => d.online).length,
-      offline: sanitized.filter(d => !d.online).length,
-      assigned: sanitized.filter(d => d.status === 'ASSIGNED').length,
-      unassigned: sanitized.filter(d => d.status !== 'ASSIGNED' && d.status !== 'DECOMMISSIONED').length,
-      blocked: sanitized.filter(d => d.blocked).length
-    };
+        if (canServerPaginate) {
+          const whereClauses = [];
+          if (farmId) whereClauses.push(['farmId', '==', farmId]);
+          if (st === 'BLOCKED') whereClauses.push(['blocked', '==', true]);
+          else if (st) whereClauses.push(['status', '==', st]);
 
-    let filtered = sanitized;
-    if (farmId) {
-      filtered = filtered.filter(d => d.farmId === farmId);
-    }
-    if (status) {
-      const st = String(status).trim().toUpperCase();
-      if (st === 'ONLINE') filtered = filtered.filter(d => d.online);
-      else if (st === 'OFFLINE') filtered = filtered.filter(d => !d.online);
-      else if (st === 'BLOCKED') filtered = filtered.filter(d => d.blocked);
-      else filtered = filtered.filter(d => String(d.status).toUpperCase() === st);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      filtered = filtered.filter(d =>
-        String(d.deviceId || '').toLowerCase().includes(q) ||
-        String(d.macAddress || '').toLowerCase().includes(q) ||
-        String(d.firmwareVersion || '').toLowerCase().includes(q) ||
-        String(d.farmId || '').toLowerCase().includes(q) ||
-        String(d.plotId || '').toLowerCase().includes(q)
-      );
-    }
+          const [pageRes, exactCount, totalCount, assignedCount, unassignedCount, blockedCount] = await Promise.all([
+            firestoreClient.queryPage('devices', {
+              orderByField: null,
+              direction: 'desc',
+              limit: parsedLimit,
+              offset: cursor ? 0 : parsedOffset,
+              startAfterDocId: cursor || null,
+              whereClauses
+            }),
+            firestoreClient.countCollection('devices', whereClauses).catch(() => null),
+            firestoreClient.countCollection('devices').catch(() => 0),
+            firestoreClient.countCollection('devices', [['status', '==', 'ASSIGNED']]).catch(() => 0),
+            firestoreClient.countCollection('devices', [['status', '==', 'UNASSIGNED']]).catch(() => 0),
+            firestoreClient.countCollection('devices', [['blocked', '==', true]]).catch(() => 0)
+          ]);
 
-    filtered.sort((a, b) => toMillis(b.lastSeenAt || b.registeredAt) - toMillis(a.lastSeenAt || a.registeredAt));
-    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+          const page = (pageRes.docs || []).map(sanitizeDeviceRecord);
+          const wsOnline = typeof deviceWsManager.getOnlineDeviceIds === 'function'
+            ? deviceWsManager.getOnlineDeviceIds().length
+            : page.filter(d => d.online).length;
+          const total = exactCount !== null ? exactCount : page.length;
 
-    return {
-      ok: true,
-      devices: page,
-      data: page,
-      count: page.length,
-      total: filtered.length,
-      totalMatching: filtered.length,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < filtered.length,
-      summary
-    };
+          return {
+            ok: true,
+            devices: page,
+            data: page,
+            count: page.length,
+            total,
+            totalMatching: total,
+            limit: parsedLimit,
+            offset: parsedOffset,
+            hasMore: page.length === parsedLimit && parsedOffset + page.length < total,
+            nextCursor: pageRes.lastDocId || null,
+            summary: {
+              total: totalCount,
+              online: wsOnline,
+              offline: Math.max(0, totalCount - wsOnline),
+              assigned: assignedCount,
+              unassigned: unassignedCount,
+              blocked: blockedCount
+            }
+          };
+        }
+
+        const raw = (await firestoreClient.getCollection('devices')) || [];
+        const sanitized = raw.map(sanitizeDeviceRecord);
+
+        const summary = {
+          total: sanitized.length,
+          online: sanitized.filter(d => d.online).length,
+          offline: sanitized.filter(d => !d.online).length,
+          assigned: sanitized.filter(d => d.status === 'ASSIGNED').length,
+          unassigned: sanitized.filter(d => d.status !== 'ASSIGNED' && d.status !== 'DECOMMISSIONED').length,
+          blocked: sanitized.filter(d => d.blocked).length
+        };
+
+        let filtered = sanitized;
+        if (farmId) {
+          filtered = filtered.filter(d => d.farmId === farmId);
+        }
+        if (st) {
+          if (st === 'ONLINE') filtered = filtered.filter(d => d.online);
+          else if (st === 'OFFLINE') filtered = filtered.filter(d => !d.online);
+          else if (st === 'BLOCKED') filtered = filtered.filter(d => d.blocked);
+          else filtered = filtered.filter(d => String(d.status).toUpperCase() === st);
+        }
+        if (search) {
+          const q = String(search).trim().toLowerCase();
+          filtered = filtered.filter(d =>
+            String(d.deviceId || '').toLowerCase().includes(q) ||
+            String(d.macAddress || '').toLowerCase().includes(q) ||
+            String(d.firmwareVersion || '').toLowerCase().includes(q) ||
+            String(d.farmId || '').toLowerCase().includes(q) ||
+            String(d.plotId || '').toLowerCase().includes(q)
+          );
+        }
+
+        filtered.sort((a, b) => toMillis(b.lastSeenAt || b.registeredAt) - toMillis(a.lastSeenAt || a.registeredAt));
+        const page = filtered.slice(parsedOffset, parsedOffset + parsedLimit);
+        const last = page[page.length - 1];
+
+        return {
+          ok: true,
+          devices: page,
+          data: page,
+          count: page.length,
+          total: filtered.length,
+          totalMatching: filtered.length,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: parsedOffset + page.length < filtered.length,
+          nextCursor: last ? (last.id || last.deviceId) : null,
+          summary
+        };
+      },
+      { ttlMs: 60 * 1000, forceRefresh }
+    );
   }
 
   async assignDevice(deviceId, { farmId, plotId, gateId = null } = {}, actor = 'superadmin_console') {
@@ -4134,72 +4412,126 @@ export class AdminConsoleService {
     return { ok: true, deletedId: id };
   }
 
-  async listIrrigationLogs({ farmId = null, plotId = null, action = null, limit = 30, offset = 0, cursor = null } = {}) {
-    const [rootLogs, subLogs] = await Promise.all([
-      firestoreClient.getCollection('irrigation_logs'),
-      farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
-        : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 1000 })
-    ]);
+  async listIrrigationLogs({ farmId = null, plotId = null, action = null, limit = 10, offset = 0, cursor = null, forceRefresh = false } = {}) {
+    return this._cached(
+      'irrigation_logs',
+      { farmId, plotId, action, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 1000);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const whereClauses = [];
+        if (farmId) whereClauses.push(['farmId', '==', farmId]);
+        if (plotId) whereClauses.push(['plotId', '==', plotId]);
+        if (action) whereClauses.push(['action', '==', String(action).trim().toUpperCase()]);
 
-    let logs = deduplicateIrrigationLogs(rootLogs || [], subLogs || []).map(l => ({
-      id: l.id,
-      farmId: l.farmId || farmId || null,
-      plotId: l.plotId || null,
-      valveId: l.valveId || null,
-      action: l.action || 'VALVE_ACTUATION',
-      durationMinutes: Number(l.durationMinutes) || 0,
-      litersDelivered: Number(l.litersDelivered) || 0,
-      actor: l.actor || l.operator || l.operatorId || 'SYSTEM',
-      reason: l.reason || l.notes || null,
-      source: l.source || l.triggeredBy || null,
-      timestamp: toIso(l.timestamp || l.createdAt)
-    }));
+        const useServerSlice = Boolean(firestoreClient.adminDb) && process.env.NODE_ENV !== 'test';
+        const [rootPage, exactCount] = await Promise.all([
+          firestoreClient.queryPage('irrigation_logs', {
+            orderByField: 'timestamp',
+            direction: 'desc',
+            limit: useServerSlice ? parsedLimit : Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 1000),
+            offset: useServerSlice ? (cursor ? 0 : parsedOffset) : 0,
+            startAfterValue: useServerSlice ? cursor : null,
+            whereClauses
+          }),
+          useServerSlice
+            ? firestoreClient.countCollection('irrigation_logs', whereClauses).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
-    if (farmId) logs = logs.filter(l => l.farmId === farmId);
-    if (plotId) logs = logs.filter(l => l.plotId === plotId);
-    if (action) {
-      const act = String(action).trim().toUpperCase();
-      logs = logs.filter(l => String(l.action || '').toUpperCase() === act);
-    }
+        let rootDocs = rootPage?.docs || [];
+        let subDocs = [];
+        // Only touch legacy subcollections when root collection returned fewer than requested
+        if (rootDocs.length < parsedLimit) {
+          subDocs = farmId
+            ? (await firestoreClient.queryPage(`farms/${farmId}/irrigationLogs`, {
+                orderByField: 'timestamp',
+                direction: 'desc',
+                limit: parsedLimit
+              })).docs || []
+            : (await firestoreClient.queryCollectionGroup('irrigationLogs', {
+                orderByField: 'timestamp',
+                direction: 'desc',
+                limit: parsedLimit
+              })) || [];
+        }
 
-    logs.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+        let logs = deduplicateIrrigationLogs(rootDocs, subDocs).map(l => ({
+          id: l.id,
+          farmId: l.farmId || farmId || null,
+          plotId: l.plotId || null,
+          valveId: l.valveId || null,
+          action: l.action || 'VALVE_ACTUATION',
+          durationMinutes: Number(l.durationMinutes) || 0,
+          litersDelivered: Number(l.litersDelivered) || 0,
+          actor: l.actor || l.operator || l.operatorId || 'SYSTEM',
+          reason: l.reason || l.notes || null,
+          source: l.source || l.triggeredBy || null,
+          timestamp: toIso(l.timestamp || l.createdAt)
+        }));
 
-    if (cursor) {
-      const cursorMs = toMillis(cursor);
-      if (cursorMs > 0) logs = logs.filter(l => toMillis(l.timestamp) < cursorMs);
-    }
+        if (farmId) logs = logs.filter(l => l.farmId === farmId);
+        if (plotId) logs = logs.filter(l => l.plotId === plotId);
+        if (action) {
+          const act = String(action).trim().toUpperCase();
+          logs = logs.filter(l => String(l.action || '').toUpperCase() === act);
+        }
 
-    const total = logs.length;
-    const parsedLimit = Math.min(Math.max(Number(limit) || 30, 1), 1000);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = logs.slice(parsedOffset, parsedOffset + parsedLimit);
-    const last = page[page.length - 1];
+        logs.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
 
-    return {
-      ok: true,
-      logs: page,
-      data: page,
-      count: page.length,
-      total,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < total,
-      nextCursor: last ? last.timestamp : null
-    };
+        if (cursor && !useServerSlice) {
+          const cursorMs = toMillis(cursor);
+          if (cursorMs > 0) logs = logs.filter(l => toMillis(l.timestamp) < cursorMs);
+        }
+
+        const page = useServerSlice
+          ? logs.slice(0, parsedLimit)
+          : logs.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? Math.max(exactCount, page.length) : logs.length;
+        const last = page[page.length - 1];
+
+        return {
+          ok: true,
+          logs: page,
+          data: page,
+          count: page.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (page.length === parsedLimit && parsedOffset + page.length < total)
+            : (parsedOffset + page.length < total),
+          nextCursor: last ? last.timestamp : null
+        };
+      },
+      { ttlMs: 90 * 1000, forceRefresh }
+    );
   }
 
-  async getWaterAccounting({ farmId = null, window = '30d' } = {}) {
-    const [farmsRaw, rootLogs, subLogs] = await Promise.all([
-      firestoreClient.getCollection('farms'),
-      firestoreClient.getCollection('irrigation_logs'),
-      farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/irrigationLogs`)
-        : firestoreClient.queryCollectionGroup('irrigationLogs', { limit: 2000 })
-    ]);
+  async getWaterAccounting({ farmId = null, window = '30d', forceRefresh = false } = {}) {
+    return this._cached(
+      'water_accounting',
+      { farmId, window },
+      async () => {
+        const whereClauses = farmId ? [['farmId', '==', farmId]] : [];
+        const [farmsPage, rootPage, subLogs] = await Promise.all([
+          firestoreClient.queryPage('farms', { orderByField: null, limit: 100 }),
+          firestoreClient.queryPage('irrigation_logs', {
+            orderByField: 'timestamp',
+            direction: 'desc',
+            limit: 200,
+            whereClauses
+          }),
+          farmId
+            ? firestoreClient.queryPage(`farms/${farmId}/irrigationLogs`, { orderByField: 'timestamp', direction: 'desc', limit: 100 }).then(r => r.docs || [])
+            : firestoreClient.queryCollectionGroup('irrigationLogs', { orderByField: 'timestamp', direction: 'desc', limit: 100 })
+        ]);
 
-    const logs = deduplicateIrrigationLogs(rootLogs || [], subLogs || []);
-    return buildWaterAccountingPayload(logs, farmsRaw || [], window, farmId);
+        const logs = deduplicateIrrigationLogs(rootPage?.docs || [], subLogs || []);
+        return buildWaterAccountingPayload(logs, farmsPage?.docs || [], window, farmId);
+      },
+      { ttlMs: 2 * 60 * 1000, forceRefresh }
+    );
   }
 
   // =========================================================================
@@ -4212,69 +4544,109 @@ export class AdminConsoleService {
     urgency = null,
     source = null,
     search = null,
-    limit = 20,
+    limit = 10,
     offset = 0,
-    cursor = null
+    cursor = null,
+    forceRefresh = false
   } = {}) {
-    const [rootPage, subScans, leafScans] = await Promise.all([
-      firestoreClient.queryPage('spectral_scans', { orderByField: 'syncedAt', direction: 'desc', limit: 500 }),
-      farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/spectralScans`)
-        : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: 500 }),
-      farmId
-        ? firestoreClient.getCollection(`farms/${farmId}/leafScans`)
-        : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: 500 })
-    ]);
+    return this._cached(
+      'spectral_scans',
+      { farmId, plotId, urgency, source, search, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 1000);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const hasClientFilters = Boolean(plotId || urgency || source || search);
+        const whereClauses = farmId ? [['farmId', '==', farmId]] : [];
+        const useServerSlice = Boolean(firestoreClient.adminDb) && !hasClientFilters && process.env.NODE_ENV !== 'test';
 
-    let merged = deduplicateSpectralScans(rootPage?.docs || [], subScans || [], leafScans || [])
-      .map(normalizeSpectralSummary);
+        const queryLimit = useServerSlice
+          ? parsedLimit
+          : Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 500);
 
-    if (farmId) merged = merged.filter(s => s.farmId === farmId);
-    if (plotId) merged = merged.filter(s => s.plotId === plotId);
-    if (urgency) {
-      const u = String(urgency).trim().toUpperCase();
-      merged = merged.filter(s => String(s.urgency || '').toUpperCase() === u);
-    }
-    if (source) {
-      const src = String(source).trim().toUpperCase();
-      merged = merged.filter(s => String(s.source || '').toUpperCase() === src);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      merged = merged.filter(s =>
-        String(s.id || '').toLowerCase().includes(q) ||
-        String(s.crop || '').toLowerCase().includes(q) ||
-        String(s.plantName || '').toLowerCase().includes(q) ||
-        String(s.plantNumber || '').toLowerCase().includes(q) ||
-        String(s.plotId || '').toLowerCase().includes(q) ||
-        String(s.deviceSerial || '').toLowerCase().includes(q)
-      );
-    }
+        const [rootPage, exactCount] = await Promise.all([
+          firestoreClient.queryPage('spectral_scans', {
+            orderByField: 'syncedAt',
+            direction: 'desc',
+            limit: queryLimit,
+            offset: useServerSlice ? (cursor ? 0 : parsedOffset) : 0,
+            startAfterValue: useServerSlice ? cursor : null,
+            whereClauses
+          }),
+          useServerSlice
+            ? firestoreClient.countCollection('spectral_scans', whereClauses).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
-    merged.sort((a, b) => toMillis(b.scannedAt || b.syncedAt) - toMillis(a.scannedAt || a.syncedAt));
+        const rootDocs = rootPage?.docs || [];
+        let subScans = [];
+        let leafScans = [];
+        // Only query legacy subcollections when root doesn't satisfy the page
+        if (rootDocs.length < parsedLimit) {
+          const subLimit = useServerSlice ? parsedLimit : Math.min(queryLimit, 100);
+          [subScans, leafScans] = await Promise.all([
+            farmId
+              ? firestoreClient.queryPage(`farms/${farmId}/spectralScans`, { orderByField: 'timestamp', direction: 'desc', limit: subLimit }).then(r => r.docs || [])
+              : firestoreClient.queryCollectionGroup('spectralScans', { orderByField: 'timestamp', direction: 'desc', limit: subLimit }),
+            farmId
+              ? firestoreClient.queryPage(`farms/${farmId}/leafScans`, { orderByField: 'scannedAt', direction: 'desc', limit: subLimit }).then(r => r.docs || [])
+              : firestoreClient.queryCollectionGroup('leafScans', { orderByField: 'scannedAt', direction: 'desc', limit: subLimit })
+          ]);
+        }
 
-    if (cursor) {
-      const cMs = toMillis(cursor);
-      if (cMs > 0) merged = merged.filter(s => toMillis(s.scannedAt || s.syncedAt) < cMs);
-    }
+        let merged = deduplicateSpectralScans(rootDocs, subScans || [], leafScans || [])
+          .map(normalizeSpectralSummary);
 
-    const total = merged.length;
-    const parsedLimit = Math.min(Math.max(Number(limit) || 20, 1), 1000);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = merged.slice(parsedOffset, parsedOffset + parsedLimit);
-    const last = page[page.length - 1];
+        if (farmId) merged = merged.filter(s => s.farmId === farmId);
+        if (plotId) merged = merged.filter(s => s.plotId === plotId);
+        if (urgency) {
+          const u = String(urgency).trim().toUpperCase();
+          merged = merged.filter(s => String(s.urgency || '').toUpperCase() === u);
+        }
+        if (source) {
+          const src = String(source).trim().toUpperCase();
+          merged = merged.filter(s => String(s.source || '').toUpperCase() === src);
+        }
+        if (search) {
+          const q = String(search).trim().toLowerCase();
+          merged = merged.filter(s =>
+            String(s.id || '').toLowerCase().includes(q) ||
+            String(s.crop || '').toLowerCase().includes(q) ||
+            String(s.plantName || '').toLowerCase().includes(q) ||
+            String(s.plantNumber || '').toLowerCase().includes(q) ||
+            String(s.plotId || '').toLowerCase().includes(q) ||
+            String(s.deviceSerial || '').toLowerCase().includes(q)
+          );
+        }
 
-    return {
-      ok: true,
-      scans: page,
-      data: page,
-      count: page.length,
-      total,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < total,
-      nextCursor: last ? (last.scannedAt || last.syncedAt) : null
-    };
+        merged.sort((a, b) => toMillis(b.scannedAt || b.syncedAt) - toMillis(a.scannedAt || a.syncedAt));
+
+        if (cursor && !useServerSlice) {
+          const cMs = toMillis(cursor);
+          if (cMs > 0) merged = merged.filter(s => toMillis(s.scannedAt || s.syncedAt) < cMs);
+        }
+
+        const page = useServerSlice
+          ? merged.slice(0, parsedLimit)
+          : merged.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? Math.max(exactCount, page.length) : merged.length;
+        const last = page[page.length - 1];
+
+        return {
+          ok: true,
+          scans: page,
+          data: page,
+          count: page.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (page.length === parsedLimit && parsedOffset + page.length < total)
+            : (parsedOffset + page.length < total),
+          nextCursor: last ? (last.syncedAt || last.scannedAt) : null
+        };
+      },
+      { ttlMs: 2 * 60 * 1000, forceRefresh }
+    );
   }
 
   async getSpectralScanDetail(scanId, farmId = null) {
@@ -4323,52 +4695,81 @@ export class AdminConsoleService {
     };
   }
 
-  async listSoilScans({ farmId = null, plotId = null, limit = 25, offset = 0, cursor = null } = {}) {
-    const raw = (await firestoreClient.getCollection('soil_scans')) || [];
-    let scans = raw.map(s => ({
-      id: s.id,
-      farmId: s.farmId || null,
-      plotId: s.plotId || s.fieldId || null,
-      deviceId: s.deviceId || null,
-      depthCm: numOrNull(s.depthCm),
-      moistureVwc: numOrNull(s.measurements?.moisture ?? s.moisture),
-      soilTempC: numOrNull(s.measurements?.temperature ?? s.temperature),
-      ecUsCm: numOrNull(s.measurements?.ec ?? s.ec),
-      ph: numOrNull(s.measurements?.ph ?? s.ph),
-      nitrogen: numOrNull(s.measurements?.nitrogen ?? s.nitrogen),
-      phosphorus: numOrNull(s.measurements?.phosphorus ?? s.phosphorus),
-      potassium: numOrNull(s.measurements?.potassium ?? s.potassium),
-      source: s.sourceMode || s.source || s.connectionMode || 'UNKNOWN',
-      timestamp: toIso(s.timestamp || s.createdAt)
-    }));
+  async listSoilScans({ farmId = null, plotId = null, limit = 10, offset = 0, cursor = null, forceRefresh = false } = {}) {
+    return this._cached(
+      'soil_scans',
+      { farmId, plotId, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 500);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const whereClauses = [];
+        if (farmId) whereClauses.push(['farmId', '==', farmId]);
+        if (plotId) whereClauses.push(['plotId', '==', plotId]);
 
-    if (farmId) scans = scans.filter(s => s.farmId === farmId);
-    if (plotId) scans = scans.filter(s => s.plotId === plotId);
+        const useServerSlice = Boolean(firestoreClient.adminDb) && process.env.NODE_ENV !== 'test';
+        const [pageRes, exactCount] = await Promise.all([
+          firestoreClient.queryPage('soil_scans', {
+            orderByField: 'timestamp',
+            direction: 'desc',
+            limit: useServerSlice ? parsedLimit : Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 500),
+            offset: useServerSlice ? (cursor ? 0 : parsedOffset) : 0,
+            startAfterValue: useServerSlice ? cursor : null,
+            whereClauses
+          }),
+          useServerSlice
+            ? firestoreClient.countCollection('soil_scans', whereClauses).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
-    scans.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+        let scans = (pageRes?.docs || []).map(s => ({
+          id: s.id,
+          farmId: s.farmId || null,
+          plotId: s.plotId || s.fieldId || null,
+          deviceId: s.deviceId || null,
+          depthCm: numOrNull(s.depthCm),
+          moistureVwc: numOrNull(s.measurements?.moisture ?? s.moisture),
+          soilTempC: numOrNull(s.measurements?.temperature ?? s.temperature),
+          ecUsCm: numOrNull(s.measurements?.ec ?? s.ec),
+          ph: numOrNull(s.measurements?.ph ?? s.ph),
+          nitrogen: numOrNull(s.measurements?.nitrogen ?? s.nitrogen),
+          phosphorus: numOrNull(s.measurements?.phosphorus ?? s.phosphorus),
+          potassium: numOrNull(s.measurements?.potassium ?? s.potassium),
+          source: s.sourceMode || s.source || s.connectionMode || 'UNKNOWN',
+          timestamp: toIso(s.timestamp || s.createdAt)
+        }));
 
-    if (cursor) {
-      const cMs = toMillis(cursor);
-      if (cMs > 0) scans = scans.filter(s => toMillis(s.timestamp) < cMs);
-    }
+        if (farmId) scans = scans.filter(s => s.farmId === farmId);
+        if (plotId) scans = scans.filter(s => s.plotId === plotId);
 
-    const total = scans.length;
-    const parsedLimit = Math.min(Math.max(Number(limit) || 25, 1), 500);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const page = scans.slice(parsedOffset, parsedOffset + parsedLimit);
-    const last = page[page.length - 1];
+        scans.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
 
-    return {
-      ok: true,
-      scans: page,
-      data: page,
-      count: page.length,
-      total,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + page.length < total,
-      nextCursor: last ? last.timestamp : null
-    };
+        if (cursor && !useServerSlice) {
+          const cMs = toMillis(cursor);
+          if (cMs > 0) scans = scans.filter(s => toMillis(s.timestamp) < cMs);
+        }
+
+        const page = useServerSlice
+          ? scans.slice(0, parsedLimit)
+          : scans.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? exactCount : scans.length;
+        const last = page[page.length - 1];
+
+        return {
+          ok: true,
+          scans: page,
+          data: page,
+          count: page.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (page.length === parsedLimit && parsedOffset + page.length < total)
+            : (parsedOffset + page.length < total),
+          nextCursor: last ? last.timestamp : null
+        };
+      },
+      { ttlMs: 2 * 60 * 1000, forceRefresh }
+    );
   }
 
   async getCalibrationHealth({
@@ -4790,57 +5191,87 @@ export class AdminConsoleService {
     };
   }
 
-  async listSafetyIncidents({ status = null, severity = null, farmId = null, limit = 30, offset = 0 } = {}) {
-    // Bounded, ordered fetch instead of downloading the whole ever-growing
-    // collection (same fix as getOverview) - "load more" previously could
-    // never reach page 2 since there was no offset support at all.
-    const page = await firestoreClient.queryPage('safety_incidents', { orderByField: 'createdAt', direction: 'desc', limit: 1000 });
-    const raw = page?.docs || [];
-    let list = raw.map(i => ({
-      id: i.id,
-      severity: String(i.severity || 'HIGH').toUpperCase(),
-      type: i.type || 'HYDRAULIC_ALERT',
-      farmId: i.farmId || null,
-      plotId: i.plotId || null,
-      deviceId: i.deviceId || null,
-      message: i.message || i.reason || null,
-      status: String(i.status || 'OPEN').toUpperCase(),
-      createdAt: toIso(i.createdAt),
-      acknowledgedBy: i.acknowledgedBy || null,
-      acknowledgedAt: toIso(i.acknowledgedAt),
-      ackNote: i.ackNote || null,
-      resolvedBy: i.resolvedBy || null,
-      resolvedAt: toIso(i.resolvedAt),
-      resolutionNote: i.resolutionNote || null
-    }));
+  async listSafetyIncidents({ status = null, severity = null, farmId = null, limit = 10, offset = 0, cursor = null, forceRefresh = false } = {}) {
+    return this._cached(
+      'safety_incidents',
+      { status, severity, farmId, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 200);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const whereClauses = [];
+        if (status) whereClauses.push(['status', '==', String(status).trim().toUpperCase()]);
+        if (severity) whereClauses.push(['severity', '==', String(severity).trim().toUpperCase()]);
 
-    if (status) {
-      const st = String(status).trim().toUpperCase();
-      list = list.filter(i => i.status === st);
-    }
-    if (severity) {
-      const sev = String(severity).trim().toUpperCase();
-      list = list.filter(i => i.severity === sev);
-    }
-    if (farmId) {
-      list = list.filter(i => i.farmId === farmId || i.farmId === 'ALL_FARMS');
-    }
+        // farmId matches exact farm OR 'ALL_FARMS', so keep farm filter in-memory when set
+        const useServerSlice = Boolean(firestoreClient.adminDb) && !farmId && process.env.NODE_ENV !== 'test';
+        const [pageRes, exactCount] = await Promise.all([
+          firestoreClient.queryPage('safety_incidents', {
+            orderByField: 'createdAt',
+            direction: 'desc',
+            limit: useServerSlice ? parsedLimit : Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 500),
+            offset: useServerSlice ? (cursor ? 0 : parsedOffset) : 0,
+            startAfterValue: useServerSlice ? cursor : null,
+            whereClauses
+          }),
+          useServerSlice
+            ? firestoreClient.countCollection('safety_incidents', whereClauses).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
-    list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-    const parsedLimit = Math.min(Math.max(Number(limit) || 30, 1), 200);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const pageItems = list.slice(parsedOffset, parsedOffset + parsedLimit);
+        const raw = pageRes?.docs || [];
+        let list = raw.map(i => ({
+          id: i.id,
+          severity: String(i.severity || 'HIGH').toUpperCase(),
+          type: i.type || 'HYDRAULIC_ALERT',
+          farmId: i.farmId || null,
+          plotId: i.plotId || null,
+          deviceId: i.deviceId || null,
+          message: i.message || i.reason || null,
+          status: String(i.status || 'OPEN').toUpperCase(),
+          createdAt: toIso(i.createdAt),
+          acknowledgedBy: i.acknowledgedBy || null,
+          acknowledgedAt: toIso(i.acknowledgedAt),
+          ackNote: i.ackNote || null,
+          resolvedBy: i.resolvedBy || null,
+          resolvedAt: toIso(i.resolvedAt),
+          resolutionNote: i.resolutionNote || null
+        }));
 
-    return {
-      ok: true,
-      incidents: pageItems,
-      data: pageItems,
-      count: pageItems.length,
-      total: list.length,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + pageItems.length < list.length
-    };
+        if (status) {
+          const st = String(status).trim().toUpperCase();
+          list = list.filter(i => i.status === st);
+        }
+        if (severity) {
+          const sev = String(severity).trim().toUpperCase();
+          list = list.filter(i => i.severity === sev);
+        }
+        if (farmId) {
+          list = list.filter(i => i.farmId === farmId || i.farmId === 'ALL_FARMS');
+        }
+
+        list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        const pageItems = useServerSlice
+          ? list.slice(0, parsedLimit)
+          : list.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? exactCount : list.length;
+        const last = pageItems[pageItems.length - 1];
+
+        return {
+          ok: true,
+          incidents: pageItems,
+          data: pageItems,
+          count: pageItems.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (pageItems.length === parsedLimit && parsedOffset + pageItems.length < total)
+            : (parsedOffset + pageItems.length < total),
+          nextCursor: last ? last.createdAt : null
+        };
+      },
+      { ttlMs: 90 * 1000, forceRefresh }
+    );
   }
 
   async createSafetyIncident(data = {}, actor = 'SYSTEM') {
@@ -5202,66 +5633,96 @@ export class AdminConsoleService {
     return { ok: true, quotas, data: quotas, count: quotas.length };
   }
 
-  async listTickets({ status = null, priority = null, farmId = null, search = null, limit = 25, offset = 0 } = {}) {
-    // Bounded, ordered fetch instead of downloading the whole collection -
-    // "load more" previously could never reach page 2 since there was no
-    // offset support at all.
-    const page = await firestoreClient.queryPage('support_tickets', { orderByField: 'createdAt', direction: 'desc', limit: 1000 });
-    const raw = page?.docs || [];
-    let list = raw.map(t => ({
-      id: t.id,
-      farmId: t.farmId || null,
-      subject: t.subject || t.title || null,
-      category: t.category || 'GENERAL',
-      priority: String(t.priority || 'medium').toLowerCase(),
-      status: String(t.status || 'open').toLowerCase(),
-      description: t.description || null,
-      deviceId: t.deviceId || null,
-      plotId: t.plotId || null,
-      reporterEmail: t.reporterEmail || null,
-      assignedTo: t.assignedTo || null,
-      notes: Array.isArray(t.notes) ? t.notes : [],
-      telemetrySnapshot: t.telemetrySnapshot || null,
-      createdAt: toIso(t.createdAt),
-      updatedAt: toIso(t.updatedAt)
-    }));
+  async listTickets({ status = null, priority = null, farmId = null, search = null, limit = 10, offset = 0, cursor = null, forceRefresh = false } = {}) {
+    return this._cached(
+      'tickets',
+      { status, priority, farmId, search, limit, offset, cursor },
+      async () => {
+        const parsedLimit = Math.min(Math.max(Number(limit) || 10, 1), 200);
+        const parsedOffset = Math.max(Number(offset) || 0, 0);
+        const whereClauses = [];
+        if (status) whereClauses.push(['status', '==', String(status).trim().toLowerCase()]);
+        if (priority) whereClauses.push(['priority', '==', String(priority).trim().toLowerCase()]);
+        if (farmId) whereClauses.push(['farmId', '==', farmId]);
 
-    if (status) {
-      const st = String(status).trim().toLowerCase();
-      list = list.filter(t => t.status === st);
-    }
-    if (priority) {
-      const pr = String(priority).trim().toLowerCase();
-      list = list.filter(t => t.priority === pr);
-    }
-    if (farmId) {
-      list = list.filter(t => t.farmId === farmId);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      list = list.filter(t =>
-        String(t.subject || '').toLowerCase().includes(q) ||
-        String(t.description || '').toLowerCase().includes(q) ||
-        String(t.reporterEmail || '').toLowerCase().includes(q) ||
-        String(t.deviceId || '').toLowerCase().includes(q)
-      );
-    }
+        const useServerSlice = Boolean(firestoreClient.adminDb) && !search && process.env.NODE_ENV !== 'test';
+        const [pageRes, exactCount] = await Promise.all([
+          firestoreClient.queryPage('support_tickets', {
+            orderByField: 'createdAt',
+            direction: 'desc',
+            limit: useServerSlice ? parsedLimit : Math.min(Math.max(parsedLimit + parsedOffset + 50, 100), 500),
+            offset: useServerSlice ? (cursor ? 0 : parsedOffset) : 0,
+            startAfterValue: useServerSlice ? cursor : null,
+            whereClauses
+          }),
+          useServerSlice
+            ? firestoreClient.countCollection('support_tickets', whereClauses).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
-    list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
-    const parsedLimit = Math.min(Math.max(Number(limit) || 25, 1), 200);
-    const parsedOffset = Math.max(Number(offset) || 0, 0);
-    const pageItems = list.slice(parsedOffset, parsedOffset + parsedLimit);
+        const raw = pageRes?.docs || [];
+        let list = raw.map(t => ({
+          id: t.id,
+          farmId: t.farmId || null,
+          subject: t.subject || t.title || null,
+          category: t.category || 'GENERAL',
+          priority: String(t.priority || 'medium').toLowerCase(),
+          status: String(t.status || 'open').toLowerCase(),
+          description: t.description || null,
+          deviceId: t.deviceId || null,
+          plotId: t.plotId || null,
+          reporterEmail: t.reporterEmail || null,
+          assignedTo: t.assignedTo || null,
+          notes: Array.isArray(t.notes) ? t.notes : [],
+          telemetrySnapshot: t.telemetrySnapshot || null,
+          createdAt: toIso(t.createdAt),
+          updatedAt: toIso(t.updatedAt)
+        }));
 
-    return {
-      ok: true,
-      tickets: pageItems,
-      data: pageItems,
-      count: pageItems.length,
-      total: list.length,
-      limit: parsedLimit,
-      offset: parsedOffset,
-      hasMore: parsedOffset + pageItems.length < list.length
-    };
+        if (status) {
+          const st = String(status).trim().toLowerCase();
+          list = list.filter(t => t.status === st);
+        }
+        if (priority) {
+          const pr = String(priority).trim().toLowerCase();
+          list = list.filter(t => t.priority === pr);
+        }
+        if (farmId) {
+          list = list.filter(t => t.farmId === farmId);
+        }
+        if (search) {
+          const q = String(search).trim().toLowerCase();
+          list = list.filter(t =>
+            String(t.subject || '').toLowerCase().includes(q) ||
+            String(t.description || '').toLowerCase().includes(q) ||
+            String(t.reporterEmail || '').toLowerCase().includes(q) ||
+            String(t.deviceId || '').toLowerCase().includes(q)
+          );
+        }
+
+        list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
+        const pageItems = useServerSlice
+          ? list.slice(0, parsedLimit)
+          : list.slice(parsedOffset, parsedOffset + parsedLimit);
+        const total = useServerSlice && exactCount !== null ? exactCount : list.length;
+        const last = pageItems[pageItems.length - 1];
+
+        return {
+          ok: true,
+          tickets: pageItems,
+          data: pageItems,
+          count: pageItems.length,
+          total,
+          limit: parsedLimit,
+          offset: parsedOffset,
+          hasMore: useServerSlice
+            ? (pageItems.length === parsedLimit && parsedOffset + pageItems.length < total)
+            : (parsedOffset + pageItems.length < total),
+          nextCursor: last ? last.createdAt : null
+        };
+      },
+      { ttlMs: 90 * 1000, forceRefresh }
+    );
   }
 
   async createTicket(data = {}, actor = 'superadmin_console') {

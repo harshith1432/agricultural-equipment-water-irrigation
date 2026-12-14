@@ -255,6 +255,70 @@ export function emptyBox(title, description, actionBtn = null) {
  * triggering on top of it. Returns a disconnect function; callers should
  * call it before replacing/removing the observed element.
  */
+/**
+ * Standard 10-per-page pagination footer bar (Prev / Page X of Y / Next).
+ * Pulls strictly one page at a time without infinite-scroll auto-fetching.
+ */
+export function renderPaginationBar(footerMount, {
+  page = 0,
+  pageSize = 10,
+  itemCount = 0,
+  total = 0,
+  hasMore = false,
+  itemLabel = 'records',
+  pageSizes = [10, 25, 50],
+  onPageChange,
+  onPageSizeChange = null
+} = {}) {
+  clear(footerMount);
+  const safeTotal = Math.max(Number(total) || 0, page * pageSize + itemCount);
+  const totalPages = Math.max(1, Math.ceil(safeTotal / pageSize));
+  const start = itemCount === 0 ? 0 : page * pageSize + 1;
+  const end = itemCount === 0 ? 0 : page * pageSize + itemCount;
+
+  const leftChildren = [
+    el('span', { className: 'mono-meta' },
+      itemCount === 0
+        ? `Showing 0 of ${fmtInt(safeTotal)} ${itemLabel}`
+        : `Showing ${fmtInt(start)}–${fmtInt(end)} of ${fmtInt(safeTotal)} ${itemLabel}`
+    )
+  ];
+
+  if (typeof onPageSizeChange === 'function' && Array.isArray(pageSizes) && pageSizes.length > 1) {
+    const sizeSelect = el('select', {
+      'aria-label': `${itemLabel} per page`,
+      style: 'width:auto;min-inline-size:64px;'
+    }, pageSizes.map(n => el('option', { value: String(n), selected: n === pageSize }, String(n))));
+    sizeSelect.addEventListener('change', () => {
+      onPageSizeChange(Number(sizeSelect.value) || 10);
+    });
+    leftChildren.push(
+      el('span', { className: 'mono-meta', style: 'margin-inline-start:12px;' }, 'Show:'),
+      sizeSelect,
+      el('span', { className: 'mono-meta' }, 'per page')
+    );
+  }
+
+  footerMount.appendChild(el('div', { style: 'display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;' }, ...leftChildren));
+
+  const canNext = hasMore || page < totalPages - 1;
+  footerMount.appendChild(el('div', { className: 'cell-actions' },
+    el('button', {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      disabled: page <= 0,
+      onClick: () => { if (page > 0 && onPageChange) onPageChange(page - 1); }
+    }, 'Prev'),
+    el('span', { className: 'mono-meta' }, `Page ${page + 1} of ${totalPages}`),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-outline btn-sm',
+      disabled: !canNext,
+      onClick: () => { if (canNext && onPageChange) onPageChange(page + 1); }
+    }, 'Next')
+  ));
+}
+
 export function attachInfiniteScroll(triggerEl, onReachEnd) {
   if (!triggerEl || typeof IntersectionObserver === 'undefined') return () => {};
   let firing = false;

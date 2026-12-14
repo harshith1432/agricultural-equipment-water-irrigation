@@ -36,9 +36,17 @@ export function triggerSectionRefresh(sectionId = state.activeSection) {
   for (const fn of refreshListeners) fn(sectionId);
 }
 
-export async function refreshFarmsCache() {
+export async function refreshFarmsCache(forceRefresh = false) {
+  if (!forceRefresh && state.farms.length > 0) {
+    return state.farms;
+  }
   try {
-    const res = await apiRequest('/api/admin/farms', { query: { limit: 100 } });
+    // summaryOnly=true pulls only lightweight farm metadata for dropdowns
+    // without touching plots, devices, subscriptions, or irrigation logs.
+    const res = await apiRequest('/api/admin/farms', {
+      query: { limit: 100, summaryOnly: 'true' },
+      forceRefresh
+    });
     state.farms = res.farms || [];
   } catch (_) {
     // Non-fatal; individual views surface explicit error state

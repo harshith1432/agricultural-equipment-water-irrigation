@@ -96,28 +96,109 @@ export async function loginAdmin(username, password) {
   }
 }
 
-// Short-TTL GET response cache. Switching between sections (or back to one
-// already visited) previously re-fetched everything from scratch even when
-// nothing had changed in the last few seconds. Only GET requests are ever
-// cached; mutations always hit the network. SSE already pushes live updates
-// for anything time-critical (incidents, device/audit events), so a short
-// staleness window here is safe.
-const GET_CACHE_TTL_MS = 8000;
-const getCache = new Map(); // key -> { expiresAt, promise }
+// 2-tier client GET cache (in-memory + sessionStorage, 5-minute TTL).
+// Keeps the Admin Portal fast and avoids re-reading Firestore on page reload
+// or tab switches until the cache expires, a mutation occurs, or the admin
+// explicitly clicks Sync / Refresh.
+const GET_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const STORAGE_CACHE_PREFIX = 'agrispectra_admin_cache_v1:';
+const MAX_STORED_ENTRIES = 60;
+const getCache = new Map(); // key -> { expiresAt, cachedAt, data?, promise? }
+let pendingForceSync = false;
+let inFlightNetworkCount = 0;
+let lastSyncAt = null;
+const networkListeners = new Set();
+
+function notifyNetworkListeners() {
+  for (const fn of networkListeners) {
+    try {
+      fn({ inFlight: inFlightNetworkCount, lastSyncAt });
+    } catch (_) {}
+  }
+}
+
+export function onNetworkActivity(fn) {
+  networkListeners.add(fn);
+  return () => networkListeners.delete(fn);
+}
+
+export function getLastSyncAt() {
+  return lastSyncAt;
+}
+
+export function requestNextSyncFromServer() {
+  pendingForceSync = true;
+}
 
 function cacheKey(path, query) {
-  const qs = query ? JSON.stringify(Object.entries(query).sort()) : '';
+  const entries = query
+    ? Object.entries(query)
+        .filter(([k, v]) => v !== undefined && v !== null && v !== '' && k !== 'refresh' && k !== 'forceRefresh')
+        .sort(([a], [b]) => a.localeCompare(b))
+    : [];
+  const qs = entries.length ? JSON.stringify(entries) : '';
   return `${path}?${qs}`;
+}
+
+function readPersistentCache(key) {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(STORAGE_CACHE_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.expiresAt !== 'number' || parsed.expiresAt <= Date.now()) {
+      sessionStorage.removeItem(STORAGE_CACHE_PREFIX + key);
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writePersistentCache(key, data, expiresAt, cachedAt) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    // Evict oldest cache entries if storage grows beyond cap
+    const keys = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(STORAGE_CACHE_PREFIX)) keys.push(k);
+    }
+    if (keys.length >= MAX_STORED_ENTRIES) {
+      sessionStorage.removeItem(keys[0]);
+    }
+    sessionStorage.setItem(STORAGE_CACHE_PREFIX + key, JSON.stringify({ expiresAt, cachedAt, data }));
+  } catch (_) {
+    // Ignore quota errors in restricted browsing modes
+  }
+}
+
+function clearPersistentCache(pathPrefix = null) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const toRemove = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (!k || !k.startsWith(STORAGE_CACHE_PREFIX)) continue;
+      if (!pathPrefix || k.slice(STORAGE_CACHE_PREFIX.length).startsWith(pathPrefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) sessionStorage.removeItem(k);
+  } catch (_) {}
 }
 
 export function invalidateCache(pathPrefix = null) {
   if (!pathPrefix) {
     getCache.clear();
+    clearPersistentCache(null);
     return;
   }
   for (const key of getCache.keys()) {
     if (key.startsWith(pathPrefix)) getCache.delete(key);
   }
+  clearPersistentCache(pathPrefix);
 }
 
 export async function logoutAdmin() {
@@ -172,27 +253,64 @@ export async function apiRequest(path, { method = 'GET', query = null, body = nu
   const isGet = method === 'GET';
 
   if (!isGet) {
-    // Any mutation can change data that a cached GET reflects - rather than
-    // track exactly which paths each mutation affects, just drop the whole
-    // short-TTL cache. It's at most 8s of staleness we're giving up early.
-    const result = await performRequest(path, { method, query, body, timeoutMs });
-    getCache.clear();
-    return result;
-  }
-
-  const key = cacheKey(path, query);
-  if (!forceRefresh) {
-    const cached = getCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.promise;
+    inFlightNetworkCount += 1;
+    notifyNetworkListeners();
+    try {
+      const result = await performRequest(path, { method, query, body, timeoutMs });
+      invalidateCache();
+      lastSyncAt = new Date().toISOString();
+      return result;
+    } finally {
+      inFlightNetworkCount = Math.max(0, inFlightNetworkCount - 1);
+      notifyNetworkListeners();
     }
   }
 
-  const promise = performRequest(path, { method, query, body, timeoutMs }).catch((err) => {
-    getCache.delete(key); // Never cache a failed request
-    throw err;
-  });
-  getCache.set(key, { expiresAt: Date.now() + GET_CACHE_TTL_MS, promise });
+  const effectiveForce = Boolean(forceRefresh || pendingForceSync);
+  const key = cacheKey(path, query);
+  const now = Date.now();
+
+  if (!effectiveForce) {
+    const memHit = getCache.get(key);
+    if (memHit && memHit.expiresAt > now) {
+      if (memHit.cachedAt && !lastSyncAt) lastSyncAt = memHit.cachedAt;
+      return memHit.promise;
+    }
+    const storedHit = readPersistentCache(key);
+    if (storedHit && storedHit.data !== undefined) {
+      const resolved = Promise.resolve(storedHit.data);
+      getCache.set(key, { expiresAt: storedHit.expiresAt, cachedAt: storedHit.cachedAt, promise: resolved });
+      if (storedHit.cachedAt) lastSyncAt = storedHit.cachedAt;
+      return resolved;
+    }
+  }
+
+  // Forward refresh=true to backend when explicitly syncing so server cache busts too
+  const effectiveQuery = effectiveForce
+    ? { ...(query || {}), refresh: 'true' }
+    : query;
+
+  inFlightNetworkCount += 1;
+  notifyNetworkListeners();
+  const promise = performRequest(path, { method, query: effectiveQuery, body, timeoutMs })
+    .then((data) => {
+      const expiresAt = Date.now() + GET_CACHE_TTL_MS;
+      const cachedAt = data?.cachedAt || new Date().toISOString();
+      lastSyncAt = cachedAt;
+      if (pendingForceSync) pendingForceSync = false;
+      writePersistentCache(key, data, expiresAt, cachedAt);
+      return data;
+    })
+    .catch((err) => {
+      getCache.delete(key); // Never cache a failed request
+      throw err;
+    })
+    .finally(() => {
+      inFlightNetworkCount = Math.max(0, inFlightNetworkCount - 1);
+      notifyNetworkListeners();
+    });
+
+  getCache.set(key, { expiresAt: now + GET_CACHE_TTL_MS, cachedAt: null, promise });
   return promise;
 }
 

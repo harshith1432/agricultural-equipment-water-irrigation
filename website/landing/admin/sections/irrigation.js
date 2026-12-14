@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, showToast, errorBox, emptyBox
+  openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar
 } from '../dom.js';
 import { renderHorizontalBars, renderOverviewTimeSeries } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -478,8 +478,8 @@ async function renderLedgerTab(panel) {
   const footerMount = el('div', { className: 'table-footer' });
 
   let loadedLogs = [];
-  let offset = 0;
-  const limit = 30;
+  let page = 0;
+  let pageSize = 10;
 
   panel.appendChild(summaryMount);
   panel.appendChild(el('div', { className: 'panel' },
@@ -576,20 +576,19 @@ async function renderLedgerTab(panel) {
 
   async function loadLogs(reset = true) {
     if (reset) {
-      offset = 0;
-      loadedLogs = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/irrigation-logs', {
-        query: { farmId: state.scopeFarmId, action: actionSelect.value, limit, offset }
+        query: { farmId: state.scopeFarmId, action: actionSelect.value, limit: pageSize, offset: page * pageSize }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const items = res.logs || [];
-      loadedLogs = reset ? items : loadedLogs.concat(items);
+      loadedLogs = items;
 
-      tableObj.setRows(loadedLogs.map((l) => el('tr', null,
+      tableObj.setRows(items.map((l) => el('tr', null,
         el('td', null, statusBadge(l.action || 'OPEN', l.action === 'EMERGENCY_SHUTOFF' ? 'critical' : l.action === 'OPEN' ? 'ok' : 'neutral')),
         el('td', { className: 'mono' }, `${l.farmId || '—'} / ${l.plotId || '—'}`),
         el('td', { className: 'num', dataset: { value: String(l.durationMinutes || 0) } }, `${fmtNum(l.durationMinutes, 0)} min`),
@@ -601,23 +600,28 @@ async function renderLedgerTab(panel) {
         el('td', { className: 'mono', dataset: { value: String(l.timestamp ? new Date(l.timestamp).getTime() : 0) } }, fmtDate(l.timestamp))
       )));
 
-      clear(footerMount);
-      const total = res.total ?? loadedLogs.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedLogs.length} of ${fmtInt(total)}`));
-      if (loadedLogs.length < total) {
-        footerMount.appendChild(el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            offset += limit;
-            loadLogs(false);
-          }
-        }, `Load ${limit} more`));
-      }
+      const total = res.total ?? items.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: items.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'logs',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          loadLogs(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          loadLogs(false);
+        }
+      });
     } catch (err) {
       clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load irrigation logs: ${err.message}`, () => loadLogs(true)));
+      tableMount.appendChild(errorBox(`Failed to load irrigation logs: ${err.message}`, () => loadLogs(false)));
     }
   }
 

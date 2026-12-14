@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar
 } from '../dom.js';
 import { kv } from '../dom.js';
 import { renderDeviceTelemetryChart } from '../charts.js';
@@ -184,14 +184,12 @@ async function renderTwinsTab(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  let offset = 0;
-  const limit = 20;
-  let loaded = [];
+  let page = 0;
+  let pageSize = 10;
 
   async function reload(reset = true) {
     if (reset) {
-      offset = 0;
-      loaded = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/devices', {
@@ -199,15 +197,14 @@ async function renderTwinsTab(panel) {
           status: statusSelect.value,
           farmId: farmSelect.value,
           search: searchIn.value.trim(),
-          limit,
-          offset
+          limit: pageSize,
+          offset: page * pageSize
         }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const items = res.devices || [];
-      loaded = reset ? items : loaded.concat(items);
 
       const s = res.summary || {};
       clear(summaryStrip);
@@ -222,7 +219,7 @@ async function renderTwinsTab(panel) {
         summaryStrip.appendChild(el('span', { className: 'stat-summary-item' }, `${lbl}: `, el('strong', null, fmtInt(val))));
       });
 
-      tableObj.setRows(loaded.map((d) => {
+      tableObj.setRows(items.map((d) => {
         const statusText = String(d.status || '').toUpperCase() === 'DECOMMISSIONED'
           ? 'decommissioned'
           : (d.blocked ? 'blocked' : (d.connectivity || d.status || 'unassigned'));
@@ -262,36 +259,41 @@ async function renderTwinsTab(panel) {
             el('div', { className: 'cell-actions' },
               createActionMenu([
                 { label: 'Telemetry', onClick: () => openDeviceInspector(d) },
-                { label: d.assignedFarmId ? 'Reassign' : 'Assign', onClick: () => openAssignDeviceModal(d, () => reload(true)) },
+                { label: d.assignedFarmId ? 'Reassign' : 'Assign', onClick: () => openAssignDeviceModal(d, () => reload(false)) },
                 d.assignedFarmId
-                  ? { label: 'Unassign', onClick: () => openUnassignModal(d, () => reload(true)) }
+                  ? { label: 'Unassign', onClick: () => openUnassignModal(d, () => reload(false)) }
                   : null,
-                { label: d.blocked ? 'Unblock' : 'Block', danger: !d.blocked, onClick: () => openBlockDeviceModal(d, () => reload(true)) },
+                { label: d.blocked ? 'Unblock' : 'Block', danger: !d.blocked, onClick: () => openBlockDeviceModal(d, () => reload(false)) },
                 { label: 'Rotate key', onClick: () => handleRotateKey(d) },
-                { label: 'Decommission', danger: true, onClick: () => openDecommissionModal(d, () => reload(true)) }
+                { label: 'Decommission', danger: true, onClick: () => openDecommissionModal(d, () => reload(false)) }
               ])
             )
           )
         );
       }));
 
-      clear(footerMount);
-      const total = res.total ?? loaded.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
-      if (loaded.length < total) {
-        footerMount.appendChild(el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            offset += limit;
-            reload(false);
-          }
-        }, `Load ${limit} more`));
-      }
+      const total = res.total ?? items.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: items.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'devices',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          reload(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          reload(false);
+        }
+      });
     } catch (err) {
       clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load ESP32 devices: ${err.message}`, () => reload(true)));
+      tableMount.appendChild(errorBox(`Failed to load ESP32 devices: ${err.message}`, () => reload(false)));
     }
   }
 

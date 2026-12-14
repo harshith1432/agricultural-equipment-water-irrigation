@@ -11,7 +11,7 @@ import {
   el, clear, fmtInt, fmtDate, fmtFullDate, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable,
   openFormModal, closeDialog, showToast, errorBox,
-  attachInfiniteScroll, openDrawer
+  renderPaginationBar, openDrawer
 } from '../dom.js';
 import { createIcon } from '../icons.js';
 import { state, getFarmLabel } from '../state.js';
@@ -157,7 +157,7 @@ export async function renderAuditLogsSection(container) {
 
   async function loadStats() {
     try {
-      const res = await apiRequest('/api/admin/audit-logs', { query: { limit: 1, includeStats: 'true' }, forceRefresh: true });
+      const res = await apiRequest('/api/admin/audit-logs', { query: { limit: 1, includeStats: 'true' } });
       renderStatCards(res.stats || {});
     } catch (_) {
       clear(statCardsMount);
@@ -215,9 +215,8 @@ export async function renderAuditLogsSection(container) {
     clear(panel);
 
     let loaded = [];
-    let offset = 0;
-    const limit = 20;
-    let disconnectScroll = () => {};
+    let page = 0;
+    let pageSize = 10;
 
     const countPill = el('span', { className: 'badge-quiet' }, '… events');
     const tableMount = el('div');
@@ -273,8 +272,7 @@ export async function renderAuditLogsSection(container) {
 
     async function reload(reset = true) {
       if (reset) {
-        offset = 0;
-        loaded = [];
+        page = 0;
       }
       try {
         const res = await apiRequest('/api/admin/audit-logs', {
@@ -285,20 +283,19 @@ export async function renderAuditLogsSection(container) {
             status: statusFilter.value,
             riskLevel: riskFilter.value,
             since: sinceFromRange(dateRangeFilter.value),
-            limit,
-            offset
-          },
-          forceRefresh: reset
+            limit: pageSize,
+            offset: page * pageSize
+          }
         });
         if (tableObj.region.parentElement !== tableMount) {
           tableMount.replaceChildren(tableObj.region);
         }
         const items = res.logs || [];
-        loaded = reset ? items : loaded.concat(items);
-        const total = res.total ?? loaded.length;
+        loaded = items;
+        const total = res.total ?? items.length;
         countPill.textContent = `${fmtInt(total)} events`;
 
-        tableObj.setRows(loaded.map(l => el('tr', null,
+        tableObj.setRows(items.map(l => el('tr', null,
           el('td', { className: 'mono', dataset: { value: String(l.timestamp ? new Date(l.timestamp).getTime() : 0) } }, fmtDate(l.timestamp)),
           el('td', { className: 'mono' },
             el('div', null, l.actor || l.actorUid || '—'),
@@ -320,21 +317,27 @@ export async function renderAuditLogsSection(container) {
           )
         )));
 
-        disconnectScroll();
-        clear(footerMount);
-        footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
-        if (loaded.length < total) {
-          const loadMoreBtn = el('button', {
-            type: 'button', className: 'btn btn-outline btn-sm',
-            onClick: () => { offset += limit; reload(false); }
-          }, `Load ${limit} more`);
-          footerMount.appendChild(loadMoreBtn);
-          disconnectScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
-        }
+        renderPaginationBar(footerMount, {
+          page,
+          pageSize,
+          itemCount: items.length,
+          total,
+          hasMore: Boolean(res.hasMore),
+          itemLabel: 'logs',
+          onPageChange: (nextPage) => {
+            page = nextPage;
+            reload(false);
+          },
+          onPageSizeChange: (nextSize) => {
+            pageSize = nextSize;
+            page = 0;
+            reload(false);
+          }
+        });
       } catch (err) {
         clear(footerMount);
         clear(tableMount);
-        tableMount.appendChild(errorBox(`Failed to load audit logs: ${err.message}`, () => reload(true)));
+        tableMount.appendChild(errorBox(`Failed to load audit logs: ${err.message}`, () => reload(false)));
       }
     }
 
@@ -444,7 +447,7 @@ export async function renderAuditLogsSection(container) {
 
     async function load() {
       try {
-        const res = await apiRequest('/api/admin/sessions', { forceRefresh: true });
+        const res = await apiRequest('/api/admin/sessions');
         if (tableObj.region.parentElement !== tableMount) {
           tableMount.replaceChildren(tableObj.region);
         }

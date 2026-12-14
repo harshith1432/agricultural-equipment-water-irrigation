@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar
 } from '../dom.js';
 import { renderSpectrumVisualizer } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -71,8 +71,8 @@ async function renderSpectralTab(panel) {
   const footerMount = el('div', { className: 'table-footer' });
 
   let loaded = [];
-  let offset = 0;
-  const limit = 20;
+  let page = 0;
+  let pageSize = 10;
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'panel-head' },
@@ -129,8 +129,7 @@ async function renderSpectralTab(panel) {
 
   async function reload(reset = true) {
     if (reset) {
-      offset = 0;
-      loaded = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/scans/spectral', {
@@ -139,18 +138,17 @@ async function renderSpectralTab(panel) {
           urgency: urgencyFilter.value,
           source: sourceFilter.value,
           search: searchIn.value.trim(),
-          limit,
-          offset
-        },
-        forceRefresh: reset
+          limit: pageSize,
+          offset: page * pageSize
+        }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const items = res.scans || [];
-      loaded = reset ? items : loaded.concat(items);
+      loaded = items;
 
-      tableObj.setRows(loaded.map((s) => {
+      tableObj.setRows(items.map((s) => {
         const sid = s.scanId || s.id;
         const vit = s.vitalityScore ?? s.chemometrics?.vitalityScore;
         const ndvi = s.ndvi ?? s.chemometrics?.ndvi;
@@ -179,23 +177,28 @@ async function renderSpectralTab(panel) {
         );
       }));
 
-      clear(footerMount);
-      const total = res.total ?? loaded.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
-      if (loaded.length < total) {
-        footerMount.appendChild(el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            offset += limit;
-            reload(false);
-          }
-        }, `Load ${limit} more`));
-      }
+      const total = res.total ?? items.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: items.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'scans',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          reload(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          reload(false);
+        }
+      });
     } catch (err) {
       clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load spectral scans: ${err.message}`, () => reload(true)));
+      tableMount.appendChild(errorBox(`Failed to load spectral scans: ${err.message}`, () => reload(false)));
     }
   }
 
@@ -314,27 +317,23 @@ async function renderSoilTab(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  let loaded = [];
-  let offset = 0;
-  const limit = 25;
+  let page = 0;
+  let pageSize = 10;
 
   async function reload(reset = true) {
     if (reset) {
-      offset = 0;
-      loaded = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/scans/soil', {
-        query: { farmId: state.scopeFarmId, limit, offset },
-        forceRefresh: reset
+        query: { farmId: state.scopeFarmId, limit: pageSize, offset: page * pageSize }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const items = res.scans || [];
-      loaded = reset ? items : loaded.concat(items);
 
-      tableObj.setRows(loaded.map((s) => el('tr', null,
+      tableObj.setRows(items.map((s) => el('tr', null,
         el('th', { scope: 'row', className: 'mono' }, s.id),
         el('td', { className: 'mono' }, `${s.farmId || '—'} / ${s.plotId || '—'}`),
         el('td', { className: 'num mono', dataset: { value: String(s.moistureVwc || 0) } }, s.moistureVwc != null ? `${fmtNum(s.moistureVwc, 1)}%` : '—'),
@@ -345,23 +344,28 @@ async function renderSoilTab(panel) {
         el('td', { className: 'mono', dataset: { value: String(s.timestamp ? new Date(s.timestamp).getTime() : 0) } }, fmtDate(s.timestamp))
       )));
 
-      clear(footerMount);
-      const total = res.total ?? loaded.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loaded.length} of ${fmtInt(total)}`));
-      if (loaded.length < total) {
-        footerMount.appendChild(el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            offset += limit;
-            reload(false);
-          }
-        }, `Load ${limit} more`));
-      }
+      const total = res.total ?? items.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: items.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'soil scans',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          reload(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          reload(false);
+        }
+      });
     } catch (err) {
       clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load soil scans: ${err.message}`, () => reload(true)));
+      tableMount.appendChild(errorBox(`Failed to load soil scans: ${err.message}`, () => reload(false)));
     }
   }
 

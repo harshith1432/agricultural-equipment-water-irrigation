@@ -11,7 +11,9 @@ import {
   clearAuthToken,
   setUnauthorizedHandler,
   createAdminStreamController,
-  invalidateCache
+  invalidateCache,
+  onNetworkActivity,
+  requestNextSyncFromServer
 } from './admin/api.js';
 import {
   clear,
@@ -365,6 +367,25 @@ const sectionRenderers = {
   system: async (c) => (await getSectionModule('system')).renderSystemSection(c)
 };
 
+// Only show the global loading banner when an actual network fetch is in flight
+// for more than 150ms. Cached section switches stay instant with zero banner flash.
+let loadingShowTimer = null;
+onNetworkActivity(({ inFlight }) => {
+  if (!globalLoadingBar) return;
+  if (inFlight > 0) {
+    if (!loadingShowTimer && globalLoadingBar.hidden) {
+      loadingShowTimer = setTimeout(() => {
+        loadingShowTimer = null;
+        if (globalLoadingBar) globalLoadingBar.hidden = false;
+      }, 150);
+    }
+  } else {
+    clearTimeout(loadingShowTimer);
+    loadingShowTimer = null;
+    globalLoadingBar.hidden = true;
+  }
+});
+
 async function renderCurrentSection() {
   const id = state.activeSection;
   const meta = SECTION_META[id] || SECTION_META.overview;
@@ -385,12 +406,7 @@ async function renderCurrentSection() {
   const mount = document.getElementById(`section-${id}`);
   const renderFn = sectionRenderers[id];
   if (mount && renderFn) {
-    globalLoadingBar.hidden = false;
-    try {
-      await renderFn(mount);
-    } finally {
-      globalLoadingBar.hidden = true;
-    }
+    await renderFn(mount);
   }
 }
 
@@ -411,17 +427,20 @@ document.querySelectorAll('#sidebarNav .nav-item').forEach((btn) => {
 
 onGlobalRefresh(() => renderCurrentSection());
 forceRefreshBtn?.addEventListener('click', async () => {
-  invalidateCache(); // A manual refresh must always hit the network, never the cache.
-  await populateScopeSelect();
+  invalidateCache(); // Explicit manual sync clears client cache and refreshes from server
+  requestNextSyncFromServer();
+  await populateScopeSelect(true);
+  requestNextSyncFromServer();
   await renderCurrentSection();
+  showToast('Synced latest records', 'ok');
   announcePolite('Console refreshed');
 });
 
 // ---------------------------------------------------------------------------
 // Tenant Scope & Time Window Selectors
 // ---------------------------------------------------------------------------
-async function populateScopeSelect() {
-  await refreshFarmsCache();
+async function populateScopeSelect(forceRefresh = false) {
+  await refreshFarmsCache(forceRefresh);
   const prev = state.scopeFarmId;
   clear(scopeFarmSelect);
   scopeFarmSelect.appendChild(el('option', { value: '' }, 'All farms (global)'));
@@ -579,14 +598,13 @@ let commandSearchInitialized = false;
 
 async function bootstrapConsole() {
   showAuthenticatedShell();
-  globalLoadingBar.hidden = false;
   try {
     const me = await apiRequest('/api/admin/me');
     state.user = me.user || { name: 'Platform Admin', role: 'superadmin' };
     document.getElementById('sidebarUserName').textContent = state.user.name || state.user.email || 'Platform Admin';
     document.getElementById('sidebarUserRole').textContent = state.user.role || 'superadmin';
 
-    await populateScopeSelect();
+    await populateScopeSelect(false);
     // Live SSE push is opt-in (Live SSE toggle), not started automatically -
     // see the "SSE Real-Time Stream" comment below for why.
     if (!commandSearchInitialized) {
@@ -597,8 +615,6 @@ async function bootstrapConsole() {
   } catch (err) {
     clearAuthToken();
     showLoginScreen(err.message);
-  } finally {
-    globalLoadingBar.hidden = true;
   }
 }
 
@@ -634,6 +650,7 @@ loginForm?.addEventListener('submit', async (e) => {
 signOutBtn?.addEventListener('click', () => {
   logoutAdmin();
   clearAuthToken();
+  invalidateCache();
   state.user = null;
   state.farms = [];
   state.crops = [];

@@ -43,7 +43,7 @@ export async function renderOverviewSection(container, { onNavigate } = {}) {
       el('div', { className: 'panel-head' },
         el('div', null,
           el('h2', { className: 'panel-title' }, 'Water delivery & spectral scan cadence'),
-          el('p', { className: 'panel-note' }, `Source: ${res.dataSource || 'firestore-live'} · Generated ${fmtDate(res.generatedAt)}`)
+          el('p', { className: 'panel-note' }, `${res.cached ? 'Cached' : 'Synced'} · ${fmtDate(res.cachedAt || res.generatedAt)} · Click Refresh to sync latest`)
         ),
         el('div', { className: 'panel-actions' },
           el('span', { className: 'badge-quiet' }, `Window: ${res.window || state.timeWindow}`)

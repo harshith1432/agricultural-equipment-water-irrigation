@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, attachInfiniteScroll
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, renderPaginationBar
 } from '../dom.js';
 import { state, refreshFarmsCache } from '../state.js';
 
@@ -488,15 +488,12 @@ async function renderTicketsTab(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  let loadedTickets = [];
-  let ticketOffset = 0;
-  const ticketLimit = 25;
-  let disconnectTicketScroll = () => {};
+  let page = 0;
+  let pageSize = 10;
 
   async function loadTickets(reset = true) {
     if (reset) {
-      ticketOffset = 0;
-      loadedTickets = [];
+      page = 0;
     }
     try {
       const res = await apiRequest('/api/admin/tickets', {
@@ -505,16 +502,14 @@ async function renderTicketsTab(panel) {
           priority: prioIn.value,
           farmId: state.scopeFarmId,
           search: searchIn.value.trim(),
-          limit: ticketLimit,
-          offset: ticketOffset
+          limit: pageSize,
+          offset: page * pageSize
         }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
-      const page = res.tickets || [];
-      loadedTickets = reset ? page : loadedTickets.concat(page);
-      const list = loadedTickets;
+      const list = res.tickets || [];
       tableObj.setRows(list.map((t) => el('tr', null,
         el('th', { scope: 'row' },
           el('div', { className: 'cell-truncate', title: t.subject || t.id }, t.subject || t.id),
@@ -531,29 +526,32 @@ async function renderTicketsTab(panel) {
         ),
         el('td', { className: 'mono', dataset: { value: String(t.updatedAt ? new Date(t.updatedAt).getTime() : 0) } }, fmtRelativeAge(t.updatedAt || t.createdAt)),
         el('td', null,
-          el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openTicketTriageDrawer(t, () => loadTickets(true)) }, 'Triage')
+          el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openTicketTriageDrawer(t, () => loadTickets(false)) }, 'Triage')
         )
       )));
 
-      disconnectTicketScroll();
-      clear(footerMount);
-      const total = res.total ?? loadedTickets.length;
-      footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${loadedTickets.length} of ${fmtInt(total)}`));
-      if (res.hasMore || loadedTickets.length < total) {
-        const loadMoreBtn = el('button', {
-          type: 'button',
-          className: 'btn btn-outline btn-sm',
-          onClick: () => {
-            ticketOffset += ticketLimit;
-            loadTickets(false);
-          }
-        }, `Load ${ticketLimit} more`);
-        footerMount.appendChild(loadMoreBtn);
-        disconnectTicketScroll = attachInfiniteScroll(loadMoreBtn, () => loadMoreBtn.click());
-      }
+      const total = res.total ?? list.length;
+      renderPaginationBar(footerMount, {
+        page,
+        pageSize,
+        itemCount: list.length,
+        total,
+        hasMore: Boolean(res.hasMore),
+        itemLabel: 'tickets',
+        onPageChange: (nextPage) => {
+          page = nextPage;
+          loadTickets(false);
+        },
+        onPageSizeChange: (nextSize) => {
+          pageSize = nextSize;
+          page = 0;
+          loadTickets(false);
+        }
+      });
     } catch (err) {
+      clear(footerMount);
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load tickets: ${err.message}`, () => loadTickets(true)));
+      tableMount.appendChild(errorBox(`Failed to load tickets: ${err.message}`, () => loadTickets(false)));
     }
   }
 
