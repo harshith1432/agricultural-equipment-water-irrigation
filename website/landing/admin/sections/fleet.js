@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager
 } from '../dom.js';
 import { kv } from '../dom.js';
 import { renderDeviceTelemetryChart } from '../charts.js';
@@ -50,19 +50,20 @@ async function renderMatrixTab(panel, onOpenTwins) {
   try {
     const [devRes, periphRes, calRes] = await Promise.all([
       apiRequest('/api/admin/devices', { query: { farmId: state.scopeFarmId, limit: 1 } }),
-      apiRequest('/api/admin/peripherals', { query: { farmId: state.scopeFarmId } }),
+      apiRequest('/api/admin/peripherals', { query: { farmId: state.scopeFarmId, limit: 1 } }),
       apiRequest('/api/admin/calibration-health', { query: { farmId: state.scopeFarmId } })
     ]);
 
     clear(panel);
     const sum = devRes.summary || {};
-    const periphs = periphRes.peripherals || [];
+    const periphSummary = periphRes.summary || {};
     const calDevices = calRes.devices || [];
 
-    const hasType = (p, needles) => needles.some(n => String(p.type || '').toLowerCase().includes(n));
-    const spectroCount = periphs.filter(p => hasType(p, ['spectro'])).length || calDevices.length;
-    const soilCount = periphs.filter(p => hasType(p, ['soil'])).length;
-    const weatherCount = periphs.filter(p => hasType(p, ['weather', 'env'])).length;
+    // Counts come from the server-side summary so this card only needs a
+    // 1-row peripherals request instead of the full registry.
+    const spectroCount = Number(periphSummary.spectroscopes) || calDevices.length;
+    const soilCount = Number(periphSummary.soilProbes) || 0;
+    const weatherCount = Number(periphSummary.weatherStations) || 0;
     const staleCount = calDevices.filter(d => {
       const st = String(d.status || '').toLowerCase();
       return st.includes('stale') || st.includes('drift') || st.includes('due');
@@ -917,10 +918,12 @@ async function renderPeripheralsTab(panel) {
     el('option', { value: 'weather' }, 'Microclimate Station')
   );
   const tableMount = el('div');
+  const peripheralsPager = createPager({ itemLabel: 'peripherals', onChange: () => loadPeripherals() });
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' }, typeSelect),
-    tableMount
+    tableMount,
+    peripheralsPager.footer
   ));
 
   const tableObj = createSortableTable({
@@ -944,20 +947,15 @@ async function renderPeripheralsTab(panel) {
       const selectedType = typeSelect.value;
       const res = await apiRequest('/api/admin/peripherals', {
         query: {
-          type: selectedType === 'weather' ? '' : selectedType,
-          farmId: state.scopeFarmId
+          type: selectedType,
+          farmId: state.scopeFarmId,
+          ...peripheralsPager.query()
         }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
-      let list = res.peripherals || [];
-      if (selectedType === 'weather') {
-        list = list.filter(p => {
-          const t = String(p.type || '').toLowerCase();
-          return t.includes('weather') || t.includes('env');
-        });
-      }
+      const list = res.peripherals || [];
       tableObj.setRows(list.map((p) => el('tr', null,
         el('th', { scope: 'row', className: 'mono' }, p.serial || p.id),
         el('td', null,
@@ -970,13 +968,15 @@ async function renderPeripheralsTab(panel) {
         el('td', { className: 'num', dataset: { value: String(p.totalScans || 0) } }, fmtInt(p.totalScans)),
         el('td', { className: 'mono', dataset: { value: String(p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : 0) } }, fmtRelativeAge(p.lastSeenAt))
       )));
+      peripheralsPager.render(res, list.length);
     } catch (err) {
+      peripheralsPager.clear();
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load peripherals: ${err.message}`, loadPeripherals));
+      tableMount.appendChild(errorBox(`Failed to load peripherals: ${err.message}`, () => loadPeripherals()));
     }
   }
 
-  typeSelect.addEventListener('change', loadPeripherals);
+  typeSelect.addEventListener('change', () => { peripheralsPager.reset(); loadPeripherals(); });
   await loadPeripherals();
 }
 

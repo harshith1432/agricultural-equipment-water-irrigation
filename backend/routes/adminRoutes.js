@@ -288,6 +288,36 @@ function isForceRefresh(req) {
   return req.query?.refresh === 'true' || req.query?.forceRefresh === 'true';
 }
 
+// Admin list endpoints are served from a short-lived server read cache to keep
+// Firestore reads low. Any successful write under these paths drops the
+// matching cache entries so the next table load shows fresh data.
+const MUTATION_CACHE_SCOPES = [
+  [/^\/admin\/crops/, ['crops']],
+  [/^\/admin\/schedules/, ['schedules']],
+  [/^\/admin\/recommendations/, ['recommendations']],
+  [/^\/admin\/subscription-plans/, ['subscriptions']],
+  [/^\/admin\/subscriptions/, ['subscriptions']],
+  [/^\/admin\/firmware/, ['firmware']],
+  [/^\/admin\/ota-jobs/, ['ota_jobs']],
+  [/^\/admin\/emergency-killswitch/, ['safety', 'irrigation']],
+  [/^\/admin\/farms\/[^/]+\/plots\/[^/]+\/valve/, ['irrigation']],
+  [/^\/admin\/devices/, ['devices', 'peripherals']]
+];
+
+router.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const match = MUTATION_CACHE_SCOPES.find(([re]) => re.test(req.path));
+  if (!match) return next();
+  const invalidate = () => {
+    for (const scope of match[1]) adminConsoleService.invalidateReadCache(scope);
+  };
+  invalidate();
+  res.on('finish', () => {
+    if (res.statusCode < 400) invalidate();
+  });
+  return next();
+});
+
 router.get('/admin/overview', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.getOverview({
     farmId: req.query.farmId || null,
@@ -574,10 +604,19 @@ router.delete('/admin/farms/:farmId', requireAdmin, asyncHandler(async (req, res
 }));
 
 router.get(['/admin/fleet', '/admin/farms/:farmId/plots'], requireAdmin, asyncHandler(async (req, res) => {
+  // /admin/fleet backs paginated tables: default to a 10-row page so a table
+  // load reads ~10 plot docs instead of the whole plots collection group.
+  // /admin/farms/:farmId/plots feeds per-farm pickers and stays unpaged
+  // unless the caller asks for a limit.
+  const isFleetTable = !req.params.farmId;
+  const limit = req.query.limit !== undefined ? req.query.limit : (isFleetTable ? 10 : null);
   const result = await adminConsoleService.listPlots({
     farmId: req.params.farmId || req.query.farmId || null,
     valveState: req.query.valveState || null,
-    search: req.query.search || null
+    search: req.query.search || null,
+    limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -600,7 +639,10 @@ router.delete('/admin/farms/:farmId/plots/:plotId', requireAdmin, asyncHandler(a
 router.get('/admin/crops', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listCrops({
     farmId: req.query.farmId || null,
-    search: req.query.search || null
+    search: req.query.search || null,
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -739,7 +781,10 @@ router.post('/admin/devices/:gatewayId/nodes/unassign', requireAdmin, ensureBody
 router.get('/admin/peripherals', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listPeripherals({
     type: req.query.type || null,
-    farmId: req.query.farmId || null
+    farmId: req.query.farmId || null,
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -779,7 +824,10 @@ router.post('/admin/farms/:farmId/plots/:plotId/valve', requireAdmin, ensureBody
 router.get('/admin/schedules', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listSchedules({
     farmId: req.query.farmId || null,
-    enabled: req.query.enabled ?? null
+    enabled: req.query.enabled ?? null,
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -922,7 +970,10 @@ router.get('/admin/calibration-health', requireAdmin, asyncHandler(async (req, r
 router.get('/admin/recommendations', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listRecommendations({
     farmId: req.query.farmId || null,
-    status: req.query.status || null
+    status: req.query.status || null,
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -1123,7 +1174,10 @@ router.patch('/admin/subscription-plans/:planId', requireAdmin, ensureBodyObject
 router.get('/admin/subscriptions', requireAdmin, asyncHandler(async (req, res) => {
   const result = await adminConsoleService.listSubscriptions({
     status: req.query.status || null,
-    search: req.query.search || null
+    search: req.query.search || null,
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
   });
   return res.status(200).json({ success: true, ...result });
 }));
@@ -1165,7 +1219,11 @@ router.patch('/admin/tickets/:ticketId', requireAdmin, ensureBodyObject, asyncHa
 }));
 
 router.get('/admin/firmware', requireAdmin, asyncHandler(async (req, res) => {
-  const result = await adminConsoleService.listFirmwareReleases();
+  const result = await adminConsoleService.listFirmwareReleases({
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
+  });
   return res.status(200).json({ success: true, ...result });
 }));
 
@@ -1180,7 +1238,11 @@ router.patch('/admin/firmware/:releaseId', requireAdmin, ensureBodyObject, async
 }));
 
 router.get('/admin/ota-jobs', requireAdmin, asyncHandler(async (req, res) => {
-  const result = await adminConsoleService.listOtaJobs();
+  const result = await adminConsoleService.listOtaJobs({
+    limit: req.query.limit,
+    offset: req.query.offset,
+    forceRefresh: isForceRefresh(req)
+  });
   return res.status(200).json({ success: true, ...result });
 }));
 

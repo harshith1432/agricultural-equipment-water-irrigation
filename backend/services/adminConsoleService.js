@@ -33,6 +33,8 @@ export const adminEvents = new EventEmitter();
 adminEvents.setMaxListeners(100);
 
 const DEVICE_ONLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes
+// Newest scan docs per collection used to discover peripherals (bounded reads)
+const PERIPHERAL_SCAN_WINDOW = 200;
 const AUDIT_LOG_RETENTION_DAYS = 2555; // ~7 years - standard compliance retention window
 
 const DEFAULT_SETTINGS = {
@@ -312,6 +314,14 @@ function deduplicateSpectralScans(rootScans = [], subScans = [], leafScans = [])
   return Array.from(map.values());
 }
 
+function plotValveState(p) {
+  return String(p?.valve?.state || p?.valveStatus || 'CLOSED').toUpperCase();
+}
+
+function matchesStateFilter(p, targetState) {
+  return !targetState || plotValveState(p) === targetState;
+}
+
 function chunkArray(arr, size) {
   const out = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
@@ -577,15 +587,19 @@ export class AdminConsoleService {
       plots: ['plots:', 'farms:', 'overview:', 'quotas:'],
       crops: ['crops:', 'overview:'],
       devices: ['devices:', 'farms:', 'plots:', 'overview:', 'quotas:'],
-      irrigation: ['irrigation_logs:', 'water_accounting:', 'plots:', 'farms:', 'overview:'],
+      irrigation: ['irrigation_logs:', 'water_accounting:', 'plots:', 'farms:', 'overview:', 'schedules:'],
       schedules: ['schedules:', 'overview:'],
       spectral: ['spectral_scans:', 'overview:', 'quotas:'],
       soil: ['soil_scans:', 'overview:'],
-      safety: ['safety_incidents:', 'overview:'],
+      safety: ['safety_incidents:', 'overview:', 'plots:', 'schedules:'],
       audit: ['audit_logs:'],
       tickets: ['tickets:', 'overview:'],
       settings: ['settings:', 'overview:'],
-      subscriptions: ['farms:', 'subscriptions:', 'quotas:', 'overview:']
+      subscriptions: ['farms:', 'subscriptions:', 'quotas:', 'overview:'],
+      recommendations: ['recommendations:', 'plots:', 'overview:'],
+      firmware: ['firmware:', 'ota_jobs:'],
+      ota_jobs: ['ota_jobs:', 'firmware:', 'devices:'],
+      peripherals: ['peripherals:', 'overview:']
     };
     const prefixes = scopeMap[scope] || [`${scope}:`, 'overview:'];
     for (const key of this._readCache.keys()) {
@@ -593,6 +607,29 @@ export class AdminConsoleService {
         this._readCache.delete(key);
       }
     }
+  }
+
+  /**
+   * Slice an already-filtered list into one table page. `limit` empty/null
+   * keeps legacy "return everything" behaviour for non-table callers.
+   */
+  _pageOf(key, list = [], { limit = null, offset = 0 } = {}, extra = {}) {
+    const total = list.length;
+    const paged = limit !== null && limit !== undefined && limit !== '';
+    const parsedLimit = paged ? Math.min(Math.max(Number(limit) || 10, 1), 200) : total;
+    const parsedOffset = paged ? Math.max(Number(offset) || 0, 0) : 0;
+    const page = paged ? list.slice(parsedOffset, parsedOffset + parsedLimit) : list;
+    return {
+      ok: true,
+      [key]: page,
+      data: page,
+      count: page.length,
+      total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      ...extra
+    };
   }
 
   emitEvent(eventName, payload) {
@@ -1263,7 +1300,7 @@ export class AdminConsoleService {
       firestoreClient.countCollection('appEvents'),
       firestoreClient.queryPage('appEvents', { orderByField: 'createdAt', direction: 'desc', limit: 50 }),
       firestoreClient.getDoc('platformConfig/adminCredentials'),
-      firestoreClient.getCollection('users')
+      firestoreClient.countCollection('users', [['role', '==', 'superadmin'], ['status', '==', 'active']]).catch(() => 0)
     ]);
 
     const byPlatform = {};
@@ -1283,10 +1320,7 @@ export class AdminConsoleService {
       byEventName[name] = (byEventName[name] || 0) + 1;
     }
 
-    const bootstrapSuperadminCount = (usersRaw || []).filter(u =>
-      String(u.role || '').toLowerCase() === 'superadmin' &&
-      String(u.status || 'active').toLowerCase() === 'active'
-    ).length;
+    const bootstrapSuperadminCount = Number(usersRaw) || 0;
 
     const latestWeather = centralStorage.getLatestWeatherReading();
     const circuitOpen = weatherService.circuitOpenUntil > Date.now();
@@ -2019,25 +2053,142 @@ export class AdminConsoleService {
     return { ok: true, deletedId: farmId };
   }
 
-  async listPlots({ farmId = null, valveState = null, search = null } = {}) {
-    const [farmsRaw, plotsRaw, devicesRaw, telemetryPage, soilScansRaw] = await Promise.all([
-      firestoreClient.getCollection('farms'),
-      farmId ? firestoreClient.getCollection(`farms/${farmId}/plots`) : firestoreClient.queryCollectionGroup('plots', { limit: 2000 }),
-      firestoreClient.getCollection('devices'),
-      firestoreClient.queryPage('telemetry_logs', { orderByField: 'timestamp', direction: 'desc', limit: 300 }),
-      firestoreClient.getCollection('soil_scans')
+  /**
+   * Bounded read of the plots behind one table page. Only the requested page
+   * of plot documents is read from Firestore; totals and the open-valve count
+   * come from count() aggregations, and the farm/device/soil/telemetry
+   * enrichment is fetched only for the plots on that page.
+   *
+   * `limit: null` returns every plot in scope (used by per-farm pickers).
+   */
+  async listPlots({ farmId = null, valveState = null, search = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const paged = limit !== null && limit !== undefined && limit !== '' && String(limit).toLowerCase() !== 'all';
+    const parsedLimit = paged ? Math.min(Math.max(Number(limit) || 10, 1), 100) : null;
+    const parsedOffset = paged ? Math.max(Number(offset) || 0, 0) : 0;
+
+    return this._cached('plots', { farmId, valveState, search, limit: parsedLimit, offset: parsedOffset }, async () => {
+      const targetState = valveState ? String(valveState).trim().toUpperCase() : null;
+      const q = search ? String(search).trim().toLowerCase() : '';
+      const stateClauses = targetState ? [['valve.state', '==', targetState]] : [];
+      const plotsPath = farmId ? `farms/${farmId}/plots` : null;
+
+      const countPlots = (clauses) => (plotsPath
+        ? firestoreClient.countCollection(plotsPath, clauses)
+        : firestoreClient.countCollectionGroup('plots', clauses)
+      ).catch(() => null);
+
+      const readPlots = ({ whereClauses = [], limit: lim = null, offset: off = 0 } = {}) => (plotsPath
+        ? (lim
+          ? firestoreClient.queryPage(plotsPath, { orderByField: null, direction: 'asc', limit: lim, offset: off, whereClauses }).then(r => r.docs || [])
+          : firestoreClient.getCollection(plotsPath).then(list => (list || []).filter(d => matchesStateFilter(d, targetState))))
+        : firestoreClient.queryCollectionGroup('plots', { whereClauses, limit: lim || 2000, offset: off })
+      );
+
+      let pagePlots;
+      let total;
+      let openValves;
+
+      if (paged && !q) {
+        // Fast path: read only one page of plot docs + count() aggregations.
+        const [docs, matchingCount, openCount] = await Promise.all([
+          readPlots({ whereClauses: stateClauses, limit: parsedLimit, offset: parsedOffset }),
+          countPlots(stateClauses),
+          targetState && targetState !== 'OPEN'
+            ? Promise.resolve(0)
+            : countPlots([['valve.state', '==', 'OPEN']])
+        ]);
+        pagePlots = docs || [];
+        total = matchingCount !== null ? matchingCount : parsedOffset + pagePlots.length;
+        openValves = openCount !== null ? openCount : pagePlots.filter(p => plotValveState(p) === 'OPEN').length;
+      } else {
+        // Text search (or explicit "all"): bounded scan of plot docs only,
+        // filtered in memory, then the page is enriched.
+        const docs = (await readPlots({ whereClauses: stateClauses, limit: paged ? 500 : null })) || [];
+        let filtered = docs;
+        if (q) {
+          filtered = filtered.filter(p =>
+            String(p.id).toLowerCase().includes(q) ||
+            String(p.name || '').toLowerCase().includes(q) ||
+            String(p.crop || '').toLowerCase().includes(q) ||
+            String(p.farmId || farmId || '').toLowerCase().includes(q) ||
+            String(p.valve?.id || p.valveId || '').toLowerCase().includes(q)
+          );
+        }
+        filtered.sort((a, b) => (numOrNull(a.plotNumber) ?? 999) - (numOrNull(b.plotNumber) ?? 999));
+        total = filtered.length;
+        openValves = filtered.filter(p => plotValveState(p) === 'OPEN').length;
+        pagePlots = paged ? filtered.slice(parsedOffset, parsedOffset + parsedLimit) : filtered;
+      }
+
+      const enriched = await this._enrichPlots(pagePlots, farmId);
+      enriched.sort((a, b) => (a.plotNumber || 999) - (b.plotNumber || 999));
+
+      const limitOut = paged ? parsedLimit : enriched.length;
+      return {
+        ok: true,
+        plots: enriched,
+        data: enriched,
+        count: enriched.length,
+        total,
+        totalMatching: total,
+        limit: limitOut,
+        offset: parsedOffset,
+        hasMore: parsedOffset + enriched.length < total,
+        openValves
+      };
+    }, { ttlMs: 30 * 1000, forceRefresh });
+  }
+
+  /**
+   * Fetches farm names, linked ESP32 devices and the latest soil/telemetry
+   * sample for the given plots only (never whole collections).
+   */
+  async _enrichPlots(plotsRaw = [], farmId = null) {
+    if (!plotsRaw.length) return [];
+    const plotIds = [...new Set(plotsRaw.map(p => p.id).filter(Boolean))];
+    const farmIds = [...new Set(plotsRaw.map(p => p.farmId || farmId).filter(Boolean))];
+    const deviceIds = [...new Set(plotsRaw.map(p => p.valve?.deviceId).filter(Boolean))];
+    const idChunks = chunkArray(plotIds, 30);
+
+    const queryByPlot = (collection, field, orderByField) => Promise.all(idChunks.map(ids =>
+      firestoreClient.queryPage(collection, {
+        whereClauses: [[field, 'in', ids]],
+        orderByField,
+        direction: 'desc',
+        limit: Math.max(ids.length * 5, 10)
+      }).then(r => r.docs || []).catch(() => [])
+    )).then(parts => parts.flat());
+
+    const [farmDocs, devicesById, devicesByPlot, soilByPlot, soilByField, telemetry] = await Promise.all([
+      Promise.all(farmIds.map(id => firestoreClient.getDoc(`farms/${id}`).catch(() => null))),
+      Promise.all(deviceIds.map(id => firestoreClient.getDoc(`devices/${id}`).catch(() => null))),
+      Promise.all(idChunks.map(ids =>
+        firestoreClient.queryPage('devices', { whereClauses: [['plotId', 'in', ids]], orderByField: null, limit: Math.max(ids.length * 3, 10) })
+          .then(r => r.docs || []).catch(() => [])
+      )).then(parts => parts.flat()),
+      queryByPlot('soil_scans', 'plotId', 'timestamp'),
+      queryByPlot('soil_scans', 'fieldId', 'timestamp'),
+      queryByPlot('telemetry_logs', 'plotId', 'timestamp')
     ]);
 
-    const farmMap = new Map((farmsRaw || []).map(f => [f.id, f]));
-    const devices = devicesRaw || [];
-    const telemetry = telemetryPage?.docs || [];
-    const soilScans = soilScansRaw || [];
+    const farmMap = new Map();
+    farmDocs.forEach((f, idx) => { if (f) farmMap.set(farmIds[idx], f); });
+    const deviceById = new Map();
+    devicesById.forEach((d, idx) => { if (d) deviceById.set(deviceIds[idx], { id: deviceIds[idx], ...d }); });
+    const devices = [...deviceById.values(), ...devicesByPlot];
+    const soilSeen = new Set();
+    const soilScans = [...soilByPlot, ...soilByField].filter(s => {
+      if (soilSeen.has(s.id)) return false;
+      soilSeen.add(s.id);
+      return true;
+    });
+    telemetry.sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
 
-    const enriched = (plotsRaw || []).map(p => {
+    return (plotsRaw || []).map(p => {
       const pFarmId = p.farmId || farmId || null;
       const farm = pFarmId ? farmMap.get(pFarmId) : null;
 
-      const matchedDevice = devices.find(d =>
+      const matchedDevice = deviceById.get(p.valve?.deviceId) || devices.find(d =>
         (p.valve?.deviceId && d.id === p.valve.deviceId) ||
         (d.farmId === pFarmId && d.plotId === p.id)
       );
@@ -2111,33 +2262,6 @@ export class AdminConsoleService {
       };
     });
 
-    let filtered = enriched;
-    if (valveState) {
-      const targetState = String(valveState).trim().toUpperCase();
-      filtered = filtered.filter(p => p.valve.state === targetState);
-    }
-    if (search) {
-      const q = String(search).trim().toLowerCase();
-      filtered = filtered.filter(p =>
-        String(p.id).toLowerCase().includes(q) ||
-        String(p.name).toLowerCase().includes(q) ||
-        String(p.crop || '').toLowerCase().includes(q) ||
-        String(p.farmId || '').toLowerCase().includes(q) ||
-        String(p.valve.id || '').toLowerCase().includes(q)
-      );
-    }
-
-    filtered.sort((a, b) => (a.plotNumber || 999) - (b.plotNumber || 999));
-    const openValves = filtered.filter(p => p.valve.state === 'OPEN').length;
-
-    return {
-      ok: true,
-      plots: filtered,
-      data: filtered,
-      count: filtered.length,
-      total: filtered.length,
-      openValves
-    };
   }
 
   async createPlot(farmId, payload = {}, actor = 'superadmin_console') {
@@ -2288,7 +2412,14 @@ export class AdminConsoleService {
     return { ok: true, deletedId: plotId };
   }
 
-  async listCrops({ farmId = null, search = null } = {}) {
+  async listCrops({ farmId = null, search = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('crops', { farmId, search }, async () => ({
+      list: await this._loadCrops({ farmId, search })
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    return this._pageOf('crops', cachedRes.list || [], { limit, offset });
+  }
+
+  async _loadCrops({ farmId = null, search = null } = {}) {
     const [rootCrops, subCrops] = await Promise.all([
       firestoreClient.getCollection('crops'),
       farmId
@@ -2322,7 +2453,7 @@ export class AdminConsoleService {
     }
 
     crops.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-    return { ok: true, crops, data: crops, count: crops.length, total: crops.length };
+    return crops;
   }
 
   async createCrop(payload = {}, actor = 'superadmin_console') {
@@ -3060,12 +3191,70 @@ export class AdminConsoleService {
     };
   }
 
-  async listPeripherals({ type = null, farmId = null } = {}) {
+  /**
+   * Peripheral registry + sensors discovered from recent scans.
+   * Previously this downloaded every spectral scan, soil scan and environment
+   * reading ever stored on each call. It now reads only the newest
+   * PERIPHERAL_SCAN_WINDOW docs of each scan collection, caches the merged
+   * registry for 2 minutes, and returns one page of rows plus per-type counts.
+   */
+  async listPeripherals({ type = null, farmId = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const registry = await this._cached('peripherals', { farmId }, async () => ({
+      list: await this._buildPeripheralRegistry({ farmId })
+    }), { ttlMs: 2 * 60 * 1000, forceRefresh });
+
+    let list = registry.list || [];
+    const summary = { total: list.length, spectroscopes: 0, soilProbes: 0, weatherStations: 0, calibrationDue: 0 };
+    for (const p of list) {
+      const t = String(p.type || '').toLowerCase();
+      if (t.includes('spectro')) summary.spectroscopes++;
+      if (t.includes('soil')) summary.soilProbes++;
+      if (t.includes('weather') || t.includes('env')) summary.weatherStations++;
+      if (p.calibrationStatus === 'CALIBRATION_DUE') summary.calibrationDue++;
+    }
+
+    if (type) {
+      const wanted = String(type).trim().toUpperCase();
+      list = wanted === 'WEATHER'
+        ? list.filter(p => /WEATHER|ENV/.test(String(p.type || '').toUpperCase()))
+        : list.filter(p => String(p.type || '').toUpperCase().includes(wanted));
+    }
+
+    const total = list.length;
+    const paged = limit !== null && limit !== undefined && limit !== '';
+    const parsedLimit = paged ? Math.min(Math.max(Number(limit) || 10, 1), 200) : total;
+    const parsedOffset = paged ? Math.max(Number(offset) || 0, 0) : 0;
+    const page = paged ? list.slice(parsedOffset, parsedOffset + parsedLimit) : list;
+
+    return {
+      ok: true,
+      peripherals: page,
+      data: page,
+      count: page.length,
+      total,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      hasMore: parsedOffset + page.length < total,
+      summary,
+      cached: registry.cached,
+      cachedAt: registry.cachedAt
+    };
+  }
+
+  async _buildPeripheralRegistry({ farmId = null } = {}) {
+    const scopeClauses = farmId ? [['farmId', '==', farmId]] : [];
+    const recent = (collection, orderByField) => firestoreClient.queryPage(collection, {
+      orderByField,
+      direction: 'desc',
+      limit: PERIPHERAL_SCAN_WINDOW,
+      whereClauses: scopeClauses
+    }).then(r => r.docs || []).catch(() => []);
+
     const [peripheralsRaw, spectralRaw, soilRaw, envRaw, settingsRes] = await Promise.all([
-      firestoreClient.getCollection('peripherals'),
-      firestoreClient.getCollection('spectral_scans'),
-      firestoreClient.getCollection('soil_scans'),
-      firestoreClient.getCollection('environment_readings'),
+      firestoreClient.queryPage('peripherals', { orderByField: null, limit: 500, whereClauses: scopeClauses }).then(r => r.docs || []).catch(() => []),
+      recent('spectral_scans', 'syncedAt'),
+      recent('soil_scans', 'timestamp'),
+      recent('environment_readings', 'timestamp'),
       this.getSettings()
     ]);
 
@@ -3170,16 +3359,12 @@ export class AdminConsoleService {
       };
     });
 
-    if (type) {
-      const t = String(type).trim().toUpperCase();
-      list = list.filter(p => String(p.type || '').toUpperCase().includes(t));
-    }
     if (farmId) {
       list = list.filter(p => p.farmId === farmId);
     }
 
     list.sort((a, b) => toMillis(b.lastSeenAt) - toMillis(a.lastSeenAt));
-    return { ok: true, peripherals: list, data: list, count: list.length };
+    return list;
   }
 
   // =========================================================================
@@ -4315,8 +4500,17 @@ export class AdminConsoleService {
     return null;
   }
 
-  async listSchedules({ farmId = null, enabled = null } = {}) {
-    const raw = (await firestoreClient.getCollection('irrigation_schedules')) || [];
+  async listSchedules({ farmId = null, enabled = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('schedules', { farmId, enabled }, async () => ({
+      list: await this._loadSchedules({ farmId, enabled })
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    return this._pageOf('schedules', cachedRes.list || [], { limit, offset });
+  }
+
+  async _loadSchedules({ farmId = null, enabled = null } = {}) {
+    const raw = (farmId
+      ? await firestoreClient.queryPage('irrigation_schedules', { orderByField: null, limit: 1000, whereClauses: [['farmId', '==', farmId]] }).then(r => r.docs || [])
+      : await firestoreClient.getCollection('irrigation_schedules')) || [];
     let list = raw.map(s => ({
       id: s.id,
       farmId: s.farmId || null,
@@ -4340,7 +4534,7 @@ export class AdminConsoleService {
     }
 
     list.sort((a, b) => toMillis(b.updatedAt || b.createdAt) - toMillis(a.updatedAt || a.createdAt));
-    return { ok: true, schedules: list, data: list, count: list.length, total: list.length };
+    return list;
   }
 
   async createSchedule(payload = {}, actor = 'superadmin_console') {
@@ -4896,7 +5090,14 @@ export class AdminConsoleService {
     return { ok: true, devices, data: devices, count: devices.length };
   }
 
-  async listRecommendations({ farmId = null, status = null } = {}) {
+  async listRecommendations({ farmId = null, status = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('recommendations', { farmId, status }, async () => ({
+      list: await this._loadRecommendations({ farmId, status })
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    return this._pageOf('recommendations', cachedRes.list || [], { limit, offset });
+  }
+
+  async _loadRecommendations({ farmId = null, status = null } = {}) {
     const raw = farmId
       ? (await firestoreClient.getCollection(`farms/${farmId}/actionRecommendations`)) || []
       : await firestoreClient.queryCollectionGroup('actionRecommendations', { limit: 500 });
@@ -4925,7 +5126,7 @@ export class AdminConsoleService {
     }
 
     recs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-    return { ok: true, recommendations: recs, data: recs, count: recs.length, total: recs.length };
+    return recs;
   }
 
   async resolveRecommendation(recId, { farmId = null, action = 'approve', note = null, executeValve = false } = {}, actor = 'superadmin_console') {
@@ -5491,12 +5692,29 @@ export class AdminConsoleService {
     return { ok: true, plan: updated };
   }
 
-  async listSubscriptions({ status = null, search = null } = {}) {
-    const [subsRaw, farmsRaw] = await Promise.all([
-      firestoreClient.getCollection('subscriptions'),
-      firestoreClient.getCollection('farms')
-    ]);
-    const farmMap = new Map((farmsRaw || []).map(f => [f.id, f.name || f.id]));
+  async listSubscriptions({ status = null, search = null, limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('subscriptions', { status, search }, async () => ({
+      list: await this._loadSubscriptions({ status, search })
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    const result = this._pageOf('subscriptions', cachedRes.list || [], { limit, offset });
+
+    // Resolve farm display names only for the rows on this page (instead of
+    // reading the whole farms collection on every call).
+    const missing = [...new Set(result.subscriptions.filter(s => s.farmName === s.farmId).map(s => s.farmId))];
+    if (missing.length) {
+      const farms = await Promise.all(missing.map(id => firestoreClient.getDoc(`farms/${id}`).catch(() => null)));
+      const names = new Map();
+      farms.forEach((f, i) => { if (f?.name) names.set(missing[i], f.name); });
+      const page = result.subscriptions.map(s => (names.has(s.farmId) ? { ...s, farmName: names.get(s.farmId) } : s));
+      result.subscriptions = page;
+      result.data = page;
+    }
+    return result;
+  }
+
+  async _loadSubscriptions({ status = null, search = null } = {}) {
+    const subsRaw = await firestoreClient.getCollection('subscriptions');
+    const farmMap = new Map();
 
     let list = (subsRaw || []).map(s => ({
       id: s.id,
@@ -5527,7 +5745,7 @@ export class AdminConsoleService {
     }
 
     list.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
-    return { ok: true, subscriptions: list, data: list, count: list.length, total: list.length };
+    return list;
   }
 
   async upsertSubscription(farmId, data = {}, actor = 'superadmin_console') {
@@ -5845,7 +6063,14 @@ export class AdminConsoleService {
   // 10. FIRMWARE RELEASES & OTA JOBS
   // =========================================================================
 
-  async listFirmwareReleases() {
+  async listFirmwareReleases({ limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('firmware', {}, async () => ({
+      list: await this._loadFirmwareReleases()
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    return this._pageOf('releases', cachedRes.list || [], { limit, offset });
+  }
+
+  async _loadFirmwareReleases() {
     const raw = (await firestoreClient.getCollection('firmware_releases')) || [];
     const releases = raw.map(r => ({
       id: r.id,
@@ -5861,7 +6086,7 @@ export class AdminConsoleService {
       updatedAt: toIso(r.updatedAt)
     })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
-    return { ok: true, releases, data: releases, count: releases.length, total: releases.length };
+    return releases;
   }
 
   async createFirmwareRelease(data = {}, actor = 'superadmin_console') {
@@ -5925,7 +6150,14 @@ export class AdminConsoleService {
     return { ok: true, release: updated };
   }
 
-  async listOtaJobs() {
+  async listOtaJobs({ limit = null, offset = 0, forceRefresh = false } = {}) {
+    const cachedRes = await this._cached('ota_jobs', {}, async () => ({
+      list: await this._loadOtaJobs()
+    }), { ttlMs: 60 * 1000, forceRefresh });
+    return this._pageOf('jobs', cachedRes.list || [], { limit, offset });
+  }
+
+  async _loadOtaJobs() {
     const raw = (await firestoreClient.getCollection('ota_jobs')) || [];
     const jobs = raw.map(j => ({
       id: j.id,
@@ -5943,7 +6175,7 @@ export class AdminConsoleService {
       updatedAt: toIso(j.updatedAt)
     })).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
 
-    return { ok: true, jobs, data: jobs, count: jobs.length, total: jobs.length };
+    return jobs;
   }
 
   async createOtaJob(data = {}, actor = 'superadmin_console') {

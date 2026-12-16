@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar
+  openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar, createPager
 } from '../dom.js';
 import { renderHorizontalBars, renderOverviewTimeSeries } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -57,15 +57,18 @@ async function renderZonesTab(panel) {
   );
   const searchIn = el('input', { type: 'search', placeholder: 'Search zone or crop', 'aria-label': 'Search zones' });
   const gridMount = el('div');
+  const zonesPager = createPager({ itemLabel: 'zones', onChange: () => loadZones() });
+  const reloadZonesFromFirstPage = () => { zonesPager.reset(); return loadZones(); };
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
       el('search', null, searchIn),
       farmFilter,
       stateFilter,
-      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: loadZones }, 'Refresh zones')
+      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: () => loadZones() }, 'Refresh zones')
     ),
-    gridMount
+    gridMount,
+    zonesPager.footer
   ));
 
   async function loadZones() {
@@ -76,13 +79,17 @@ async function renderZonesTab(panel) {
         query: {
           farmId: farmFilter.value,
           valveState: stateFilter.value,
-          search: searchIn.value.trim()
+          search: searchIn.value.trim(),
+          ...zonesPager.query()
         }
       });
       const plots = res.plots || [];
       clear(gridMount);
+      zonesPager.render(res, plots.length);
       if (!plots.length) {
-        gridMount.appendChild(emptyBox('No irrigation zones configured', 'Create plots under Farms & Plots to control solenoid valves.'));
+        if (zonesPager.page === 0) {
+          gridMount.appendChild(emptyBox('No irrigation zones configured', 'Create plots under Farms & Plots to control solenoid valves.'));
+        }
         return;
       }
 
@@ -124,17 +131,18 @@ async function renderZonesTab(panel) {
       gridMount.appendChild(grid);
     } catch (err) {
       clear(gridMount);
-      gridMount.appendChild(errorBox(`Failed to load zones: ${err.message}`, loadZones));
+      zonesPager.clear();
+      gridMount.appendChild(errorBox(`Failed to load zones: ${err.message}`, () => loadZones()));
     }
   }
 
   let debounce = null;
   searchIn.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(loadZones, 280);
+    debounce = setTimeout(reloadZonesFromFirstPage, 280);
   });
-  farmFilter.addEventListener('change', loadZones);
-  stateFilter.addEventListener('change', loadZones);
+  farmFilter.addEventListener('change', reloadZonesFromFirstPage);
+  stateFilter.addEventListener('change', reloadZonesFromFirstPage);
 
   await loadZones();
 }
@@ -236,6 +244,7 @@ async function renderSchedulesTab(panel) {
     el('option', { value: 'false' }, 'Disabled')
   );
   const tableMount = el('div');
+  const schedulesPager = createPager({ itemLabel: 'schedules', onChange: () => loadSchedules() });
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
@@ -243,7 +252,8 @@ async function renderSchedulesTab(panel) {
       enabledFilter,
       el('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => openScheduleModal(null, loadSchedules) }, '+ Create schedule')
     ),
-    tableMount
+    tableMount,
+    schedulesPager.footer
   ));
 
   const tableObj = createSortableTable({
@@ -265,7 +275,7 @@ async function renderSchedulesTab(panel) {
   async function loadSchedules() {
     try {
       const res = await apiRequest('/api/admin/schedules', {
-        query: { farmId: farmFilter.value, enabled: enabledFilter.value }
+        query: { farmId: farmFilter.value, enabled: enabledFilter.value, ...schedulesPager.query() }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
@@ -302,14 +312,16 @@ async function renderSchedulesTab(panel) {
           )
         )
       )));
+      schedulesPager.render(res, list.length);
     } catch (err) {
+      schedulesPager.clear();
       clear(tableMount);
       tableMount.appendChild(errorBox(`Failed to load schedules: ${err.message}`, loadSchedules));
     }
   }
 
-  farmFilter.addEventListener('change', loadSchedules);
-  enabledFilter.addEventListener('change', loadSchedules);
+  farmFilter.addEventListener('change', () => { schedulesPager.reset(); loadSchedules(); });
+  enabledFilter.addEventListener('change', () => { schedulesPager.reset(); loadSchedules(); });
   await loadSchedules();
 }
 

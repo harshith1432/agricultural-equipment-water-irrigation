@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, renderPaginationBar
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, renderPaginationBar, createPager
 } from '../dom.js';
 import { state, refreshFarmsCache } from '../state.js';
 
@@ -46,6 +46,7 @@ async function renderSubscriptionsTab(panel) {
   clear(panel);
   const plansMount = el('div');
   const subsMount = el('div');
+  const subsPager = createPager({ itemLabel: 'subscriptions', onChange: () => loadAll() });
   const subSearch = el('input', { type: 'search', placeholder: 'Search farm or plan', 'aria-label': 'Search subscriptions' });
   const subStatus = el('select', { 'aria-label': 'Filter subscriptions by status' },
     el('option', { value: '' }, 'All statuses'),
@@ -78,7 +79,8 @@ async function renderSubscriptionsTab(panel) {
       el('search', null, subSearch),
       subStatus
     ),
-    subsMount
+    subsMount,
+    subsPager.footer
   ));
 
   let cachedPlans = [];
@@ -119,7 +121,7 @@ async function renderSubscriptionsTab(panel) {
     try {
       const [pRes, sRes] = await Promise.all([
         apiRequest('/api/admin/subscription-plans'),
-        apiRequest('/api/admin/subscriptions', { query: { status: subStatus.value, search: subSearch.value.trim() } })
+        apiRequest('/api/admin/subscriptions', { query: { status: subStatus.value, search: subSearch.value.trim(), ...subsPager.query() } })
       ]);
 
       if (plansTable.region.parentElement !== plansMount) {
@@ -164,7 +166,9 @@ async function renderSubscriptionsTab(panel) {
           el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openAssignSubscriptionModal(cachedPlans, s, loadAll) }, 'Manage')
         )
       )));
+      subsPager.render(sRes, subs.length);
     } catch (err) {
+      subsPager.clear();
       clear(plansMount);
       clear(subsMount);
       plansMount.appendChild(errorBox(`Failed to load commercial plans: ${err.message}`, loadAll));
@@ -174,9 +178,9 @@ async function renderSubscriptionsTab(panel) {
   let debounce = null;
   subSearch.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(loadAll, 280);
+    debounce = setTimeout(() => { subsPager.reset(); loadAll(); }, 280);
   });
-  subStatus.addEventListener('change', loadAll);
+  subStatus.addEventListener('change', () => { subsPager.reset(); loadAll(); });
   await loadAll();
 }
 

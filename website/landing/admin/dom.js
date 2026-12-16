@@ -39,18 +39,10 @@ export function el(tag, attrs = null, ...children) {
   }
   for (const child of children.flat()) {
     if (child === null || child === undefined || child === false) continue;
-    if (child instanceof Node) {
-      // A real DOM node (another el(...) result, etc.) - append as-is.
-      node.appendChild(child);
-    } else {
-      // Anything else - a string, number, or a non-Node object that
-      // shouldn't have been passed as a child at all (e.g. a raw
-      // exception, an API error payload) - insertAdjacentText is the
-      // dedicated text-only sibling of insertAdjacentHTML: its argument
-      // can never be reinterpreted as markup, unlike appendChild(node),
-      // which accepts anything built however its caller built it.
-      node.insertAdjacentText('beforeend', String(child));
-    }
+    // ParentNode.append() inserts DOM nodes as-is and turns every other
+    // value (strings, numbers, user input, error text) into a Text node,
+    // so a child can never be parsed as HTML.
+    node.append(child instanceof Node ? child : String(child));
   }
   return node;
 }
@@ -317,6 +309,56 @@ export function renderPaginationBar(footerMount, {
       onClick: () => { if (canNext && onPageChange) onPageChange(page + 1); }
     }, 'Next')
   ));
+}
+
+/**
+ * Small stateful pager for server-paginated tables. Each table asks the
+ * backend for one page (default 10 rows) via `pager.query()` and renders the
+ * Prev/Next footer with `pager.render(res, rowsOnPage)`.
+ */
+export function createPager({ itemLabel = 'records', onChange, pageSize = 10, pageSizes = [10, 25, 50] } = {}) {
+  const footer = el('div', { className: 'table-footer' });
+  const pager = {
+    page: 0,
+    pageSize,
+    footer,
+    query() {
+      return { limit: pager.pageSize, offset: pager.page * pager.pageSize };
+    },
+    reset() {
+      pager.page = 0;
+    },
+    clear() {
+      clear(footer);
+    },
+    render(res = {}, itemCount = 0) {
+      if (itemCount === 0 && pager.page > 0) {
+        // The last row on this page was removed: step back one page.
+        pager.page -= 1;
+        onChange?.();
+        return;
+      }
+      renderPaginationBar(footer, {
+        page: pager.page,
+        pageSize: pager.pageSize,
+        itemCount,
+        total: res.total ?? itemCount,
+        hasMore: Boolean(res.hasMore),
+        itemLabel,
+        pageSizes,
+        onPageChange: (next) => {
+          pager.page = next;
+          onChange?.();
+        },
+        onPageSizeChange: (size) => {
+          pager.pageSize = size;
+          pager.page = 0;
+          onChange?.();
+        }
+      });
+    }
+  };
+  return pager;
 }
 
 export function attachInfiniteScroll(triggerEl, onReachEnd) {

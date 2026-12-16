@@ -487,7 +487,7 @@ export function createSoilTestReportsModal({ onClose } = {}) {
         <div class="overflow-y-auto space-y-2 pr-1 flex-1">
           ${openSession ? `
             <button type="button" id="soil-reports-back-btn" class="text-xs font-bold text-[#0E5431] dark:text-emerald-400 mb-1">&larr; ${t('back', 'Back')}</button>
-            <p class="text-[11px] text-slate-400 mb-2">${new Date(openSession.endedAt || openSession.createdAt).toLocaleString()} • ${openSession.spots.length} ${t('spots', 'spots')}</p>
+            <p class="text-[11px] text-slate-400 mb-2">${new Date(openSession.endedAt || openSession.createdAt).toLocaleString()} • ${Number(openSession.spots?.length) || 0} ${t('spots', 'spots')}</p>
             <div class="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
               <table class="w-full text-[10px] sm:text-[11px] border-collapse">
                 <thead class="sticky top-0 z-10">
@@ -527,10 +527,10 @@ export function createSoilTestReportsModal({ onClose } = {}) {
           ` : (sessions.length === 0 ? `
             <div class="py-8 text-center text-xs text-slate-400">${t('soil_test_no_reports', 'No saved soil tests yet. Start a Guided Soil Test to create one.')}</div>
           ` : sessions.map(s => `
-            <button type="button" data-session-id="${s.id}" class="soil-report-row w-full text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 transition">
+            <button type="button" data-session-id="${escapeHtml(s.id)}" class="soil-report-row w-full text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-700 hover:border-emerald-400 transition">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-bold text-slate-800 dark:text-white truncate">${escapeHtml(s.reportName)}</span>
-                <span class="text-[10px] font-mono text-slate-400">${s.spots.length} ${t('spots', 'spots')}</span>
+                <span class="text-[10px] font-mono text-slate-400">${Number(s.spots?.length) || 0} ${t('spots', 'spots')}</span>
               </div>
               <div class="text-[10px] text-slate-400 mt-0.5">${new Date(s.endedAt || s.createdAt).toLocaleString()}</div>
             </button>

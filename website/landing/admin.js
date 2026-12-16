@@ -2,7 +2,6 @@
  * AgriSpectra Flow & Field — Super Admin Console Bootstrap & Orchestration
  */
 import {
-  resolveBackendUrl,
   loginAdmin,
   logoutAdmin,
   apiRequest,
@@ -118,7 +117,6 @@ const loginSubmitBtn = document.getElementById('loginSubmitBtn');
 const loginPassword = document.getElementById('loginPassword');
 const togglePasswordBtn = document.getElementById('togglePasswordBtn');
 const rememberMeCheckbox = document.getElementById('rememberMeCheckbox');
-const authEndpointHint = document.getElementById('authEndpointHint');
 
 const sidebar = document.getElementById('sidebar');
 const sidebarScrim = document.getElementById('sidebarScrim');
@@ -170,6 +168,11 @@ function applyTheme(storedValue) {
     themeToggleBtn.setAttribute('aria-label', effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
     themeToggleBtn.title = effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
   }
+  if (loginThemeBtn) {
+    loginThemeBtn.replaceChildren(createIcon(effective === 'dark' ? 'sun' : 'moon', 18));
+    loginThemeBtn.setAttribute('aria-label', effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+    loginThemeBtn.title = effective === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  }
 }
 
 function toggleTheme() {
@@ -199,9 +202,6 @@ applyTheme((() => {
 })());
 initDialogSystem();
 
-if (authEndpointHint) {
-  authEndpointHint.textContent = resolveBackendUrl() || window.location.origin;
-}
 
 mobileMenuBtn?.replaceChildren(createIcon('menu', 18));
 forceRefreshBtn?.replaceChildren(createIcon('refresh-cw', 16));
@@ -507,7 +507,7 @@ async function openKillswitchModal(onDone = null) {
   openDialog('confirmKillswitchDialog');
 
   try {
-    const fleet = await apiRequest('/api/admin/fleet', { query: { farmId: state.scopeFarmId } });
+    const fleet = await apiRequest('/api/admin/fleet', { query: { farmId: state.scopeFarmId, limit: 1 } });
     const openCount = fleet.openValves ?? (fleet.plots || []).filter(p => p.valve?.state === 'OPEN').length;
     state.openValvesCount = Number(openCount) || 0;
     const totalZones = fleet.total ?? (fleet.plots || []).length;

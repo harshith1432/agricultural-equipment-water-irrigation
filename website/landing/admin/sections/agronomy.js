@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager
 } from '../dom.js';
 import { renderSpectrumVisualizer } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -445,13 +445,15 @@ async function renderRecommendationsTab(panel) {
     el('option', { value: 'DISMISSED' }, 'DISMISSED')
   );
   const tableMount = el('div');
+  const recsPager = createPager({ itemLabel: 'recommendations', onChange: () => loadRecs() });
 
   panel.appendChild(el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
       statusSelect,
-      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: loadRecs }, 'Refresh directives')
+      el('button', { type: 'button', className: 'btn btn-outline btn-sm', onClick: () => loadRecs() }, 'Refresh directives')
     ),
-    tableMount
+    tableMount,
+    recsPager.footer
   ));
 
   const tableObj = createSortableTable({
@@ -473,7 +475,7 @@ async function renderRecommendationsTab(panel) {
   async function loadRecs() {
     try {
       const res = await apiRequest('/api/admin/recommendations', {
-        query: { farmId: state.scopeFarmId, status: statusSelect.value }
+        query: { farmId: state.scopeFarmId, status: statusSelect.value, ...recsPager.query() }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
@@ -505,13 +507,15 @@ async function renderRecommendationsTab(panel) {
           )
         );
       }));
+      recsPager.render(res, list.length);
     } catch (err) {
+      recsPager.clear();
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load AI recommendations: ${err.message}`, loadRecs));
+      tableMount.appendChild(errorBox(`Failed to load AI recommendations: ${err.message}`, () => loadRecs()));
     }
   }
 
-  statusSelect.addEventListener('change', loadRecs);
+  statusSelect.addEventListener('change', () => { recsPager.reset(); loadRecs(); });
   await loadRecs();
 }
 

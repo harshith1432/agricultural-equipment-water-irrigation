@@ -609,12 +609,14 @@ export class FirestoreClient {
     orderByField = null,
     direction = 'desc',
     limit = 100,
+    offset = 0,
     startAfterValue = null
   } = {}) {
     await this.ensureReady();
     if (!collectionId || typeof collectionId !== 'string' || collectionId.includes('/')) {
       return [];
     }
+    const parsedOffset = Math.max(Number(offset) || 0, 0);
 
     if (this.adminDb) {
       const mapSnapDocs = (snap) => snap.docs.map(doc => {
@@ -637,11 +639,13 @@ export class FirestoreClient {
         if (orderByField) {
           ref = ref.orderBy(orderByField, direction);
         }
-        if (limit) {
-          ref = ref.limit(Number(limit));
-        }
         if (orderByField && startAfterValue !== null && startAfterValue !== undefined && startAfterValue !== '') {
           ref = ref.startAfter(startAfterValue);
+        } else if (parsedOffset > 0 && typeof ref.offset === 'function') {
+          ref = ref.offset(parsedOffset);
+        }
+        if (limit) {
+          ref = ref.limit(Number(limit));
         }
         const snap = await ref.get();
         this.isConnected = true;
@@ -654,7 +658,7 @@ export class FirestoreClient {
         try {
           const snap = await this.adminDb.collectionGroup(collectionId).get();
           const all = mapSnapDocs(snap);
-          return sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit, startAfterValue });
+          return sortAndSliceDocs(all, { whereClauses, orderByField, direction, limit, offset: parsedOffset, startAfterValue });
         } catch (fallbackErr) {
           console.warn(`[FirestoreClient] queryCollectionGroup(${collectionId}) fallback error: ${fallbackErr.message}`);
         }
@@ -677,7 +681,7 @@ export class FirestoreClient {
             });
           }
         }
-        return sortAndSliceDocs(collected, { whereClauses, orderByField, direction, limit, startAfterValue });
+        return sortAndSliceDocs(collected, { whereClauses, orderByField, direction, limit, offset: parsedOffset, startAfterValue });
       } catch {
         return [];
       }

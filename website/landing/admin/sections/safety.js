@@ -45,7 +45,7 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
   );
   panel.appendChild(killswitchPanel);
 
-  apiRequest('/api/admin/fleet', { query: { farmId: state.scopeFarmId } })
+  apiRequest('/api/admin/fleet', { query: { farmId: state.scopeFarmId, limit: 1 } })
     .then((fleet) => {
       const openValves = fleet.openValves ?? (fleet.plots || []).filter(p => p.valve?.state === 'OPEN').length;
       state.openValvesCount = Number(openValves) || 0;
