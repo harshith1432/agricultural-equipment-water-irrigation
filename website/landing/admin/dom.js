@@ -39,18 +39,10 @@ export function el(tag, attrs = null, ...children) {
   }
   for (const child of children.flat()) {
     if (child === null || child === undefined || child === false) continue;
-    if (child instanceof Node) {
-      // A real DOM node (another el(...) result, etc.) - append as-is.
-      node.appendChild(child);
-    } else {
-      // Anything else - a string, number, or a non-Node object that
-      // shouldn't have been passed as a child at all (e.g. a raw
-      // exception, an API error payload) - insertAdjacentText is the
-      // dedicated text-only sibling of insertAdjacentHTML: its argument
-      // can never be reinterpreted as markup, unlike appendChild(node),
-      // which accepts anything built however its caller built it.
-      node.insertAdjacentText('beforeend', String(child));
-    }
+    // ParentNode.append() inserts DOM nodes as-is and turns every other
+    // value (strings, numbers, user input, error text) into a Text node,
+    // so a child can never be parsed as HTML.
+    node.append(child instanceof Node ? child : String(child));
   }
   return node;
 }
