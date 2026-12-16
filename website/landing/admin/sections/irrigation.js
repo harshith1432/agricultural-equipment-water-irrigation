@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar, createPager
+  openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar, createPager, skeletonCards
 } from '../dom.js';
 import { renderHorizontalBars, renderOverviewTimeSeries } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -73,7 +73,7 @@ async function renderZonesTab(panel) {
 
   async function loadZones() {
     clear(gridMount);
-    gridMount.appendChild(el('p', { className: 'mono-meta' }, 'Loading zone telemetry…'));
+    gridMount.appendChild(skeletonCards(6, 'zone-grid'));
     try {
       const res = await apiRequest('/api/admin/fleet', {
         query: {

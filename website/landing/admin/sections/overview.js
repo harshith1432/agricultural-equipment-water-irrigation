@@ -4,14 +4,24 @@
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtLiters, fmtDate, fmtRelativeAge,
-  statusBadge, emptyBox, errorBox
+  statusBadge, emptyBox, errorBox, skeletonKpiStrip, skeletonPanel, skeletonCards
 } from '../dom.js';
 import { renderOverviewTimeSeries } from '../charts.js';
 import { state } from '../state.js';
 
 export async function renderOverviewSection(container, { onNavigate } = {}) {
   clear(container);
-  container.appendChild(el('div', { className: 'panel' }, el('p', { className: 'mono-meta' }, 'Loading platform overview…')));
+  container.append(
+    skeletonKpiStrip(6),
+    el('div', { className: 'grid-asymmetric' },
+      skeletonPanel({ chart: true, label: 'Loading water and scan charts' }),
+      el('div', { className: 'panel', 'aria-hidden': 'true' }, skeletonCards(4))
+    ),
+    el('div', { className: 'grid-2' },
+      skeletonPanel({ lines: 5, label: 'Loading live stream' }),
+      skeletonPanel({ lines: 5, label: 'Loading app events' })
+    )
+  );
 
   try {
     const res = await apiRequest('/api/admin/overview', {

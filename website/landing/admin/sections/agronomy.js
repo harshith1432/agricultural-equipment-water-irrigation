@@ -5,7 +5,7 @@ import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager, skeletonPanel, skeletonLines
 } from '../dom.js';
 import { renderSpectrumVisualizer } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -215,7 +215,7 @@ async function renderSpectralTab(panel) {
 }
 
 export async function openScanInspector(scanId, farmId = '') {
-  const bodyMount = el('div', { className: 'stack-form' }, el('p', { className: 'mono-meta' }, 'Loading 76-band optical telemetry…'));
+  const bodyMount = el('div', { className: 'stack-form', role: 'status', 'aria-label': 'Loading spectral telemetry' }, skeletonPanel({ chart: true }), skeletonLines(4));
   openDrawer({
     eyebrow: 'AS7265x Spectral Detail',
     title: scanId,

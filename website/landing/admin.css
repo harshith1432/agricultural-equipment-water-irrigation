@@ -1144,22 +1144,99 @@ fieldset.field-group legend {
   flex-wrap: wrap;
 }
 
+/* Thin indeterminate top progress line shown only while a network fetch is
+   in flight for >150ms. Page content itself uses skeleton placeholders. */
 .loading-banner {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  margin-block-end: var(--space-5);
-  border-radius: var(--radius-control);
-  background: var(--bg-surface);
-  border: 1px solid var(--hairline);
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
+  position: fixed;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 60;
+  block-size: 3px;
+  overflow: hidden;
+  background: var(--accent-subtle);
+  pointer-events: none;
 }
 
-.loading-banner progress {
-  width: 120px;
-  height: 6px;
+.loading-banner::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inline-size: 40%;
+  background: var(--accent-fill);
+  border-radius: 3px;
+  animation: topProgress 1.1s var(--ease) infinite;
+}
+
+@keyframes topProgress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(260%); }
+}
+
+/* ==========================================================================
+   Skeleton loading placeholders
+   ========================================================================== */
+.skel {
+  display: block;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-raised);
+  background-image: linear-gradient(90deg, transparent 0, var(--skel-shine, rgba(255, 255, 255, 0.55)) 50%, transparent 100%);
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  background-position: 150% 0;
+  animation: skelShimmer 1.3s ease-in-out infinite;
+}
+
+:root[data-theme="dark"] .skel {
+  --skel-shine: rgba(255, 255, 255, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .skel {
+    --skel-shine: rgba(255, 255, 255, 0.06);
+  }
+}
+
+@keyframes skelShimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skel,
+  .loading-banner::before {
+    animation: none;
+  }
+}
+
+.skel-line { block-size: 12px; }
+.skel-line + .skel-line { margin-block-start: var(--space-2); }
+.skel-title { block-size: 16px; inline-size: 40%; }
+.skel-value { block-size: 26px; inline-size: 55%; }
+.skel-meta { block-size: 10px; inline-size: 75%; }
+.skel-chart { block-size: 220px; border-radius: var(--radius-card); }
+.skel-pill { block-size: 22px; inline-size: 64px; border-radius: 999px; }
+
+.skel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.skel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.skel-card {
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+}
+
+.data-table tr.skel-tr td {
+  padding-block: 14px;
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtDate, fmtRelativeAge,
   statusBadge, createSortableTable, openFormModal, closeDialog,
-  openDrawer, showToast, errorBox, emptyBox, renderPaginationBar
+  openDrawer, showToast, errorBox, emptyBox, renderPaginationBar, skeletonLines
 } from '../dom.js';
 import { state, refreshFarmsCache, triggerSectionRefresh } from '../state.js';
 
@@ -30,7 +30,7 @@ export async function renderIdentitySection(container) {
     filterState.lastGlobalScope = state.scopeFarmId || '';
   }
 
-  const summaryHost = el('div', { className: 'stat-summary-row' }, el('span', { className: 'mono-meta' }, 'Loading user directory…'));
+  const summaryHost = el('div', { className: 'stat-summary-row', role: 'status', 'aria-label': 'Loading user directory' }, skeletonLines(1));
   const tableMount = el('div');
   const footerMount = el('div', { className: 'table-footer' });
 
@@ -329,7 +329,7 @@ export async function openUserInspector(user, onSaved) {
     }
   }, 'Revoke refresh sessions');
 
-  const auditHost = el('div', null, el('p', { className: 'mono-meta' }, 'Loading user audit trail…'));
+  const auditHost = el('div', { role: 'status', 'aria-label': 'Loading user audit trail' }, skeletonLines(4));
 
   const bodyNode = el('div', { className: 'stack-form' },
     el('div', { className: 'kv-grid' },

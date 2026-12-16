@@ -2,6 +2,7 @@
  * AgriSpectra Flow & Field — Super Admin Console Bootstrap & Orchestration
  */
 import {
+  resolveBackendUrl,
   loginAdmin,
   logoutAdmin,
   apiRequest,
@@ -23,7 +24,8 @@ import {
   closeDialog,
   showToast,
   announcePolite,
-  announceAlert
+  announceAlert,
+  skeletonPanel
 } from './admin/dom.js';
 import { createIcon, hydrateIcons } from './admin/icons.js';
 import {
@@ -406,6 +408,10 @@ async function renderCurrentSection() {
   const mount = document.getElementById(`section-${id}`);
   const renderFn = sectionRenderers[id];
   if (mount && renderFn) {
+    // First visit to a section: show a skeleton while its module and data load.
+    if (!mount.childElementCount) {
+      mount.replaceChildren(skeletonPanel({ lines: 6, label: `Loading ${meta.title}` }));
+    }
     await renderFn(mount);
   }
 }
@@ -598,24 +604,39 @@ let commandSearchInitialized = false;
 
 async function bootstrapConsole() {
   showAuthenticatedShell();
+  // Fire the profile check, the farm list and the first section's data at
+  // the same time instead of one after another: three sequential round
+  // trips were the main cause of the slow first paint. The section shows a
+  // skeleton immediately and fills in as soon as its own data arrives.
+  const mePromise = apiRequest('/api/admin/me');
+  const scopePromise = populateScopeSelect(false).catch(() => {});
+  if (!commandSearchInitialized) {
+    initCommandSearch({ onNavigate: navigateTo });
+    commandSearchInitialized = true;
+  }
+  const sectionPromise = renderCurrentSection().catch(() => {});
+
   try {
-    const me = await apiRequest('/api/admin/me');
+    const me = await mePromise;
     state.user = me.user || { name: 'Platform Admin', role: 'superadmin' };
     document.getElementById('sidebarUserName').textContent = state.user.name || state.user.email || 'Platform Admin';
     document.getElementById('sidebarUserRole').textContent = state.user.role || 'superadmin';
-
-    await populateScopeSelect(false);
-    // Live SSE push is opt-in (Live SSE toggle), not started automatically -
-    // see the "SSE Real-Time Stream" comment below for why.
-    if (!commandSearchInitialized) {
-      initCommandSearch({ onNavigate: navigateTo });
-      commandSearchInitialized = true;
-    }
-    await renderCurrentSection();
   } catch (err) {
     clearAuthToken();
     showLoginScreen(err.message);
+    return;
   }
+  // Live SSE push is opt-in (Live SSE toggle), not started automatically -
+  // see the "SSE Real-Time Stream" comment below for why.
+  await Promise.all([scopePromise, sectionPromise]);
+}
+
+// Wake the backend (Render free instances sleep when idle) as soon as the
+// page opens, so it is already starting while the admin types a password.
+function warmBackend() {
+  try {
+    fetch(`${resolveBackendUrl()}/`, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+  } catch (_) {}
 }
 
 loginForm?.addEventListener('submit', async (e) => {
@@ -665,5 +686,6 @@ const existingToken = restoreStoredToken();
 if (existingToken) {
   bootstrapConsole();
 } else {
+  warmBackend();
   showLoginScreen();
 }
