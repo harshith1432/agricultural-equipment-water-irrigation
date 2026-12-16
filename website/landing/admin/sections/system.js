@@ -1,10 +1,11 @@
 /**
  * Section 9: Firmware OTA, System Health & Governance Settings
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup,
   openFormModal, closeDialog, showToast, errorBox, createPager, skeletonPanel
 } from '../dom.js';
 import { renderHorizontalBars } from '../charts.js';
@@ -92,7 +93,15 @@ async function renderOtaTab(panel) {
     jobsPager.footer
   ));
 
-  const releasesTable = createSortableTable({
+  const releasesTable = createBulkTable({
+    bulk: {
+      resource: 'firmware',
+      noun: ['release', 'releases'],
+      keyOf: (r) => ({ id: r.id }),
+      labelOf: (r) => `${r.version || r.id} (${r.id})`,
+      editFields: [{ key: 'status', label: 'Status', options: ['active', 'staged', 'deprecated', 'revoked'].map(s => [s, s]) }],
+      onDone: () => loadOta()
+    },
     caption: 'Registered firmware releases',
     columns: [
       { label: 'Version', type: 'text' },
@@ -107,7 +116,14 @@ async function renderOtaTab(panel) {
   });
   releasesMount.appendChild(releasesTable.region);
 
-  const jobsTable = createSortableTable({
+  const jobsTable = createBulkTable({
+    bulk: {
+      resource: 'ota_jobs',
+      noun: ['OTA job', 'OTA jobs'],
+      keyOf: (j) => ({ id: j.id }),
+      deleteNote: 'This removes the job record only. It does not roll devices back; use Rollback for that.',
+      onDone: () => loadOta()
+    },
     caption: 'Staged OTA rollout jobs',
     columns: [
       { label: 'Job / release', type: 'text' },
@@ -162,7 +178,7 @@ async function renderOtaTab(panel) {
         el('td', null,
           el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openFirmwareModal(r, loadOta) }, 'Edit')
         )
-      )));
+      )), cachedReleases);
 
       jobsTable.setRows(jobs.map((j) => {
         const p = j.progress || {};
@@ -187,7 +203,7 @@ async function renderOtaTab(panel) {
               : el('span', { className: 'mono-meta' }, 'Rolled back')
           )
         );
-      }));
+      }), jobs);
       jobsPager.render(jobsRes, jobs.length);
     } catch (err) {
       jobsPager.clear();
@@ -437,7 +453,14 @@ async function renderHealthTab(panel) {
       { emptyTitle: 'No app events recorded', emptyDesc: 'Event type distribution populates from Firestore appEvents.' }
     );
 
-    const dlTable = createSortableTable({
+    const dlTable = createBulkTable({
+      bulk: {
+        resource: 'download_events',
+        noun: ['download event', 'download events'],
+        keyOf: (d) => ({ id: d.id }),
+        labelOf: (d) => `${d.platform || 'android'} · ${d.timestamp || d.id}`,
+        onDone: () => renderHealthTab(panel)
+      },
       caption: 'Recent APK download events',
       columns: [
         { label: 'Platform', type: 'text' },
@@ -451,7 +474,7 @@ async function renderHealthTab(panel) {
       el('td', { className: 'mono' }, d.platform || 'android'),
       el('td', { className: 'mono' }, el('span', { className: 'cell-truncate', title: d.userAgent || '' }, d.userAgent || '—')),
       el('td', { className: 'mono', dataset: { value: String(d.timestamp ? new Date(d.timestamp).getTime() : 0) } }, fmtDate(d.timestamp))
-    )));
+    )), dl.recentEvents || []);
 
     panel.appendChild(el('div', { className: 'grid-2' },
       el('div', { className: 'panel' },

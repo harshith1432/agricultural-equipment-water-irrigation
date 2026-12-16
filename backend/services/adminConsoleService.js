@@ -35,6 +35,9 @@ adminEvents.setMaxListeners(100);
 const DEVICE_ONLINE_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes
 // Newest scan docs per collection used to discover peripherals (bounded reads)
 const PERIPHERAL_SCAN_WINDOW = 200;
+const BULK_MAX_ITEMS = 100;
+// Firestore document ids only: no '/', so a bulk id can never reach another path.
+const BULK_ID_PATTERN = /^[A-Za-z0-9_.:@+-]{1,200}$/;
 const AUDIT_LOG_RETENTION_DAYS = 2555; // ~7 years - standard compliance retention window
 
 const DEFAULT_SETTINGS = {
@@ -6285,6 +6288,282 @@ export class AdminConsoleService {
 
     this.emitEvent('device_event', { deviceId: existing.targetDeviceId || 'FLEET', action: 'OTA_ROLLED_BACK', farmId: existing.targetFarmId || null, status: 'ROLLED_BACK' });
     return { ok: true, job: updated };
+  }
+
+  // =========================================================================
+  // 13. BULK TABLE ACTIONS (multi-select delete / edit in admin tables)
+  // =========================================================================
+
+  async deleteUser(userId, actor = 'superadmin_console', reason = null) {
+    if (!userId) throw createHttpError('userId is required.', 400);
+
+    const fetchedUsers = await firestoreClient.getCollection('users');
+    const allUsersRaw = fetchedUsers === null ? enterpriseStore.users : fetchedUsers;
+    let existingRaw = await firestoreClient.getDoc(`users/${userId}`);
+    if (!existingRaw) {
+      existingRaw = allUsersRaw.find(u => u.id === userId || u.uid === userId) || null;
+    }
+    if (!existingRaw) throw createHttpError(`User '${userId}' not found.`, 404);
+
+    const docId = existingRaw.id || existingRaw.uid || userId;
+    const current = normalizeUserRecord(existingRaw);
+    const actorInfo = normalizeActor(actor);
+
+    const isSelf =
+      (actorInfo.actorUid && (actorInfo.actorUid === current.uid || actorInfo.actorUid === current.id)) ||
+      (actorInfo.actorEmail && current.email && actorInfo.actorEmail === current.email.toLowerCase());
+    if (isSelf) {
+      throw createHttpError('You cannot delete your own account.', 403);
+    }
+    if (current.role === 'superadmin' && current.status === 'active') {
+      const activeSuperadmins = allUsersRaw
+        .map(normalizeUserRecord)
+        .filter(u => u.role === 'superadmin' && u.status === 'active');
+      if (activeSuperadmins.length <= 1) {
+        throw createHttpError('Cannot delete the sole remaining active superadmin.', 409);
+      }
+    }
+
+    await firestoreClient.deleteDocument(`users/${docId}`);
+    const memIdx = enterpriseStore.users.findIndex(u =>
+      u.id === docId || u.uid === docId || (current.email && (u.email || '').toLowerCase() === current.email.toLowerCase())
+    );
+    if (memIdx >= 0) enterpriseStore.users.splice(memIdx, 1);
+
+    await this.writeAuditLog({
+      category: 'USER_UPDATE',
+      severity: 'WARN',
+      action: `Deleted user ${current.email || docId}`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: current.farmId || null,
+      targetId: docId,
+      oldState: { email: current.email, role: current.role, status: current.status },
+      newState: null,
+      reason: reason || 'User deleted by administrator'
+    });
+    this.emitInvalidation('users', current.farmId || null, 'user_deleted');
+    return { ok: true, deletedId: docId };
+  }
+
+  /**
+   * Deletes every listed copy of one record (some records, like leaf scans,
+   * live both in a root collection and a farm subcollection) and writes one
+   * audit entry. 404 when none of the paths exist.
+   */
+  async _deleteRecordDocs(paths, { category, label, scope, farmId = null, targetId }, actor) {
+    const docs = await Promise.all(paths.map(p => firestoreClient.getDoc(p)));
+    const existing = docs.find(Boolean);
+    if (!existing) throw createHttpError(`${label} '${targetId}' not found.`, 404);
+
+    for (let i = 0; i < paths.length; i += 1) {
+      if (docs[i]) await firestoreClient.deleteDocument(paths[i]);
+    }
+
+    const actorInfo = normalizeActor(actor);
+    await this.writeAuditLog({
+      category,
+      severity: 'WARN',
+      action: `Deleted ${label.toLowerCase()} '${targetId}'`,
+      actor: actorInfo.actorLabel,
+      actorUid: actorInfo.actorUid,
+      farmId: farmId || existing.farmId || null,
+      targetId,
+      oldState: existing,
+      newState: null
+    });
+    this.emitInvalidation(scope, farmId || existing.farmId || null, `${scope}_deleted`);
+    return { ok: true, deletedId: targetId };
+  }
+
+  _bulkResources() {
+    const docs = (category, label, scope, pathsFor) => async (item, actor) =>
+      this._deleteRecordDocs(pathsFor(item), { category, label, scope, farmId: item.farmId, targetId: item.id }, actor);
+    const needFarm = (item) => {
+      if (!item.farmId) throw createHttpError(`farmId is required for '${item.id}'.`, 400);
+      return item.farmId;
+    };
+
+    return {
+      users: {
+        delete: (item, actor) => this.deleteUser(item.id, actor),
+        fields: { role: VALID_ROLES, status: ['active', 'suspended'] },
+        update: (item, patch, actor) => this.updateUser(item.id, patch, actor)
+      },
+      farms: {
+        delete: (item, actor) => this.deleteFarm(item.id, actor),
+        fields: { status: ['active', 'suspended', 'archived'] },
+        update: (item, patch, actor) => this.updateFarm(item.id, patch, actor)
+      },
+      plots: {
+        delete: (item, actor) => this.deletePlot(needFarm(item), item.id, actor),
+        fields: { crop: 'text', stage: 'text' },
+        update: (item, patch, actor) => this.updatePlot(needFarm(item), item.id, patch, actor)
+      },
+      crops: {
+        delete: (item, actor) => this.deleteCrop(item.id, actor, item.farmId || null),
+        fields: { category: 'text', notes: 'text' },
+        update: (item, patch, actor) => this.updateCrop(item.id, { ...patch, farmId: item.farmId || null }, actor)
+      },
+      devices: {
+        delete: (item, actor) => this.decommissionDevice(item.id, actor, 'Bulk decommission from admin table'),
+        fields: { access: ['blocked', 'unblocked'] },
+        update: (item, patch, actor) => (patch.access === 'blocked'
+          ? this.blockDevice(item.id, { reason: 'Bulk block from admin table' }, actor)
+          : this.unblockDevice(item.id, { reason: 'Bulk unblock from admin table' }, actor))
+      },
+      gateway_nodes: {
+        delete: (item, actor) => {
+          if (!item.gatewayId) throw createHttpError(`gatewayId is required for '${item.id}'.`, 400);
+          return this.unassignNodeFromGateway(item.gatewayId, item.id, actor);
+        }
+      },
+      peripherals: {
+        delete: docs('HARDWARE', 'Peripheral', 'peripherals', i => [`peripherals/${i.id}`])
+      },
+      spectral_scans: {
+        delete: docs('SPECTROSCOPY', 'Leaf scan', 'spectral', i => [
+          `spectral_scans/${i.id}`,
+          ...(i.farmId ? [`farms/${i.farmId}/spectralScans/${i.id}`, `farms/${i.farmId}/leafScans/${i.id}`] : [])
+        ])
+      },
+      soil_scans: {
+        delete: docs('SPECTROSCOPY', 'Soil scan', 'soil', i => [`soil_scans/${i.id}`])
+      },
+      recommendations: {
+        delete: docs('AI_RECOMMENDATION', 'Recommendation', 'recommendations', i => [`farms/${needFarm(i)}/actionRecommendations/${i.id}`]),
+        fields: { status: ['APPROVED', 'DISMISSED'] },
+        update: (item, patch, actor) => this.resolveRecommendation(item.id, {
+          farmId: item.farmId || null,
+          action: patch.status === 'DISMISSED' ? 'dismiss' : 'approve',
+          executeValve: false
+        }, actor)
+      },
+      irrigation_logs: {
+        delete: docs('IRRIGATION', 'Irrigation log', 'irrigation', i => [
+          `irrigation_logs/${i.id}`,
+          ...(i.farmId ? [`farms/${i.farmId}/irrigationLogs/${i.id}`] : [])
+        ])
+      },
+      schedules: {
+        delete: (item, actor) => this.deleteSchedule(item.id, actor),
+        fields: { enabled: [true, false] },
+        update: (item, patch, actor) => this.updateSchedule(item.id, patch, actor)
+      },
+      incidents: {
+        delete: docs('SAFETY', 'Safety incident', 'safety', i => [`safety_incidents/${i.id}`]),
+        fields: { status: ['ACKNOWLEDGED', 'RESOLVED'] },
+        update: (item, patch, actor) => (patch.status === 'RESOLVED'
+          ? this.resolveIncident(item.id, 'Bulk resolved from admin table', actor)
+          : this.acknowledgeIncident(item.id, 'Bulk acknowledged from admin table', actor))
+      },
+      plans: {
+        delete: docs('COMMERCIAL', 'Subscription plan', 'subscriptions', i => [`subscription_plans/${i.id}`]),
+        fields: { status: ['active', 'archived'] },
+        update: (item, patch, actor) => this.updatePlan(item.id, patch, actor)
+      },
+      subscriptions: {
+        delete: docs('COMMERCIAL', 'Subscription', 'subscriptions', i => [`subscriptions/${i.id}`]),
+        fields: { status: ['active', 'trialing', 'past_due', 'canceled'] },
+        update: (item, patch, actor) => this.upsertSubscription(item.id, patch, actor)
+      },
+      tickets: {
+        delete: docs('SUPPORT', 'Support ticket', 'tickets', i => [`support_tickets/${i.id}`]),
+        fields: {
+          status: ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'],
+          priority: ['P1', 'P2', 'P3', 'low', 'medium', 'high', 'critical']
+        },
+        update: (item, patch, actor) => this.updateTicket(item.id, patch, actor)
+      },
+      firmware: {
+        delete: docs('FIRMWARE_OTA', 'Firmware release', 'firmware', i => [`firmware_releases/${i.id}`]),
+        fields: { status: ['active', 'staged', 'deprecated', 'revoked'] },
+        update: (item, patch, actor) => this.updateFirmwareRelease(item.id, patch, actor)
+      },
+      ota_jobs: {
+        delete: docs('FIRMWARE_OTA', 'OTA job', 'ota_jobs', i => [`ota_jobs/${i.id}`])
+      },
+      download_events: {
+        delete: docs('SYSTEM', 'Download event', 'settings', i => [`downloadEvents/${i.id}`])
+      }
+    };
+  }
+
+  /**
+   * Applies one delete or edit to up to BULK_MAX_ITEMS rows of an admin table.
+   * Each row goes through the same per-record service method (guards, audit
+   * log, cache invalidation) as the single-row action, so a bulk run can
+   * partially succeed: failures are reported per row instead of aborting.
+   */
+  async bulkTableAction({ resource, action, items, patch = null } = {}, actor = 'superadmin_console') {
+    const registry = this._bulkResources();
+    const def = Object.prototype.hasOwnProperty.call(registry, resource) ? registry[resource] : null;
+    if (!def) throw createHttpError(`Unsupported bulk resource '${resource}'.`, 400);
+    if (action !== 'delete' && action !== 'update') {
+      throw createHttpError("action must be 'delete' or 'update'.", 400);
+    }
+    if (action === 'update' && !def.update) {
+      throw createHttpError(`Bulk edit is not available for '${resource}'.`, 400);
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      throw createHttpError('items must be a non-empty array.', 400);
+    }
+    if (items.length > BULK_MAX_ITEMS) {
+      throw createHttpError(`At most ${BULK_MAX_ITEMS} rows can be changed at once.`, 400);
+    }
+
+    const cleanItems = items.map((raw) => {
+      const item = {};
+      for (const key of ['id', 'farmId', 'gatewayId']) {
+        const val = raw && typeof raw === 'object' ? raw[key] : undefined;
+        if (val === undefined || val === null || val === '') continue;
+        if (typeof val !== 'string' || !BULK_ID_PATTERN.test(val) || val === '.' || val === '..') {
+          throw createHttpError(`Invalid ${key} in bulk request.`, 400);
+        }
+        item[key] = val;
+      }
+      if (!item.id) throw createHttpError('Every bulk item needs an id.', 400);
+      return item;
+    });
+
+    let cleanPatch = null;
+    if (action === 'update') {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw createHttpError('patch must be an object.', 400);
+      }
+      cleanPatch = {};
+      for (const [key, allowedValues] of Object.entries(def.fields || {})) {
+        if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+        const val = patch[key];
+        if (allowedValues === 'text') {
+          if (typeof val !== 'string' || val.length > 200) {
+            throw createHttpError(`'${key}' must be text of at most 200 characters.`, 400);
+          }
+          cleanPatch[key] = val.trim();
+        } else if (allowedValues.includes(val)) {
+          cleanPatch[key] = val;
+        } else {
+          throw createHttpError(`Invalid value for '${key}'.`, 400);
+        }
+      }
+      if (Object.keys(cleanPatch).length === 0) {
+        throw createHttpError('Choose at least one field to change.', 400);
+      }
+    }
+
+    const succeeded = [];
+    const failed = [];
+    for (const item of cleanItems) {
+      try {
+        if (action === 'delete') await def.delete(item, actor);
+        else await def.update(item, cleanPatch, actor);
+        succeeded.push(item.id);
+      } catch (err) {
+        failed.push({ id: item.id, error: err.message || 'Failed', status: err.status || 500 });
+      }
+    }
+
+    return { ok: true, allSucceeded: failed.length === 0, resource, action, succeeded, failed };
   }
 }
 

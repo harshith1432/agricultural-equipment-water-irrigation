@@ -572,6 +572,24 @@ router.post('/admin/users/:userId/revoke-sessions', requireAdmin, ensureBodyObje
   return res.status(200).json({ success: true, ...result });
 }));
 
+/**
+ * POST /admin/bulk
+ * Multi-select delete or edit from an admin table.
+ * Body: { resource: 'farms', action: 'delete' | 'update', items: [{ id, farmId?, gatewayId? }], patch?: { status: 'active' } }
+ * Rows are processed one by one through the same guarded service methods as
+ * single-row actions; the response lists which ids succeeded and which failed.
+ */
+router.post('/admin/bulk', requireAdmin, ensureBodyObject, asyncHandler(async (req, res) => {
+  const result = await adminConsoleService.bulkTableAction({
+    resource: req.body.resource,
+    action: req.body.action,
+    items: req.body.items,
+    patch: req.body.patch || null
+  }, getActor(req));
+  // 200 even on partial failure: the client reads `failed` to show which rows were not changed.
+  return res.status(200).json({ success: true, ...result });
+}));
+
 // ===========================================================================
 // 4. FARMS, PLOTS & CROPS
 // ===========================================================================

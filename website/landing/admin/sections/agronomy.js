@@ -1,6 +1,7 @@
 /**
  * Section 6: Spectroscopy & AI Synergy
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
@@ -109,7 +110,13 @@ async function renderSpectralTab(panel) {
     footerMount
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'spectral_scans',
+      noun: ['scan', 'scans'],
+      keyOf: (s) => ({ id: s.scanId || s.id, farmId: s.farmId || undefined }),
+      onDone: () => reload(false)
+    },
     caption: 'Leaf spectroscopy scans from Firestore',
     columns: [
       { label: 'Scan ID', type: 'text' },
@@ -175,7 +182,7 @@ async function renderSpectralTab(panel) {
             }, 'Spectrum')
           )
         );
-      }));
+      }), items);
 
       const total = res.total ?? items.length;
       renderPaginationBar(footerMount, {
@@ -300,7 +307,13 @@ async function renderSoilTab(panel) {
     footerMount
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'soil_scans',
+      noun: ['soil scan', 'soil scans'],
+      keyOf: (s) => ({ id: s.id }),
+      onDone: () => reload(false)
+    },
     caption: 'Soil probe measurements',
     columns: [
       { label: 'Scan ID', type: 'text' },
@@ -342,7 +355,7 @@ async function renderSoilTab(panel) {
         el('td', { className: 'mono' }, `${fmtInt(s.nitrogen)} / ${fmtInt(s.phosphorus)} / ${fmtInt(s.potassium)}`),
         el('td', { className: 'mono' }, s.source || '—'),
         el('td', { className: 'mono', dataset: { value: String(s.timestamp ? new Date(s.timestamp).getTime() : 0) } }, fmtDate(s.timestamp))
-      )));
+      )), items);
 
       const total = res.total ?? items.length;
       renderPaginationBar(footerMount, {
@@ -422,7 +435,7 @@ async function renderCalibrationTab(panel) {
         el('td', { className: 'num mono', dataset: { value: String(d.ageDays ?? -1) } }, d.ageDays != null ? fmtNum(d.ageDays, 1) : '—'),
         el('td', { className: 'num mono', dataset: { value: String(d.saturatedCount || 0) } }, fmtInt(d.saturatedCount)),
         el('td', null, statusBadge(d.status || 'unknown'))
-      )));
+      )), devs);
     } catch (err) {
       clear(tableMount);
       tableMount.appendChild(errorBox(`Failed to load calibration health: ${err.message}`, loadCal));
@@ -456,7 +469,14 @@ async function renderRecommendationsTab(panel) {
     recsPager.footer
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'recommendations',
+      noun: ['recommendation', 'recommendations'],
+      keyOf: (r) => ({ id: r.id, farmId: r.farmId }),
+      editFields: [{ key: 'status', label: 'Decision', options: [['APPROVED', 'Approve (no valve run)'], ['DISMISSED', 'Dismiss']] }],
+      onDone: () => loadRecs()
+    },
     caption: 'Closed-loop AI irrigation and fertigation recommendations',
     columns: [
       { label: 'Farm / plot', type: 'text' },
@@ -506,7 +526,7 @@ async function renderRecommendationsTab(panel) {
               : el('span', { className: 'mono-meta' }, r.resolutionNote || fmtRelativeAge(r.resolvedAt))
           )
         );
-      }));
+      }), list);
       recsPager.render(res, list.length);
     } catch (err) {
       recsPager.clear();

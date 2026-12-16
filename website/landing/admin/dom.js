@@ -649,7 +649,13 @@ export function skeletonTableRows(columns = 4, rows = 5) {
   ));
 }
 
-export function createSortableTable({ caption, columns, emptyTitle, emptyDesc }) {
+/**
+ * `selectable: true` adds a checkbox column: one per row plus a header
+ * checkbox that selects every row currently shown (one table page). Pass the
+ * records behind the rows as setRows(rowNodes, records) so getSelected() can
+ * return them. Selection resets on every setRows()/setLoading().
+ */
+export function createSortableTable({ caption, columns, emptyTitle, emptyDesc, selectable = false, onSelectionChange = null }) {
   const captionId = `cap-${caption.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${++uidCounter}`;
   const tbody = el('tbody');
   const theadRow = el('tr');
@@ -709,6 +715,53 @@ export function createSortableTable({ caption, columns, emptyTitle, emptyDesc })
     announcePolite(`Sorted ${caption} by ${btn.textContent.trim()}, ${dir}, ${rows.length} rows`);
   }
 
+  const selected = new Set(); // row <tr> nodes
+  let headerCheckbox = null;
+
+  function bodyRows() {
+    return Array.from(tbody.rows).filter(r => r._selectBox);
+  }
+
+  function syncSelection() {
+    const rows = bodyRows();
+    for (const r of rows) r.classList.toggle('row-selected', selected.has(r));
+    if (headerCheckbox) {
+      headerCheckbox.checked = rows.length > 0 && selected.size === rows.length;
+      headerCheckbox.indeterminate = selected.size > 0 && selected.size < rows.length;
+      headerCheckbox.disabled = rows.length === 0;
+    }
+    if (onSelectionChange) onSelectionChange(getSelected());
+  }
+
+  function getSelected() {
+    return bodyRows().filter(r => selected.has(r)).map(r => r._record);
+  }
+
+  function clearSelection() {
+    selected.clear();
+    for (const r of bodyRows()) r._selectBox.checked = false;
+    syncSelection();
+  }
+
+  if (selectable) {
+    headerCheckbox = el('input', {
+      type: 'checkbox',
+      className: 'row-select',
+      'aria-label': `Select all rows shown in ${caption}`,
+      disabled: true,
+      onChange: (e) => {
+        const on = e.currentTarget.checked;
+        selected.clear();
+        for (const r of bodyRows()) {
+          r._selectBox.checked = on;
+          if (on) selected.add(r);
+        }
+        syncSelection();
+      }
+    });
+    theadRow.appendChild(el('th', { scope: 'col', className: 'select-col' }, headerCheckbox));
+  }
+
   for (const col of columns) {
     const th = el('th', {
       scope: 'col',
@@ -733,23 +786,61 @@ export function createSortableTable({ caption, columns, emptyTitle, emptyDesc })
   }
 
   // Show shimmering placeholder rows until the first setRows() call.
+  const colCount = columns.length + (selectable ? 1 : 0);
+
+  function resetSelection() {
+    const had = selected.size > 0;
+    selected.clear();
+    if (selectable) {
+      if (headerCheckbox) {
+        headerCheckbox.checked = false;
+        headerCheckbox.indeterminate = false;
+        headerCheckbox.disabled = bodyRows().length === 0;
+      }
+      if (had && onSelectionChange) onSelectionChange([]);
+    }
+  }
+
   function setLoading(rows = 5) {
     clear(tbody);
-    for (const r of skeletonTableRows(columns.length, rows)) tbody.appendChild(r);
+    for (const r of skeletonTableRows(colCount, rows)) tbody.appendChild(r);
+    resetSelection();
   }
   setLoading();
 
-  function setRows(rowNodes) {
+  function addSelectCell(row, record, index) {
+    const label = row.cells[0]?.textContent.trim().split('\n')[0] || `row ${index + 1}`;
+    const box = el('input', {
+      type: 'checkbox',
+      className: 'row-select',
+      'aria-label': `Select ${label.slice(0, 80)}`,
+      onChange: (e) => {
+        if (e.currentTarget.checked) selected.add(row);
+        else selected.delete(row);
+        syncSelection();
+      }
+    });
+    row._selectBox = box;
+    row._record = record;
+    row.insertBefore(el('td', { className: 'select-col' }, box), row.firstChild);
+  }
+
+  function setRows(rowNodes, records = null) {
     clear(tbody);
     if (!rowNodes || rowNodes.length === 0) {
       const tr = el('tr', { dataset: { emptyRow: '1' } },
-        el('td', { colspan: String(columns.length) }, emptyBox(emptyTitle || 'No records found', emptyDesc || ''))
+        el('td', { colspan: String(colCount) }, emptyBox(emptyTitle || 'No records found', emptyDesc || ''))
       );
       tbody.appendChild(tr);
+      resetSelection();
       return;
     }
-    for (const r of rowNodes) tbody.appendChild(r);
+    rowNodes.forEach((r, i) => {
+      if (selectable && records && records[i] !== undefined && !r.dataset.detailRow) addSelectCell(r, records[i], i);
+      tbody.appendChild(r);
+    });
+    resetSelection();
   }
 
-  return { region, table, tbody, setRows, setLoading };
+  return { region, table, tbody, setRows, setLoading, getSelected, clearSelection };
 }

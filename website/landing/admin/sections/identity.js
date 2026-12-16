@@ -1,10 +1,11 @@
 /**
  * Section 2: Identity & RBAC
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtDate, fmtRelativeAge,
-  statusBadge, createSortableTable, openFormModal, closeDialog,
+  statusBadge, openFormModal, closeDialog,
   openDrawer, showToast, errorBox, emptyBox, renderPaginationBar, skeletonLines
 } from '../dom.js';
 import { state, refreshFarmsCache, triggerSectionRefresh } from '../state.js';
@@ -74,7 +75,19 @@ export async function renderIdentitySection(container) {
   );
   container.appendChild(panel);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'users',
+      noun: ['user', 'users'],
+      keyOf: (u) => ({ id: u.uid || u.id }),
+      labelOf: (u) => u.email || u.name || u.uid || u.id,
+      editFields: [
+        { key: 'role', label: 'Role', options: [['superadmin', 'superadmin'], ['farm_owner', 'farm_owner'], ['agronomist', 'agronomist'], ['field_operator', 'field_operator']] },
+        { key: 'status', label: 'Status', options: [['active', 'active'], ['suspended', 'suspended']] }
+      ],
+      deleteNote: 'Your own account and the last active superadmin are always skipped.',
+      onDone: () => reload(false)
+    },
     caption: 'Enterprise users and RBAC assignments',
     columns: [
       { label: 'Name', type: 'text' },
@@ -153,7 +166,7 @@ export async function renderIdentitySection(container) {
         );
       });
 
-      tableObj.setRows(rowNodes);
+      tableObj.setRows(rowNodes, items);
 
       const total = res.total ?? items.length;
       renderPaginationBar(footerMount, {

@@ -1,10 +1,11 @@
 /**
  * Section 4: Hardware Fleet & Provisioning
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
-  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
+  statusBadge, buildTabGroup, createActionMenu,
   openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager, skeletonPanel
 } from '../dom.js';
 import { kv } from '../dom.js';
@@ -173,7 +174,17 @@ async function renderTwinsTab(panel) {
   );
   panel.appendChild(wrap);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'devices',
+      noun: ['device', 'devices'],
+      keyOf: (d) => ({ id: d.deviceId || d.id }),
+      editFields: [{ key: 'access', label: 'Access', options: [['blocked', 'Block'], ['unblocked', 'Unblock']] }],
+      deleteVerb: 'Decommission',
+      deletedVerb: 'Decommissioned',
+      deleteNote: 'Decommissioning revokes each device key and unbinds it from its farm and plot.',
+      onDone: () => reload(false)
+    },
     caption: 'ESP32 valve controller digital twins',
     columns: [
       { label: 'Device ID', type: 'text' },
@@ -276,7 +287,7 @@ async function renderTwinsTab(panel) {
             )
           )
         );
-      }));
+      }), items);
 
       const total = res.total ?? items.length;
       renderPaginationBar(footerMount, {
@@ -334,7 +345,17 @@ async function renderGatewaysTab(panel) {
   );
   panel.appendChild(wrap);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'devices',
+      noun: ['gateway', 'gateways'],
+      keyOf: (gw) => ({ id: gw.deviceId || gw.id }),
+      editFields: [{ key: 'access', label: 'Access', options: [['blocked', 'Block'], ['unblocked', 'Unblock']] }],
+      deleteVerb: 'Decommission',
+      deletedVerb: 'Decommissioned',
+      deleteNote: 'Decommissioning revokes each gateway key and unbinds it from its farm and plot.',
+      onDone: () => loadGateways()
+    },
     caption: 'LoRa Gateways & Assigned Nodes',
     columns: [
       { label: 'Gateway ID', type: 'text' },
@@ -396,7 +417,7 @@ async function renderGatewaysTab(panel) {
           el('td', null,
             el('div', { className: 'cell-actions' },
               createActionMenu([
-                { label: 'View Nodes', onClick: () => openGatewayNodesDrawer(gw) },
+                { label: 'View Nodes', onClick: () => openGatewayNodesDrawer(gw, loadGateways) },
                 { label: 'Assign Node', onClick: () => openAssignNodeModal(gw, loadGateways) },
                 { label: 'Rotate Key', onClick: () => handleRotateKey(gw) },
                 { label: 'Decommission', danger: true, onClick: () => openDecommissionModal(gw, loadGateways) }
@@ -404,7 +425,7 @@ async function renderGatewaysTab(panel) {
             )
           )
         );
-      }));
+      }), gateways);
       
       clear(footerMount);
       footerMount.appendChild(el('span', { className: 'mono-meta' }, `Showing ${gateways.length} gateway(s)`));
@@ -418,10 +439,19 @@ async function renderGatewaysTab(panel) {
   await loadGateways();
 }
 
-async function openGatewayNodesDrawer(gateway) {
+async function openGatewayNodesDrawer(gateway, onChanged = null) {
   const nodes = gateway.nodes || [];
   
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'gateway_nodes',
+      noun: ['node', 'nodes'],
+      keyOf: (node) => ({ id: node.deviceId || node.id, gatewayId: gateway.deviceId }),
+      deleteVerb: 'Unassign',
+      deletedVerb: 'Unassigned',
+      deleteNote: 'Nodes are removed from this gateway, not deleted.',
+      onDone: () => { closeDialog('inspectorDrawer'); onChanged?.(); }
+    },
     caption: `Nodes assigned to gateway ${gateway.deviceId}`,
     columns: [
       { label: 'Node ID', type: 'text' },
@@ -470,12 +500,12 @@ async function openGatewayNodesDrawer(gateway) {
       el('td', null,
         el('div', { className: 'cell-actions' },
           createActionMenu([
-            { label: 'Unassign', danger: true, onClick: () => unassignNode(gateway.deviceId, node.deviceId, loadGateways) }
+            { label: 'Unassign', danger: true, onClick: () => unassignNode(gateway.deviceId, node.deviceId, () => { closeDialog('inspectorDrawer'); onChanged?.(); }) }
           ])
         )
       )
     );
-  }));
+  }), nodes);
 }
 
 async function openAssignNodeModal(gateway, onDone) {
@@ -931,7 +961,15 @@ async function renderPeripheralsTab(panel) {
     peripheralsPager.footer
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'peripherals',
+      noun: ['peripheral', 'peripherals'],
+      keyOf: (p) => ({ id: p.id || p.serial }),
+      labelOf: (p) => p.serial || p.id,
+      deleteNote: 'Only the peripheral record is removed; its scans stay. A unit reappears if it syncs again.',
+      onDone: () => loadPeripherals()
+    },
     caption: 'Connected optical spectrometers, soil probes, and weather stations',
     columns: [
       { label: 'Serial / ID', type: 'text' },
@@ -972,7 +1010,7 @@ async function renderPeripheralsTab(panel) {
         el('td', null, statusBadge(p.calibrationStatus || 'unknown')),
         el('td', { className: 'num', dataset: { value: String(p.totalScans || 0) } }, fmtInt(p.totalScans)),
         el('td', { className: 'mono', dataset: { value: String(p.lastSeenAt ? new Date(p.lastSeenAt).getTime() : 0) } }, fmtRelativeAge(p.lastSeenAt))
-      )));
+      )), list);
       peripheralsPager.render(res, list.length);
     } catch (err) {
       peripheralsPager.clear();

@@ -1797,6 +1797,79 @@ fieldset.field-group legend {
   padding: 0;
 }
 
+/* Row selection + bulk action toolbar */
+.data-table .select-col {
+  inline-size: 44px;
+  padding-inline: 12px 4px;
+  text-align: center;
+}
+
+.data-table thead th.select-col {
+  padding: 10px 4px 10px 12px;
+}
+
+.row-select {
+  inline-size: 16px;
+  block-size: 16px;
+  margin: 0;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.row-select:disabled {
+  cursor: default;
+}
+
+.data-table tbody tr.row-selected > td,
+.data-table tbody tr.row-selected > th {
+  background-color: var(--accent-subtle);
+}
+
+.bulk-table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-control);
+  background: var(--accent-subtle);
+}
+
+.bulk-bar[hidden] {
+  display: none;
+}
+
+.bulk-count {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.bulk-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.bulk-list {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  max-block-size: 180px;
+  overflow: auto;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
 .sort-btn {
   display: inline-flex;
   align-items: center;

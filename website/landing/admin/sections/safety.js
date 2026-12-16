@@ -1,10 +1,11 @@
 /**
  * Section 7: Hydraulic Safety (killswitch + safety incidents)
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtRelativeAge,
-  statusBadge, createSortableTable, createActionMenu,
+  statusBadge, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox, renderPaginationBar
 } from '../dom.js';
 import { state, getFarmLabel } from '../state.js';
@@ -93,7 +94,14 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
     footerMount
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'incidents',
+      noun: ['incident', 'incidents'],
+      keyOf: (inc) => ({ id: inc.id }),
+      editFields: [{ key: 'status', label: 'Status', options: [['ACKNOWLEDGED', 'Acknowledged'], ['RESOLVED', 'Resolved']] }],
+      onDone: () => loadIncidents(false)
+    },
     caption: 'Hydraulic and telemetry safety incidents',
     columns: [
       { label: 'Severity', type: 'text' },
@@ -156,7 +164,7 @@ async function renderKillswitchAndIncidents(panel, onOpenKillswitchModal) {
               : el('span', { className: 'mono-meta' }, inc.resolvedBy || 'Resolved')
           )
         );
-      }));
+      }), list);
 
       const total = res.total ?? list.length;
       renderPaginationBar(footerMount, {
