@@ -60,6 +60,7 @@ export const DEFAULT_FARM_ID = "farm-valley-1";
 export const DEFAULT_ROLE = "Farmer"; // This app is farmer-only - every account gets this single role.
 const STORAGE_USER_KEY = "agrispectra_auth_user";
 const STORAGE_OFFLINE_PROFILE_KEY = "agrispectra_offline_profile";
+const GOOGLE_PROVIDER_ID = 'google.com';
 
 /**
  * Standard Offline Guest Mode User Object
@@ -1396,7 +1397,8 @@ class AuthService {
     const user = userOverride || this.getCurrentUser();
     const providers = this._extractProviderIds(user);
     const isGuest = Boolean(!user || user.isAnonymous || user.uid === 'guest-offline-farmer');
-    const hasGoogle = providers.includes('google.com');
+    // Exact provider ID match (Firebase uses 'google.com' as the Google provider ID).
+    const hasGoogle = providers.some(id => id === GOOGLE_PROVIDER_ID);
     const hasPassword = providers.includes('password');
     const email = (this.auth?.currentUser?.email || user?.email || '').trim();
     return {
