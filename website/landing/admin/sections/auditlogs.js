@@ -11,7 +11,7 @@ import {
   el, clear, fmtInt, fmtDate, fmtFullDate, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable,
   openFormModal, closeDialog, showToast, errorBox,
-  renderPaginationBar, openDrawer
+  renderPaginationBar, openDrawer, skeletonLines
 } from '../dom.js';
 import { createIcon } from '../icons.js';
 import { state, getFarmLabel } from '../state.js';
@@ -584,7 +584,7 @@ export async function renderAuditLogsSection(container) {
         ? 'SHA-256 MISMATCH — record may have been altered'
         : 'Integrity hash unavailable (recorded before verification was added)';
 
-    const chronologyMount = el('div', null, el('p', { className: 'mono-meta' }, 'Loading…'));
+    const chronologyMount = el('div', { role: 'status', 'aria-label': 'Loading' }, skeletonLines(4));
 
     const body = el('div', null,
       el('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:8px;' },

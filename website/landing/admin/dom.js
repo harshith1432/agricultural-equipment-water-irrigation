@@ -592,6 +592,63 @@ export function buildTabGroup({ tabs, activeId, onChange, label = 'Section tabs'
  * Uses <th scope="col"><button type="button" aria-description="Sortable">...</button></th>
  * and sets aria-sort on <th> only, moving existing <tr> nodes cleanly.
  */
+/* --------------------------------------------------------------------------
+   Skeleton loaders: grey shimmering placeholders shaped like the content
+   that is about to load, shown instead of "Loading..." text.
+   -------------------------------------------------------------------------- */
+function skel(className, style = null) {
+  return el('span', { className: `skel ${className}`, style, 'aria-hidden': 'true' });
+}
+
+/** A few text lines of varying width. */
+export function skeletonLines(count = 3) {
+  const widths = ['92%', '78%', '64%', '86%', '70%'];
+  return el('div', { 'aria-hidden': 'true' },
+    Array.from({ length: count }, (_, i) => skel('skel-line', `inline-size:${widths[i % widths.length]}`))
+  );
+}
+
+/** A panel with a title bar and some lines or a chart block. */
+export function skeletonPanel({ lines = 4, chart = false, label = 'Loading' } = {}) {
+  return el('div', { className: 'panel', role: 'status', 'aria-busy': 'true', 'aria-label': label },
+    el('div', { className: 'skel-row', style: 'margin-block-end:var(--space-4);' },
+      el('div', { style: 'flex:1;' }, skel('skel-title'), skel('skel-meta', 'inline-size:30%;margin-block-start:8px;')),
+      skel('skel-pill')
+    ),
+    chart ? skel('skel-chart') : skeletonLines(lines)
+  );
+}
+
+/** A KPI strip with `count` placeholder cells (matches .kpi-strip). */
+export function skeletonKpiStrip(count = 6) {
+  return el('div', { className: 'kpi-strip', 'aria-hidden': 'true' },
+    Array.from({ length: count }, () => el('div', { className: 'kpi-cell' },
+      skel('skel-meta', 'inline-size:50%'),
+      skel('skel-value'),
+      skel('skel-meta')
+    ))
+  );
+}
+
+/** A stack of bordered placeholder cards (lists, fleet matrices, zone grids). */
+export function skeletonCards(count = 4, className = 'skel-stack') {
+  return el('div', { className, 'aria-hidden': 'true' },
+    Array.from({ length: count }, () => el('div', { className: 'skel-card' },
+      el('div', { className: 'skel-row' }, skel('skel-title', 'inline-size:45%'), skel('skel-pill')),
+      skel('skel-meta', 'margin-block-start:12px;')
+    ))
+  );
+}
+
+/** Placeholder table rows for a <tbody> with `columns` cells each. */
+export function skeletonTableRows(columns = 4, rows = 5) {
+  return Array.from({ length: rows }, (_, r) => el('tr', { className: 'skel-tr', dataset: { emptyRow: '1' }, 'aria-hidden': 'true' },
+    Array.from({ length: columns }, (_, c) => el('td', null,
+      skel('skel-line', `inline-size:${c === 0 ? 70 : 40 + ((r * 7 + c * 13) % 45)}%`)
+    ))
+  ));
+}
+
 export function createSortableTable({ caption, columns, emptyTitle, emptyDesc }) {
   const captionId = `cap-${caption.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${++uidCounter}`;
   const tbody = el('tbody');
@@ -675,6 +732,13 @@ export function createSortableTable({ caption, columns, emptyTitle, emptyDesc })
     theadRow.appendChild(th);
   }
 
+  // Show shimmering placeholder rows until the first setRows() call.
+  function setLoading(rows = 5) {
+    clear(tbody);
+    for (const r of skeletonTableRows(columns.length, rows)) tbody.appendChild(r);
+  }
+  setLoading();
+
   function setRows(rowNodes) {
     clear(tbody);
     if (!rowNodes || rowNodes.length === 0) {
@@ -687,5 +751,5 @@ export function createSortableTable({ caption, columns, emptyTitle, emptyDesc })
     for (const r of rowNodes) tbody.appendChild(r);
   }
 
-  return { region, table, tbody, setRows };
+  return { region, table, tbody, setRows, setLoading };
 }

@@ -142,7 +142,11 @@ app.use(cors({
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Enterprise-Secret', 'X-Farm-Id', 'x-telemetry-api-key', 'X-Enrollment-Key', 'X-Device-Api-Key'],
-  credentials: true
+  credentials: true,
+  // Let browsers cache the CORS preflight for 10 minutes. Every admin API
+  // call sends an Authorization header, so without this each request paid
+  // an extra OPTIONS round trip to the backend before the real GET.
+  maxAge: 600
 }));
 
 // HTTP Defense Security Headers (OWASP MASVS-NETWORK / OWASP Top 10)
@@ -288,6 +292,13 @@ if (isMainModule || process.env.START_SERVER === 'true') {
     scheduleRunner.start();
 
     serverInstance = httpServer.listen(PORT, '0.0.0.0', () => {
+      // Pre-compute the default Command Overview in the background so the
+      // first admin page load after a cold start is served from cache.
+      setTimeout(() => {
+        adminConsoleService.getOverview({ window: '24h' }).catch((err) => {
+          console.warn(`[AdminConsole] Overview pre-warm skipped: ${err.message}`);
+        });
+      }, 1000).unref?.();
       const token = firestoreClient.getAccessToken();
       const isLiveDb = Boolean(firestoreClient.adminDb || (token && token.startsWith('ya29.')) || token === 'firebase-admin-sdk-active');
       console.log("====================================================================");

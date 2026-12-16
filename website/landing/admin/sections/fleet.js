@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager
+  openFormModal, closeDialog, openDrawer, showToast, errorBox, renderPaginationBar, createPager, skeletonPanel
 } from '../dom.js';
 import { kv } from '../dom.js';
 import { renderDeviceTelemetryChart } from '../charts.js';
@@ -46,7 +46,12 @@ export async function renderFleetSection(container) {
 
 async function renderMatrixTab(panel, onOpenTwins) {
   clear(panel);
-  panel.appendChild(el('div', { className: 'panel' }, el('p', { className: 'mono-meta' }, 'Loading hardware matrix…')));
+  panel.appendChild(el('div', { className: 'grid-2' },
+    skeletonPanel({ lines: 4, label: 'Loading hardware matrix' }),
+    skeletonPanel({ lines: 4 }),
+    skeletonPanel({ lines: 4 }),
+    skeletonPanel({ lines: 4 })
+  ));
   try {
     const [devRes, periphRes, calRes] = await Promise.all([
       apiRequest('/api/admin/devices', { query: { farmId: state.scopeFarmId, limit: 1 } }),
@@ -549,7 +554,7 @@ async function unassignNode(gatewayId, nodeId, onDone) {
 }
 
 export async function openDeviceInspector(device) {
-  const chartMount = el('div', null, el('p', { className: 'mono-meta' }, 'Loading device telemetry…'));
+  const chartMount = el('div', { role: 'status', 'aria-label': 'Loading device telemetry' }, skeletonPanel({ chart: true }));
   const twinJson = el('pre', { className: 'json-pre' }, JSON.stringify(device, null, 2));
 
   const bodyNode = el('div', { className: 'stack-form' },

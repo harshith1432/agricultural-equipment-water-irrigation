@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, showToast, errorBox, createPager
+  openFormModal, closeDialog, showToast, errorBox, createPager, skeletonPanel
 } from '../dom.js';
 import { renderHorizontalBars } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -487,7 +487,7 @@ function kpi(label, value, meta, compact = false) {
    -------------------------------------------------------------------------- */
 async function renderSettingsTab(panel) {
   clear(panel);
-  panel.appendChild(el('div', { className: 'panel' }, el('p', { className: 'mono-meta' }, 'Loading governance settings…')));
+  panel.appendChild(skeletonPanel({ lines: 6, label: 'Loading governance settings' }));
 
   try {
     const res = await apiRequest('/api/admin/settings');
