@@ -118,6 +118,9 @@ function createInMemoryFirestoreAdminDb() {
         const idx = filtered.findIndex(e => String(getField(e.data, state.orderByField)) === String(state.startAfterVal));
         if (idx >= 0) filtered = filtered.slice(idx + 1);
       }
+      if (state.offsetVal) {
+        filtered = filtered.slice(Number(state.offsetVal));
+      }
       if (state.limitVal !== null && state.limitVal !== undefined) {
         filtered = filtered.slice(0, Number(state.limitVal));
       }
@@ -142,6 +145,9 @@ function createInMemoryFirestoreAdminDb() {
       },
       limit(n) {
         return cloneWith({ limitVal: n });
+      },
+      offset(n) {
+        return cloneWith({ offsetVal: n });
       },
       startAfter(val) {
         return cloneWith({ startAfterVal: val });
@@ -613,6 +619,31 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
     const plotsRes = await request('GET', `/api/admin/farms/${testFarmId}/plots`);
     assert.equal(plotsRes.status, 200);
     assert.equal(plotsRes.body.plots.length, 1);
+
+    // Fleet table pagination: only one page of plots is returned, with the
+    // total and open-valve count coming from count aggregations.
+    const extraPlotId = `${testPlotId}-b`;
+    const extraPlot = await request('POST', `/api/admin/farms/${testFarmId}/plots`, {
+      id: extraPlotId, name: 'Zone A2 Drip', crop: 'Roma Tomato', plotNumber: 2, valve: { id: 'G2' }
+    });
+    assert.equal(extraPlot.status, 201);
+    trackCleanup(`farms/${testFarmId}/plots/${extraPlotId}`);
+
+    const page1 = await request('GET', `/api/admin/fleet?farmId=${testFarmId}&limit=1&offset=0`);
+    assert.equal(page1.status, 200);
+    assert.equal(page1.body.plots.length, 1);
+    assert.equal(page1.body.total, 2);
+    assert.equal(page1.body.hasMore, true);
+    assert.equal(page1.body.openValves, 0);
+
+    const page2 = await request('GET', `/api/admin/fleet?farmId=${testFarmId}&limit=1&offset=1`);
+    assert.equal(page2.status, 200);
+    assert.equal(page2.body.plots.length, 1);
+    assert.equal(page2.body.hasMore, false);
+    assert.notEqual(page2.body.plots[0].id, page1.body.plots[0].id);
+
+    const delExtra = await request('DELETE', `/api/admin/farms/${testFarmId}/plots/${extraPlotId}`);
+    assert.equal(delExtra.status, 200);
 
     const updPlot = await request('PATCH', `/api/admin/farms/${testFarmId}/plots/${testPlotId}`, {
       stage: 'Flowering',

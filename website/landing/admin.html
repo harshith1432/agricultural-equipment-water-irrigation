@@ -33,43 +33,50 @@
      AUTHENTICATION VIEW
      ======================================================================= -->
 <div class="auth-screen" id="loginView">
+  <button type="button" id="loginThemeBtn" class="icon-btn auth-theme-btn" aria-label="Toggle theme" title="Toggle theme"></button>
+
   <section class="auth-card" aria-labelledby="loginTitle">
     <div class="auth-brand">
-      <img src="/icons/icon.svg" alt="" width="28" height="28">
-      <div class="auth-brand-text">
-        <span class="brand-name">AgriSpectra</span>
-        <span class="brand-sub">Flow &amp; Field Operations</span>
-      </div>
+      <img src="/icons/icon.svg" alt="" width="40" height="40">
+      <span class="brand-name">AgriSpectra</span>
     </div>
 
-    <h1 id="loginTitle">Super Admin Console</h1>
-    <p class="auth-lead">Sign in with platform administrator credentials to inspect farm tenants, hydraulic valves, and optical telemetry.</p>
+    <header class="auth-head">
+      <h1 id="loginTitle">Admin sign in</h1>
+      <p class="auth-lead">Welcome back. Enter your details to continue.</p>
+    </header>
 
     <form id="loginForm" class="stack-form" novalidate>
       <div class="field">
-        <label for="loginUsername">Administrator username</label>
-        <input
-          type="text"
-          id="loginUsername"
-          name="username"
-          autocomplete="username"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          enterkeyhint="next"
-          required
-        >
+        <label for="loginUsername">Username</label>
+        <div class="input-icon-wrap">
+          <span class="input-icon" data-icon="user" aria-hidden="true"></span>
+          <input
+            type="text"
+            id="loginUsername"
+            name="username"
+            autocomplete="username"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="next"
+            placeholder="Enter username"
+            required
+          >
+        </div>
       </div>
 
       <div class="field">
         <label for="loginPassword">Password</label>
-        <div class="password-wrap">
+        <div class="password-wrap input-icon-wrap">
+          <span class="input-icon" data-icon="lock" aria-hidden="true"></span>
           <input
             type="password"
             id="loginPassword"
             name="password"
             autocomplete="current-password"
             enterkeyhint="done"
+            placeholder="Enter password"
             required
           >
           <button
@@ -84,18 +91,13 @@
 
       <label class="checkbox-row">
         <input type="checkbox" id="rememberMeCheckbox" checked>
-        <span>Keep session active on this device</span>
+        <span>Remember me</span>
       </label>
 
       <div id="loginErrorMsg" class="inline-alert" role="alert" hidden></div>
 
-      <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block">Sign in to console</button>
+      <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-block btn-lg">Sign in</button>
     </form>
-
-    <div class="auth-foot">
-      <span class="mono-meta" id="authEndpointHint"></span>
-      <button type="button" id="loginThemeBtn" class="btn btn-ghost btn-sm">Toggle theme</button>
-    </div>
   </section>
 </div>
 

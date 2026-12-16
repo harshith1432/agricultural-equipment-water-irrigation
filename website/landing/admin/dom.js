@@ -319,6 +319,56 @@ export function renderPaginationBar(footerMount, {
   ));
 }
 
+/**
+ * Small stateful pager for server-paginated tables. Each table asks the
+ * backend for one page (default 10 rows) via `pager.query()` and renders the
+ * Prev/Next footer with `pager.render(res, rowsOnPage)`.
+ */
+export function createPager({ itemLabel = 'records', onChange, pageSize = 10, pageSizes = [10, 25, 50] } = {}) {
+  const footer = el('div', { className: 'table-footer' });
+  const pager = {
+    page: 0,
+    pageSize,
+    footer,
+    query() {
+      return { limit: pager.pageSize, offset: pager.page * pager.pageSize };
+    },
+    reset() {
+      pager.page = 0;
+    },
+    clear() {
+      clear(footer);
+    },
+    render(res = {}, itemCount = 0) {
+      if (itemCount === 0 && pager.page > 0) {
+        // The last row on this page was removed: step back one page.
+        pager.page -= 1;
+        onChange?.();
+        return;
+      }
+      renderPaginationBar(footer, {
+        page: pager.page,
+        pageSize: pager.pageSize,
+        itemCount,
+        total: res.total ?? itemCount,
+        hasMore: Boolean(res.hasMore),
+        itemLabel,
+        pageSizes,
+        onPageChange: (next) => {
+          pager.page = next;
+          onChange?.();
+        },
+        onPageSizeChange: (size) => {
+          pager.pageSize = size;
+          pager.page = 0;
+          onChange?.();
+        }
+      });
+    }
+  };
+  return pager;
+}
+
 export function attachInfiniteScroll(triggerEl, onReachEnd) {
   if (!triggerEl || typeof IntersectionObserver === 'undefined') return () => {};
   let firing = false;

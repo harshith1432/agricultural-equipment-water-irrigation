@@ -55,7 +55,7 @@ export function initCommandSearch({ onNavigate }) {
       const [usersRes, farmsRes, fleetRes, devRes, scansRes] = await Promise.all([
         apiRequest('/api/admin/users', { query: { search: q, limit: 5 } }).catch(() => ({ users: [] })),
         apiRequest('/api/admin/farms', { query: { search: q, limit: 5, summaryOnly: 'true' } }).catch(() => ({ farms: [] })),
-        apiRequest('/api/admin/fleet', { query: { search: q, farmId: state.scopeFarmId } }).catch(() => ({ plots: [] })),
+        apiRequest('/api/admin/fleet', { query: { search: q, farmId: state.scopeFarmId, limit: 5 } }).catch(() => ({ plots: [] })),
         apiRequest('/api/admin/devices', { query: { search: q, limit: 5 } }).catch(() => ({ devices: [] })),
         apiRequest('/api/admin/scans/spectral', { query: { search: q, limit: 5 } }).catch(() => ({ scans: [] }))
       ]);

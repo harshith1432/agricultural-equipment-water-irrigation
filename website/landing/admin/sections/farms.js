@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtRelativeAge,
   statusBadge, buildTabGroup, createSortableTable, createActionMenu,
-  openFormModal, closeDialog, showToast, errorBox
+  openFormModal, closeDialog, showToast, errorBox, createPager
 } from '../dom.js';
 import { state, refreshFarmsCache, refreshCropsCache } from '../state.js';
 
@@ -310,6 +310,7 @@ async function renderPlotsDirectory(panel) {
   );
   const searchIn = el('input', { type: 'search', placeholder: 'Search plot or crop', 'aria-label': 'Search plots' });
   const tableMount = el('div');
+  const plotsPager = createPager({ itemLabel: 'plots', onChange: () => loadPlots(false) });
 
   const wrap = el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
@@ -322,7 +323,8 @@ async function renderPlotsDirectory(panel) {
         onClick: () => openPlotModal(null, () => loadPlots())
       }, '+ Create plot')
     ),
-    tableMount
+    tableMount,
+    plotsPager.footer
   );
   panel.appendChild(wrap);
 
@@ -342,13 +344,15 @@ async function renderPlotsDirectory(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  async function loadPlots() {
+  async function loadPlots(resetPage = true) {
+    if (resetPage) plotsPager.reset();
     try {
       const res = await apiRequest('/api/admin/fleet', {
         query: {
           farmId: farmFilter.value,
           valveState: valveFilter.value,
-          search: searchIn.value.trim()
+          search: searchIn.value.trim(),
+          ...plotsPager.query()
         }
       });
       if (tableObj.region.parentElement !== tableMount) {
@@ -376,26 +380,28 @@ async function renderPlotsDirectory(panel) {
           el('td', null,
             el('div', { className: 'cell-actions' },
               createActionMenu([
-                { label: 'Edit', onClick: () => openPlotModal(p, loadPlots) },
-                { label: 'Delete', danger: true, onClick: () => confirmDeletePlot(p, loadPlots) }
+                { label: 'Edit', onClick: () => openPlotModal(p, () => loadPlots(false)) },
+                { label: 'Delete', danger: true, onClick: () => confirmDeletePlot(p, () => loadPlots(false)) }
               ])
             )
           )
         );
       }));
+      plotsPager.render(res, plots.length);
     } catch (err) {
+      plotsPager.clear();
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load plots: ${err.message}`, loadPlots));
+      tableMount.appendChild(errorBox(`Failed to load plots: ${err.message}`, () => loadPlots(false)));
     }
   }
 
   let debounce = null;
   searchIn.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(loadPlots, 280);
+    debounce = setTimeout(() => loadPlots(true), 280);
   });
-  farmFilter.addEventListener('change', loadPlots);
-  valveFilter.addEventListener('change', loadPlots);
+  farmFilter.addEventListener('change', () => loadPlots(true));
+  valveFilter.addEventListener('change', () => loadPlots(true));
 
   await loadPlots();
 }
@@ -560,6 +566,9 @@ async function renderCropsDirectory(panel) {
   clear(panel);
   const searchIn = el('input', { type: 'search', placeholder: 'Search crop name', 'aria-label': 'Search crop catalog' });
   const tableMount = el('div');
+  const cropsPager = createPager({ itemLabel: 'crops', onChange: () => loadCrops(false) });
+  // After an add/edit/delete, refresh the crop list used by plot forms too.
+  const afterCropChange = () => { refreshCropsCache(state.scopeFarmId); return loadCrops(false); };
 
   const wrap = el('div', { className: 'panel' },
     el('div', { className: 'filter-bar' },
@@ -567,10 +576,11 @@ async function renderCropsDirectory(panel) {
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        onClick: () => openCropModal(null, loadCrops)
+        onClick: () => openCropModal(null, afterCropChange)
       }, '+ Add crop profile')
     ),
-    tableMount
+    tableMount,
+    cropsPager.footer
   );
   panel.appendChild(wrap);
 
@@ -590,16 +600,16 @@ async function renderCropsDirectory(panel) {
   });
   tableMount.appendChild(tableObj.region);
 
-  async function loadCrops() {
+  async function loadCrops(resetPage = true) {
+    if (resetPage) cropsPager.reset();
     try {
       const res = await apiRequest('/api/admin/crops', {
-        query: { farmId: state.scopeFarmId, search: searchIn.value.trim() }
+        query: { farmId: state.scopeFarmId, search: searchIn.value.trim(), ...cropsPager.query() }
       });
       if (tableObj.region.parentElement !== tableMount) {
         tableMount.replaceChildren(tableObj.region);
       }
       const crops = res.crops || [];
-      state.crops = crops;
       tableObj.setRows(crops.map((c) => el('tr', null,
         el('th', { scope: 'row' },
           el('div', null, c.name || c.id),
@@ -613,22 +623,24 @@ async function renderCropsDirectory(panel) {
         el('td', null,
           el('div', { className: 'cell-actions' },
             createActionMenu([
-              { label: 'Edit', onClick: () => openCropModal(c, loadCrops) },
-              { label: 'Delete', danger: true, onClick: () => deleteCrop(c, loadCrops) }
+              { label: 'Edit', onClick: () => openCropModal(c, afterCropChange) },
+              { label: 'Delete', danger: true, onClick: () => deleteCrop(c, afterCropChange) }
             ])
           )
         )
       )));
+      cropsPager.render(res, crops.length);
     } catch (err) {
+      cropsPager.clear();
       clear(tableMount);
-      tableMount.appendChild(errorBox(`Failed to load crops: ${err.message}`, loadCrops));
+      tableMount.appendChild(errorBox(`Failed to load crops: ${err.message}`, () => loadCrops(false)));
     }
   }
 
   let debounce = null;
   searchIn.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(loadCrops, 280);
+    debounce = setTimeout(() => loadCrops(true), 280);
   });
   await loadCrops();
 }

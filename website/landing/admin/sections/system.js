@@ -5,7 +5,7 @@ import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge, fmtDurationSec,
   statusBadge, buildTabGroup, createSortableTable,
-  openFormModal, closeDialog, showToast, errorBox
+  openFormModal, closeDialog, showToast, errorBox, createPager
 } from '../dom.js';
 import { renderHorizontalBars } from '../charts.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -48,6 +48,7 @@ async function renderOtaTab(panel) {
   const distMount = el('div');
   const releasesMount = el('div');
   const jobsMount = el('div');
+  const jobsPager = createPager({ itemLabel: 'OTA jobs', onChange: () => loadOta() });
 
   let cachedReleases = [];
 
@@ -87,7 +88,8 @@ async function renderOtaTab(panel) {
     el('div', { className: 'panel-head' },
       el('h2', { className: 'panel-title' }, 'OTA rollout jobs')
     ),
-    jobsMount
+    jobsMount,
+    jobsPager.footer
   ));
 
   const releasesTable = createSortableTable({
@@ -125,7 +127,7 @@ async function renderOtaTab(panel) {
     try {
       const [fwRes, jobsRes, devRes] = await Promise.all([
         apiRequest('/api/admin/firmware'),
-        apiRequest('/api/admin/ota-jobs'),
+        apiRequest('/api/admin/ota-jobs', { query: jobsPager.query() }),
         apiRequest('/api/admin/devices', { query: { farmId: state.scopeFarmId, limit: 200 } })
       ]);
 
@@ -186,7 +188,9 @@ async function renderOtaTab(panel) {
           )
         );
       }));
+      jobsPager.render(jobsRes, jobs.length);
     } catch (err) {
+      jobsPager.clear();
       clear(releasesMount);
       clear(jobsMount);
       releasesMount.appendChild(errorBox(`Failed to load OTA telemetry: ${err.message}`, loadOta));
