@@ -24,6 +24,11 @@ const router = Router();
 // soil data. Require a valid credential on every route.
 router.use(standardApiLimiter, authenticate);
 
+// Direct Wi-Fi ingestion lives under /api/telemetry/soil (not /api/soil), so it
+// gets its own router with the same rate limit and authentication.
+export const soilTelemetryRouter = Router();
+soilTelemetryRouter.use(standardApiLimiter, authenticate);
+
 // ===========================================================================
 // 1. INGESTION ENDPOINTS
 // ===========================================================================
@@ -89,7 +94,7 @@ router.post('/scans', (req, res) => {
  * Direct Wi-Fi IoT gateway / sensor node packet ingestion
  * connectionMode: 'WIFI_DIRECT', source: 'WIFI_CLOUD'
  */
-router.post('/telemetry/raw', (req, res) => {
+soilTelemetryRouter.post('/raw', (req, res) => {
   try {
     const rawPacket = req.body;
     if (!rawPacket || (!rawPacket.rawModbus && !rawPacket.measurements && rawPacket.moisture === undefined)) {
