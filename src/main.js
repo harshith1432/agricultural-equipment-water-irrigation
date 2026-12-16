@@ -5,6 +5,7 @@
  */
 import { firestoreService } from './firebase/firestoreService.js';
 import { backendSyncService } from './firebase/backendSyncService.js';
+import { liveValveTelemetryStore } from './services/liveValveTelemetryStore.js';
 import { leafClipDevice } from './hardware/webBluetoothLeafClip.js';
 import { mqttSimulator } from './hardware/mqttTelemetrySimulator.js';
 import { createSidebar } from './components/Sidebar.js';
@@ -1014,8 +1015,27 @@ class AgriSpectraApp {
 
     if (this.farmId || firestoreService.currentFarmId) {
       const activeFarmId = this.farmId || firestoreService.currentFarmId;
+      liveValveTelemetryStore.reset();
       this.unsubscribeFarmEvents = backendSyncService.subscribeFarmEvents(activeFarmId, (eventName, payload) => {
         if (!payload) return;
+        // Feed the live valve telemetry grid, which updates itself in place.
+        liveValveTelemetryStore.ingest(eventName, payload);
+        if (eventName === 'device_telemetry' && payload.plotId) {
+          // Keep plot readings current without a full re-render on every packet.
+          const plotIdx = this.plots.findIndex(p => p.id === payload.plotId);
+          const tel = payload.telemetry || {};
+          if (plotIdx !== -1) {
+            const target = this.plots[plotIdx];
+            const valve = { ...(target.valve || {}) };
+            if (Number.isFinite(Number(tel.flowLph))) valve.flowRateLph = Number(tel.flowLph);
+            if (Number.isFinite(Number(tel.pressureBar))) valve.pressureBar = Number(tel.pressureBar);
+            if (Number.isFinite(Number(tel.batteryV))) valve.batteryV = Number(tel.batteryV);
+            if (Number.isFinite(Number(tel.rssi))) valve.rssi = Number(tel.rssi);
+            valve.deviceOnline = true;
+            this.plots[plotIdx] = { ...target, valve };
+          }
+          return;
+        }
         if (eventName === 'valve_ack' && payload.plotId) {
           const plotIdx = this.plots.findIndex(p => p.id === payload.plotId);
           if (plotIdx !== -1) {
@@ -1050,7 +1070,7 @@ class AgriSpectraApp {
             if (this.currentUser) this.render();
           }
         }
-      });
+      }, (status) => liveValveTelemetryStore.setStreamStatus(status));
     }
   }
 
@@ -1058,6 +1078,7 @@ class AgriSpectraApp {
     if (typeof this.unsubscribeFarmEvents === 'function') {
       this.unsubscribeFarmEvents();
       this.unsubscribeFarmEvents = null;
+      liveValveTelemetryStore.reset();
     }
     if (typeof this.unsubscribePlots === 'function') {
       this.unsubscribePlots();

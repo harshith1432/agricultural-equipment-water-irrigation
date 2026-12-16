@@ -591,6 +591,48 @@ describe('AgriSpectra Persistent WebSocket Valve Control (Tests 1-7)', () => {
     esp.ws.close();
   });
 
+  it('Test 6b: WebSocket TELEMETRY is pushed live to /ws/client for the valve telemetry grid', async () => {
+    const farmId = 'farm_ws_live_grid';
+    const plotId = 'plot-3';
+    const deviceId = 'ESP32_GRID_003';
+    const { token } = await provisionAndPairDevice({ deviceId, farmId, plotId, valveId: 'G3' });
+
+    const clientEvents = [];
+    await new Promise((resolve, reject) => {
+      const cws = new WebSocket(`ws://127.0.0.1:${port}/ws/client?farmId=${farmId}&token=${encodeURIComponent(API_SECRET)}`);
+      openSockets.add(cws);
+      cws.on('message', (d) => {
+        const ev = JSON.parse(d.toString('utf8'));
+        clientEvents.push(ev);
+        if (ev.type === 'CONNECTED') resolve(cws);
+      });
+      cws.on('error', reject);
+    });
+
+    const esp = await connectEsp32Client({ deviceId, token });
+    esp.sendRaw({
+      type: 'TELEMETRY',
+      device_id: deviceId,
+      telemetry: { rssi: -71, batteryV: 12.4, flowLph: 432, pressureBar: 2.05, soilMoisture: 27.5 }
+    });
+
+    let liveEvent = null;
+    for (let i = 0; i < 50 && !liveEvent; i++) {
+      await new Promise(r => setTimeout(r, 20));
+      liveEvent = clientEvents.find(e => e.type === 'device_telemetry' && e.data?.deviceId === deviceId);
+    }
+    assert.ok(liveEvent, 'Client should receive device_telemetry for WS-delivered telemetry');
+    assert.equal(liveEvent.data.farmId, farmId);
+    assert.equal(liveEvent.data.plotId, plotId);
+    assert.equal(liveEvent.data.telemetry.flowLph, 432);
+    assert.equal(liveEvent.data.telemetry.pressureBar, 2.05);
+    assert.equal(liveEvent.data.telemetry.soilMoisture, 27.5);
+    assert.equal(liveEvent.data.telemetry.batteryV, 12.4);
+    assert.equal(liveEvent.data.telemetry.rssi, -71);
+
+    esp.ws.close();
+  });
+
   it('Test 7: HTTP Command Polling & MQTT Artifacts Completely Eliminated', async () => {
     // 1. Legacy HTTP polling & HTTP poll-ACK endpoints return 410 Gone
     const pollRes = await request('GET', '/api/devices/command?deviceId=ESP32_SINGLE_001');

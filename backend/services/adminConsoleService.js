@@ -4244,6 +4244,26 @@ export class AdminConsoleService {
       }, { merge: true });
     }
 
+    // Push the reading to subscribed app clients (/ws/client) so the live valve
+    // telemetry grid updates for WS- and LoRa-delivered telemetry, matching the
+    // REST /api/devices/telemetry route.
+    const liveTelemetry = {};
+    if (telRecord.rssiDbm !== null) liveTelemetry.rssi = telRecord.rssiDbm;
+    const batteryV = numOrNull(payload.batteryV);
+    if (batteryV !== null) liveTelemetry.batteryV = batteryV;
+    if (telRecord.flowLph !== null) liveTelemetry.flowLph = telRecord.flowLph;
+    if (telRecord.pressureBar !== null) liveTelemetry.pressureBar = telRecord.pressureBar;
+    if (telRecord.soilMoisture !== null) liveTelemetry.soilMoisture = telRecord.soilMoisture;
+    if (telRecord.ambientTempC !== null) liveTelemetry.ambientTempC = telRecord.ambientTempC;
+    deviceWsManager.broadcastClientEvent('device_telemetry', {
+      deviceId: device_id,
+      farmId: resolvedFarmId,
+      plotId: resolvedPlotId,
+      hardwareState: telRecord.hardwareState,
+      telemetry: liveTelemetry,
+      ts: nowIso
+    });
+
     await this.evaluateTelemetrySafety({
       deviceId: device_id,
       device: { farmId: resolvedFarmId, plotId: resolvedPlotId, gateId: device?.gateId || device?.valveId },
