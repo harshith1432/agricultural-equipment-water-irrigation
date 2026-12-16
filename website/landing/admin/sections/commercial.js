@@ -1,10 +1,11 @@
 /**
  * Section 8: Commercial, Quotas & Support Tickets
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtDate, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable,
+  statusBadge, buildTabGroup,
   openFormModal, closeDialog, openDrawer, showToast, errorBox, emptyBox, renderPaginationBar, createPager
 } from '../dom.js';
 import { state, refreshFarmsCache } from '../state.js';
@@ -85,7 +86,16 @@ async function renderSubscriptionsTab(panel) {
 
   let cachedPlans = [];
 
-  const plansTable = createSortableTable({
+  const plansTable = createBulkTable({
+    bulk: {
+      resource: 'plans',
+      noun: ['plan', 'plans'],
+      keyOf: (p) => ({ id: p.id }),
+      labelOf: (p) => `${p.name || p.id} (${p.id})`,
+      editFields: [{ key: 'status', label: 'Status', options: [['active', 'active'], ['archived', 'archived']] }],
+      deleteNote: 'Farms already on a deleted plan keep their subscription record.',
+      onDone: () => loadAll()
+    },
     caption: 'Subscription plan catalog',
     columns: [
       { label: 'Plan', type: 'text' },
@@ -101,7 +111,15 @@ async function renderSubscriptionsTab(panel) {
   });
   plansMount.appendChild(plansTable.region);
 
-  const subsTable = createSortableTable({
+  const subsTable = createBulkTable({
+    bulk: {
+      resource: 'subscriptions',
+      noun: ['subscription', 'subscriptions'],
+      keyOf: (s) => ({ id: s.farmId || s.id }),
+      labelOf: (s) => `${s.farmName || s.farmId} (${s.planName || s.planId || 'no plan'})`,
+      editFields: [{ key: 'status', label: 'Status', options: [['active', 'active'], ['trialing', 'trialing'], ['past_due', 'past_due'], ['canceled', 'canceled']] }],
+      onDone: () => loadAll()
+    },
     caption: 'Tenant farm subscriptions',
     columns: [
       { label: 'Farm', type: 'text' },
@@ -147,7 +165,7 @@ async function renderSubscriptionsTab(panel) {
         el('td', null,
           el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openPlanModal(p, loadAll) }, 'Edit')
         )
-      )));
+      )), cachedPlans);
 
       subsTable.setRows(subs.map((s) => el('tr', null,
         el('th', { scope: 'row' },
@@ -165,7 +183,7 @@ async function renderSubscriptionsTab(panel) {
         el('td', null,
           el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openAssignSubscriptionModal(cachedPlans, s, loadAll) }, 'Manage')
         )
-      )));
+      )), subs);
       subsPager.render(sRes, subs.length);
     } catch (err) {
       subsPager.clear();
@@ -476,7 +494,18 @@ async function renderTicketsTab(panel) {
     footerMount
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'tickets',
+      noun: ['ticket', 'tickets'],
+      keyOf: (t) => ({ id: t.id }),
+      labelOf: (t) => `${t.subject || t.id} (${t.id})`,
+      editFields: [
+        { key: 'status', label: 'Status', options: ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'].map(s => [s, s]) },
+        { key: 'priority', label: 'Priority', options: ['P1', 'P2', 'P3', 'low', 'medium', 'high', 'critical'].map(p => [p, p]) }
+      ],
+      onDone: () => loadTickets(false)
+    },
     caption: 'Customer support and field hardware tickets',
     columns: [
       { label: 'Subject', type: 'text' },
@@ -532,7 +561,7 @@ async function renderTicketsTab(panel) {
         el('td', null,
           el('button', { type: 'button', className: 'btn btn-outline btn-xs', onClick: () => openTicketTriageDrawer(t, () => loadTickets(false)) }, 'Triage')
         )
-      )));
+      )), list);
 
       const total = res.total ?? list.length;
       renderPaginationBar(footerMount, {

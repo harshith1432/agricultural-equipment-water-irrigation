@@ -1,10 +1,11 @@
 /**
  * Section 5: Irrigation & Water Ledger
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest, downloadCsv, triggerJsonDownload } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtDate, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
+  statusBadge, buildTabGroup, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox, emptyBox, renderPaginationBar, createPager, skeletonCards
 } from '../dom.js';
 import { renderHorizontalBars, renderOverviewTimeSeries } from '../charts.js';
@@ -256,7 +257,15 @@ async function renderSchedulesTab(panel) {
     schedulesPager.footer
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'schedules',
+      noun: ['schedule', 'schedules'],
+      keyOf: (s) => ({ id: s.id }),
+      labelOf: (s) => `${s.name || s.id} (${s.id})`,
+      editFields: [{ key: 'enabled', label: 'Status', options: [[true, 'Enabled'], [false, 'Disabled']] }],
+      onDone: () => loadSchedules()
+    },
     caption: 'Automated irrigation schedules',
     columns: [
       { label: 'Schedule name', type: 'text' },
@@ -311,7 +320,7 @@ async function renderSchedulesTab(panel) {
             ])
           )
         )
-      )));
+      )), list);
       schedulesPager.render(res, list.length);
     } catch (err) {
       schedulesPager.clear();
@@ -518,7 +527,14 @@ async function renderLedgerTab(panel) {
     footerMount
   ));
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'irrigation_logs',
+      noun: ['ledger entry', 'ledger entries'],
+      keyOf: (l) => ({ id: l.id, farmId: l.farmId || undefined }),
+      deleteNote: 'Deleted entries no longer count toward water accounting totals.',
+      onDone: () => loadLogs(false)
+    },
     caption: 'Water delivery ledger entries',
     columns: [
       { label: 'Action', type: 'text' },
@@ -610,7 +626,7 @@ async function renderLedgerTab(panel) {
           el('div', { className: 'mono-meta' }, `${l.source || '—'}${l.reason ? ` · ${l.reason}` : ''}`)
         ),
         el('td', { className: 'mono', dataset: { value: String(l.timestamp ? new Date(l.timestamp).getTime() : 0) } }, fmtDate(l.timestamp))
-      )));
+      )), items);
 
       const total = res.total ?? items.length;
       renderPaginationBar(footerMount, {

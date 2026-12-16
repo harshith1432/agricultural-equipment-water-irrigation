@@ -1,10 +1,11 @@
 /**
  * Section 3: Farms, Plots & Crop Catalog
  */
+import { createBulkTable } from '../bulkActions.js';
 import { apiRequest } from '../api.js';
 import {
   el, clear, fmtInt, fmtNum, fmtLiters, fmtRelativeAge,
-  statusBadge, buildTabGroup, createSortableTable, createActionMenu,
+  statusBadge, buildTabGroup, createActionMenu,
   openFormModal, closeDialog, showToast, errorBox, createPager
 } from '../dom.js';
 import { state, refreshFarmsCache, refreshCropsCache } from '../state.js';
@@ -66,7 +67,16 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
   );
   panel.appendChild(wrap);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'farms',
+      noun: ['farm', 'farms'],
+      keyOf: (f) => ({ id: f.id }),
+      labelOf: (f) => `${f.name || f.id} (${f.id})`,
+      editFields: [{ key: 'status', label: 'Status', options: [['active', 'active'], ['suspended', 'suspended'], ['archived', 'archived']] }],
+      deleteNote: 'Farms with assigned ESP32 devices are skipped; unassign their devices first.',
+      onDone: () => { onFarmsChanged?.(); return loadFarms(lastQuery, false); }
+    },
     caption: 'Provisioned farm tenants',
     columns: [
       { label: 'Farm', type: 'text' },
@@ -138,7 +148,7 @@ async function renderFarmsDirectory(panel, switchTab, onFarmsChanged) {
             ])
           )
         )
-      )));
+      )), farms);
 
       clear(footerMount);
       const pageSizeSelect = el('select', { 'aria-label': 'Farms per page', style: 'width:auto;min-inline-size:64px;' },
@@ -328,7 +338,19 @@ async function renderPlotsDirectory(panel) {
   );
   panel.appendChild(wrap);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'plots',
+      noun: ['plot', 'plots'],
+      keyOf: (p) => ({ id: p.id, farmId: p.farmId }),
+      labelOf: (p) => `${p.name || p.id} (${p.farmId} / ${p.id})`,
+      editFields: [
+        { key: 'crop', label: 'Crop', text: true },
+        { key: 'stage', label: 'Growth stage', text: true }
+      ],
+      deleteNote: 'ESP32 devices bound to these plots are unassigned.',
+      onDone: () => loadPlots(false)
+    },
     caption: 'Irrigation plots and agronomic zones',
     columns: [
       { label: 'Plot / zone', type: 'text' },
@@ -386,7 +408,7 @@ async function renderPlotsDirectory(panel) {
             )
           )
         );
-      }));
+      }), plots);
       plotsPager.render(res, plots.length);
     } catch (err) {
       plotsPager.clear();
@@ -584,7 +606,18 @@ async function renderCropsDirectory(panel) {
   );
   panel.appendChild(wrap);
 
-  const tableObj = createSortableTable({
+  const tableObj = createBulkTable({
+    bulk: {
+      resource: 'crops',
+      noun: ['crop profile', 'crop profiles'],
+      keyOf: (c) => ({ id: c.id, farmId: c.farmId || undefined }),
+      labelOf: (c) => `${c.name || c.id} (${c.id})`,
+      editFields: [
+        { key: 'category', label: 'Category', text: true },
+        { key: 'notes', label: 'Notes', text: true }
+      ],
+      onDone: () => afterCropChange()
+    },
     caption: 'Agronomic crop catalog profiles',
     columns: [
       { label: 'Crop', type: 'text' },
@@ -628,7 +661,7 @@ async function renderCropsDirectory(panel) {
             ])
           )
         )
-      )));
+      )), crops);
       cropsPager.render(res, crops.length);
     } catch (err) {
       cropsPager.clear();

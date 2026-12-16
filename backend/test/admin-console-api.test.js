@@ -1294,6 +1294,96 @@ describe('Super Admin Portal HTTP API Integration Suite', () => {
   });
 
   // -------------------------------------------------------------------------
+  // 8b. BULK TABLE ACTIONS (multi-select edit / delete)
+  // -------------------------------------------------------------------------
+
+  it('POST /api/admin/bulk edits and deletes selected rows and reports per-row failures', async () => {
+    const bulkIds = [`bulk_farm_a_${ts}`, `bulk_farm_b_${ts}`];
+    for (const id of bulkIds) {
+      const created = await request('POST', '/api/admin/farms', { id, name: `Bulk ${id}`, region: 'Bulk Valley' });
+      assert.equal(created.status, 201);
+      trackCleanup(`farms/${id}`);
+    }
+
+    const edit = await request('POST', '/api/admin/bulk', {
+      resource: 'farms',
+      action: 'update',
+      items: bulkIds.map(id => ({ id })),
+      patch: { status: 'archived', name: 'ignored: not a bulk-editable field' }
+    });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.body.allSucceeded, true);
+    assert.deepEqual(edit.body.succeeded, bulkIds);
+    for (const id of bulkIds) {
+      const doc = await firestoreClient.getDoc(`farms/${id}`);
+      assert.equal(doc.status, 'archived');
+      assert.equal(doc.name, `Bulk ${id}`, 'fields outside the bulk whitelist must not change');
+    }
+
+    const badValue = await request('POST', '/api/admin/bulk', {
+      resource: 'farms', action: 'update', items: [{ id: bulkIds[0] }], patch: { status: 'deleted' }
+    });
+    assert.equal(badValue.status, 400);
+
+    const traversal = await request('POST', '/api/admin/bulk', {
+      resource: 'peripherals', action: 'delete', items: [{ id: '../farms/' + bulkIds[0] }]
+    });
+    assert.equal(traversal.status, 400, 'ids containing path separators must be rejected');
+
+    const unknown = await request('POST', '/api/admin/bulk', { resource: 'audit_logs', action: 'delete', items: [{ id: 'x' }] });
+    assert.equal(unknown.status, 400, 'audit logs are not bulk-deletable');
+
+    const noEdit = await request('POST', '/api/admin/bulk', {
+      resource: 'ota_jobs', action: 'update', items: [{ id: 'x' }], patch: { status: 'x' }
+    });
+    assert.equal(noEdit.status, 400);
+
+    const unauth = await request('POST', '/api/admin/bulk', { resource: 'farms', action: 'delete', items: [{ id: bulkIds[0] }] }, {});
+    assert.equal(unauth.status, 401);
+
+    const missingId = `bulk_missing_${ts}`;
+    const del = await request('POST', '/api/admin/bulk', {
+      resource: 'farms',
+      action: 'delete',
+      items: [...bulkIds, missingId].map(id => ({ id }))
+    });
+    assert.equal(del.status, 200);
+    assert.equal(del.body.allSucceeded, false);
+    assert.deepEqual(del.body.succeeded, bulkIds);
+    assert.equal(del.body.failed.length, 1);
+    assert.equal(del.body.failed[0].id, missingId);
+    assert.equal(del.body.failed[0].status, 404);
+    for (const id of bulkIds) {
+      assert.equal(await firestoreClient.getDoc(`farms/${id}`), null);
+    }
+
+    const ticketIds = [];
+    for (const n of [1, 2]) {
+      const t = await request('POST', '/api/admin/tickets', { subject: `Bulk ticket ${n} ${ts}`, priority: 'P3' });
+      assert.equal(t.status, 201);
+      const tid = t.body.ticket?.id || t.body.data?.id;
+      assert.ok(tid);
+      ticketIds.push(tid);
+      trackCleanup(`support_tickets/${tid}`);
+    }
+    const tEdit = await request('POST', '/api/admin/bulk', {
+      resource: 'tickets', action: 'update', items: ticketIds.map(id => ({ id })), patch: { status: 'closed', priority: 'P1' }
+    });
+    assert.equal(tEdit.status, 200);
+    assert.equal(tEdit.body.allSucceeded, true);
+    const tDoc = await firestoreClient.getDoc(`support_tickets/${ticketIds[0]}`);
+    assert.equal(tDoc.status, 'closed');
+    assert.equal(tDoc.priority, 'p1');
+
+    const tDel = await request('POST', '/api/admin/bulk', {
+      resource: 'tickets', action: 'delete', items: ticketIds.map(id => ({ id }))
+    });
+    assert.equal(tDel.status, 200);
+    assert.deepEqual(tDel.body.succeeded, ticketIds);
+    assert.equal(await firestoreClient.getDoc(`support_tickets/${ticketIds[1]}`), null);
+  });
+
+  // -------------------------------------------------------------------------
   // 9. PLOT & FARM CLEANUP VIA HTTP DELETE
   // -------------------------------------------------------------------------
 
