@@ -18,6 +18,7 @@ import {
 } from '../../hardware/irrigationControllerAdapter.js';
 import { firestoreService } from '../../firebase/firestoreService.js';
 import { backendSyncService } from '../../firebase/backendSyncService.js';
+import { createLiveValveTelemetryGrid } from '../LiveValveTelemetryGrid.js';
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -52,6 +53,10 @@ export function createIrrigationManagementView({
   // Keep an internal mutable list of plots that stays synchronized when parent
   // updates arrive via container.updatePlots() or local add/delete actions.
   let activePlots = Array.isArray(plots) ? [...plots] : [];
+
+  // Live six-zone valve telemetry grid. Created once and re-mounted after each
+  // render so it keeps updating in place from the WebSocket bridge.
+  const liveTelemetryGrid = createLiveValveTelemetryGrid({ plots: activePlots });
 
   // Real, backend/Firestore-persisted irrigation schedules for the active farm
   // (replaces the old irrigationControllerAdapter-only stub, which never
@@ -214,6 +219,9 @@ export function createIrrigationManagementView({
           </div>
         </div>
       ` : ''}
+
+      <!-- 1b. Live Valve Telemetry Grid (mounted after render) -->
+      <div id="live-valve-telemetry-slot"></div>
 
       <!-- 2. Manual Timer Duration Selector (Required for automated tests) -->
       <div class="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-emerald-900/5 dark:border-slate-800 space-y-2">
@@ -454,6 +462,12 @@ export function createIrrigationManagementView({
       <!-- Add Schedule Modal Container -->
       <div id="add-schedule-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"></div>
     `;
+
+    const gridSlot = container.querySelector('#live-valve-telemetry-slot');
+    if (gridSlot) {
+      liveTelemetryGrid.updatePlots(activePlots);
+      gridSlot.appendChild(liveTelemetryGrid);
+    }
 
     attachEvents(scrollParent, prevScroll);
     } catch (err) {
@@ -1122,6 +1136,7 @@ export function createIrrigationManagementView({
   container.updatePlots = function(nextPlots = []) {
     activePlots = Array.isArray(nextPlots) ? [...nextPlots] : [];
     irrigationControllerAdapter.reconcileValvesFromPlots(activePlots);
+    liveTelemetryGrid.updatePlots(activePlots);
 
     const addValveModalOpen = !container.querySelector('#add-valve-modal')?.classList.contains('hidden');
     const editValveModalOpen = !container.querySelector('#edit-valve-modal')?.classList.contains('hidden');
@@ -1129,6 +1144,10 @@ export function createIrrigationManagementView({
     if (!addValveModalOpen && !editValveModalOpen && !addScheduleModalOpen) {
       render();
     }
+  };
+
+  container.destroy = function() {
+    liveTelemetryGrid.destroy();
   };
 
   render();

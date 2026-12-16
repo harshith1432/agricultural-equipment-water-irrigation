@@ -324,8 +324,10 @@ export class BackendSyncService {
   /**
    * Subscribe to real-time valve_ack and device_event updates over WebSocket
    * (/ws/client) with exponential backoff + jitter, plus SSE fallback.
+   * Optional onStatus(status) reports 'connecting' | 'live' | 'reconnecting' |
+   * 'unavailable' so the UI can show whether the live feed is up.
    */
-  subscribeFarmEvents(farmId, onEvent) {
+  subscribeFarmEvents(farmId, onEvent, onStatus = null) {
     if (!farmId || typeof onEvent !== 'function' || typeof window === 'undefined') {
       return () => {};
     }
@@ -335,14 +337,26 @@ export class BackendSyncService {
     let es = null;
     let retryTimer = null;
     let attempt = 0;
+    const reportStatus = (status) => {
+      if (closed || typeof onStatus !== 'function') return;
+      try { onStatus(status); } catch {}
+    };
 
     const connectWs = async () => {
-      if (closed || typeof WebSocket === 'undefined') return;
+      if (closed) return;
+      if (typeof WebSocket === 'undefined') {
+        reportStatus('unavailable');
+        return;
+      }
+      reportStatus(attempt === 0 ? 'connecting' : 'reconnecting');
       const headers = await this._buildAuthHeaders({ includeContentType: false });
       const token = headers.Authorization?.startsWith('Bearer ')
         ? headers.Authorization.slice(7)
         : (headers['X-Enterprise-Secret'] || '');
-      if (!token) return;
+      if (!token) {
+        reportStatus('unavailable');
+        return;
+      }
 
       const wsOrigin = this.backendUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
       const wsUrl = `${wsOrigin}/ws/client?farmId=${encodeURIComponent(farmId)}&token=${encodeURIComponent(token)}`;
@@ -356,6 +370,7 @@ export class BackendSyncService {
 
       ws.onopen = () => {
         attempt = 0;
+        reportStatus('live');
       };
 
       ws.onmessage = (ev) => {
@@ -379,6 +394,7 @@ export class BackendSyncService {
 
     const scheduleReconnect = () => {
       if (closed || retryTimer) return;
+      reportStatus('reconnecting');
       const base = Math.min(30000, 1000 * Math.pow(2, Math.min(attempt, 5)));
       const jitter = Math.floor(Math.random() * 500);
       attempt += 1;
