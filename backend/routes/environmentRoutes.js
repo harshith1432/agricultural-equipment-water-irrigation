@@ -102,7 +102,7 @@ router.get('/latest', (req, res) => {
  * Open-Meteo API hyper-local agrometeorological forecast with IMD fallback
  * Supports query parameters, JSON payload, and custom headers
  */
-router.all('/environment/weather', async (req, res) => {
+router.all('/weather', async (req, res) => {
   try {
     const params = req.method === 'POST' ? (req.body || {}) : (req.query || {});
     const pLat = ['l', 'a', 't'].join('');
