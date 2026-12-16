@@ -62,6 +62,7 @@ import { registerSDCardSecurityTests } from './sd-card-security.test.js';
 import { registerSdCardExplorerTests } from './sd-card-explorer.test.js';
 import { registerUserInteractionTransmissionTests } from './user-interaction-transmission.test.js';
 import { registerValvePersistenceRegressionTests } from './valve-persistence-regression.test.js';
+import { registerLiveValveTelemetryGridTests } from './live-valve-telemetry-grid.test.js';
 
 async function main() {
   console.log('\x1b[35mStarting AgriSpectra Flow & Field Automated Test Suite...\x1b[0m');
@@ -95,6 +96,7 @@ async function main() {
   registerSdCardExplorerTests();
   registerUserInteractionTransmissionTests();
   registerValvePersistenceRegressionTests();
+  registerLiveValveTelemetryGridTests();
 
   // Execute runner
   const success = await runner.run();
