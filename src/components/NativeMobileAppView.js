@@ -24,6 +24,23 @@ import { createSettingsView } from './SettingsView.js';
 import { createSettingsDeviceManagerView } from './dashboards/SettingsDeviceManagerView.js';
 import { onLocaleChange } from '../utils/i18n.js';
 import { icon } from '../utils/icons.js';
+import { remoteConfig } from '../remote-config/index.js';
+import {
+  createDynamicPage,
+  createAnnouncementList,
+  showPopupAnnouncements,
+  createUpdatePrompt
+} from '../remote-config/RemoteContentViews.js';
+
+// Feature flag behind each tab, for remote gating and usage statistics.
+const TAB_FEATURES = {
+  irrigation: 'irrigation_control',
+  spectroscopy: 'spectroscopy',
+  soil: 'soil_analysis',
+  environment: 'environment_monitor',
+  synergy: 'ai_advice',
+  usage: 'usage_analytics'
+};
 
 export function createNativeMobileAppView({
   plots = [],
@@ -66,6 +83,17 @@ export function createNativeMobileAppView({
     try { return localStorage.getItem('agrispectra_mobile_tab'); } catch (e) { return null; }
   })();
   let activeTab = TAB_ALIASES[initialTab] || TAB_ALIASES[savedTab] || savedTab || initialTab || 'spectroscopy';
+  // Remote navigation decides which tabs exist; fall back to Home when the
+  // saved tab has been switched off remotely.
+  function visibleTabIds() {
+    return remoteConfig.getTabs().map(t => t.id);
+  }
+  function ensureVisibleTab(tab) {
+    const ids = visibleTabIds();
+    if (ids.includes(tab)) return tab;
+    return ids.includes('dashboard') ? 'dashboard' : ids[0];
+  }
+  activeTab = ensureVisibleTab(activeTab);
   let currentPlotId = selectedPlotId || "plot-1";
   // A real farmer with zero plots/valves yet sees a genuine empty state -
   // never fabricated demo zones (this used to fall back to Carlos's
@@ -89,7 +117,7 @@ export function createNativeMobileAppView({
     onOpenCalibration,
     onOpenCropZoneManager,
     onNavigate: (targetView) => {
-      activeTab = TAB_ALIASES[targetView] || targetView;
+      activeTab = ensureVisibleTab(TAB_ALIASES[targetView] || targetView);
       try { localStorage.setItem('agrispectra_mobile_tab', activeTab); } catch (e) {}
       if (typeof onTabChange === 'function') onTabChange(activeTab);
       renderActiveScreen({ resetScroll: false });
@@ -102,6 +130,11 @@ export function createNativeMobileAppView({
   });
   header.classList.add('flex-shrink-0');
   container.appendChild(header);
+
+  // Remotely managed top banners + optional-update notice.
+  const topBannerSlot = document.createElement('div');
+  topBannerSlot.className = 'remote-top-banners relative z-20 w-full max-w-lg mx-auto px-3.5 pt-2 space-y-2 flex-shrink-0 empty:hidden empty:p-0';
+  container.appendChild(topBannerSlot);
 
   // 3. Main scrollable body container
   const scrollBody = document.createElement('main');
@@ -175,12 +208,13 @@ export function createNativeMobileAppView({
   // 4. Create Floating Bottom Navigation Bar (6 Tabs)
   const bottomNav = createBottomNavBar({
     activeTab: activeTab,
+    tabs: remoteConfig.getTabs(),
     badges: {
       synergy: pendingSynergyCount,
       ai: pendingSynergyCount
     },
     onTabChange: (targetTab) => {
-      activeTab = TAB_ALIASES[targetTab] || targetTab;
+      activeTab = ensureVisibleTab(TAB_ALIASES[targetTab] || targetTab);
       try { localStorage.setItem('agrispectra_mobile_tab', activeTab); } catch (e) {}
       if (typeof onTabChange === 'function') onTabChange(activeTab);
       renderActiveScreen({ resetScroll: false });
@@ -237,8 +271,19 @@ export function createNativeMobileAppView({
     return card;
   }
 
+  function navigateTo(tabId) {
+    activeTab = ensureVisibleTab(TAB_ALIASES[tabId] || tabId);
+    try { localStorage.setItem('agrispectra_mobile_tab', activeTab); } catch (e) {}
+    if (typeof onTabChange === 'function') onTabChange(activeTab);
+    renderActiveScreen({ resetScroll: true });
+  }
+
   function createScreenForTab(tabKey) {
     const plot = getSelectedPlot();
+
+    if (typeof tabKey === 'string' && tabKey.startsWith('page:')) {
+      return createDynamicPage(remoteConfig.getPage(tabKey.slice(5)), { onNavigate: navigateTo });
+    }
 
     switch (tabKey) {
       case 'dashboard':
@@ -348,6 +393,8 @@ export function createNativeMobileAppView({
     }
 
     bottomNav.setActiveTab(normalizedTab);
+    if (TAB_FEATURES[normalizedTab]) remoteConfig.trackUsage(TAB_FEATURES[normalizedTab]);
+    else if (normalizedTab.startsWith('page:')) remoteConfig.trackUsage('dynamic_pages');
 
     let screen = screenCache[normalizedTab];
     if (!screen) {
@@ -542,8 +589,59 @@ export function createNativeMobileAppView({
     }
   });
 
+  // ---------------------------------------------------------------------
+  // Remote configuration: banners, popups, update prompts, and live
+  // re-layout when a new configuration arrives (no restart needed).
+  // ---------------------------------------------------------------------
+  let updateGateEl = null;
+  function renderRemoteChrome() {
+    topBannerSlot.replaceChildren();
+    const update = remoteConfig.getUpdateRequirement();
+    if (updateGateEl) {
+      updateGateEl.remove();
+      updateGateEl = null;
+    }
+    if (update?.required) {
+      updateGateEl = createUpdatePrompt(update);
+      if (updateGateEl) container.appendChild(updateGateEl);
+    } else if (update?.available) {
+      const bar = createUpdatePrompt(update);
+      if (bar) topBannerSlot.appendChild(bar);
+    }
+    const banners = createAnnouncementList(remoteConfig.getAnnouncements('top_banner'), { onNavigate: navigateTo });
+    if (banners) topBannerSlot.appendChild(banners);
+  }
+
+  function showRemotePopups() {
+    // Never interrupt an in-progress task: popups wait until the app is idle
+    // on screen, and only one shows at a time.
+    setTimeout(() => {
+      if (!container.parentNode) return;
+      showPopupAnnouncements(remoteConfig.getAnnouncements('popup'), { onNavigate: navigateTo });
+    }, 2500);
+  }
+
+  const unsubRemoteConfig = remoteConfig.onChange(() => {
+    bottomNav.setTabs(remoteConfig.getTabs());
+    const nextTab = ensureVisibleTab(TAB_ALIASES[activeTab] || activeTab);
+    const savedScroll = scrollBody.scrollTop;
+    Object.keys(screenCache).forEach(k => invalidateCachedScreen(k));
+    activeTab = nextTab;
+    renderActiveScreen({ resetScroll: false });
+    scrollBody.scrollTop = savedScroll;
+    renderRemoteChrome();
+    showRemotePopups();
+  });
+
+  container.destroyRemoteConfig = () => {
+    try { unsubRemoteConfig(); } catch (e) {}
+    try { header.destroyRemoteConfig?.(); } catch (e) {}
+  };
+
   // Initial render
+  renderRemoteChrome();
   renderActiveScreen({ resetScroll: true });
+  showRemotePopups();
 
   return container;
 }

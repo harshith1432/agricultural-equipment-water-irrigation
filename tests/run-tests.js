@@ -64,6 +64,7 @@ import { registerUserInteractionTransmissionTests } from './user-interaction-tra
 import { registerValvePersistenceRegressionTests } from './valve-persistence-regression.test.js';
 import { registerLiveValveTelemetryGridTests } from './live-valve-telemetry-grid.test.js';
 import { registerBleIosTests } from './ble-ios.test.js';
+import { registerRemoteConfigTests } from './remote-config.test.js';
 
 async function main() {
   console.log('\x1b[35mStarting AgriSpectra Flow & Field Automated Test Suite...\x1b[0m');
@@ -99,6 +100,7 @@ async function main() {
   registerValvePersistenceRegressionTests();
   registerLiveValveTelemetryGridTests();
   registerBleIosTests();
+  registerRemoteConfigTests();
 
   // Execute runner
   const success = await runner.run();

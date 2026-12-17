@@ -21,11 +21,39 @@ export const MOBILE_TABS = [
   { id: 'settings', alias: 'settings', icon: 'settings', labelKey: 'nav_settings', defaultLabel: 'Settings' }
 ];
 
+// Screens that exist in the app but are not in the default bar; remote
+// config can add them to the navigation without an app update.
+const EXTRA_TABS = {
+  usage: { id: 'usage', alias: 'usage', icon: 'barChart', labelKey: 'nav_usage', defaultLabel: 'Usage' }
+};
+
+/**
+ * Turn remote navigation entries ({ id, label, icon }) into tab
+ * descriptors. Unknown ids are skipped; "page:<id>" entries become tabs
+ * for server-defined pages.
+ */
+export function buildTabsFromConfig(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return MOBILE_TABS;
+  const out = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== 'string') continue;
+    const base = MOBILE_TABS.find(t => t.id === entry.id) || EXTRA_TABS[entry.id] || null;
+    if (base) {
+      out.push({ ...base, icon: entry.icon || base.icon, remoteLabel: entry.label || '' });
+    } else if (entry.id.startsWith('page:')) {
+      out.push({ id: entry.id, alias: entry.id, icon: entry.icon || 'fileText', labelKey: '', defaultLabel: entry.label || 'Page', remoteLabel: entry.label || '' });
+    }
+  }
+  return out.length >= 2 ? out : MOBILE_TABS;
+}
+
 export function createBottomNavBar({
   activeTab = 'dashboard',
   onTabChange,
-  badges = {} // e.g. { synergy: 2, irrigation: 1 }
+  badges = {}, // e.g. { synergy: 2, irrigation: 1 }
+  tabs = null // remote navigation entries; null = built-in tabs
 }) {
+  let currentTabs = buildTabsFromConfig(tabs);
   const container = document.createElement('nav');
   // pb-[env(safe-area-inset-bottom)]: keeps the nav bar clear of the iPhone
   // home-indicator gesture strip on edge-to-edge iOS builds. Resolves to 0
@@ -48,12 +76,14 @@ export function createBottomNavBar({
   }
 
   function getLabel(tab) {
+    if (tab.remoteLabel) return tab.remoteLabel;
     try {
       const loc = getLocale();
       // On mobile viewports in English, use concise 1-word tab names to eliminate awkward ellipsis truncation
       if (loc === 'en' && tab.defaultLabel) {
         return tab.defaultLabel;
       }
+      if (!tab.labelKey) return tab.defaultLabel;
       const translated = t(tab.labelKey);
       if (translated && !translated.startsWith('nav_')) return translated;
     } catch (e) {}
@@ -63,7 +93,7 @@ export function createBottomNavBar({
   function render() {
     container.innerHTML = `
       <div class="pointer-events-auto max-w-lg w-full mx-auto bg-white/95 dark:bg-[#07190F]/95 backdrop-blur-2xl border border-emerald-900/10 dark:border-emerald-800/40 rounded-3xl shadow-[0_12px_36px_rgba(7,22,12,0.22)] px-1 sm:px-1.5 py-1 flex items-center justify-between gap-0.5 sm:gap-1">
-        ${MOBILE_TABS.map(tab => {
+        ${currentTabs.map(tab => {
           const isActive = currentTab === tab.id || 
             (tab.id === 'dashboard' && (currentTab === 'overview' || currentTab === 'dashboard')) || 
             (tab.id === 'synergy' && (currentTab === 'ai' || currentTab === 'synergy')) ||
@@ -145,6 +175,11 @@ export function createBottomNavBar({
       currentBadges[tabId] = count;
       render();
     },
-    getActiveTab: () => currentTab
+    getActiveTab: () => currentTab,
+    setTabs: (entries) => {
+      currentTabs = buildTabsFromConfig(entries);
+      render();
+    },
+    getTabIds: () => currentTabs.map(t => t.id)
   };
 }
