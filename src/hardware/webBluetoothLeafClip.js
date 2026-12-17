@@ -17,6 +17,7 @@ import { generateSpectralSignature, processSpectralVector, WAVELENGTHS, convertA
 import { PacketChunkAccumulator, PACKET_TYPES, SdChunkReassembler, computeCrc32 } from './packetChunkAccumulator.js';
 import { sanitizeText } from '../utils/sanitizer.js';
 import { ensureBleInitialized } from './bleInitializer.js';
+import { isIosPlatform, isIosDeviceId, looksLikeSpectroscope } from './blePlatform.js';
 
 /**
  * Parse the real CSV/JSON scan file content written by the firmware's
@@ -712,6 +713,65 @@ export class LeafClipBluetoothDevice {
   }
 
   /**
+   * Initialise the native BLE plugin before a scan/connect.
+   * Android keeps the existing re-initialise-every-time behaviour (it clears
+   * stale GATT contexts there). On iOS initialize() creates a new
+   * CBCentralManager, and a peripheral scanned by the previous manager can no
+   * longer be connected (CoreBluetooth just lets the connect time out), so iOS
+   * initialises exactly once per app session.
+   */
+  async _initNativeBle(BleClient) {
+    if (isIosPlatform()) {
+      await ensureBleInitialized();
+      return;
+    }
+    await BleClient.initialize({ androidNeverForLocation: true });
+    try { await ensureBleInitialized(); } catch (_) {}
+  }
+
+  /**
+   * On iOS, turn whatever id the UI handed us into a CoreBluetooth peripheral
+   * id the plugin can connect to:
+   *  - a UUID remembered from an earlier session is registered with
+   *    getDevices() (the plugin forgets peripherals between launches);
+   *  - a MAC-style id (02:80:E1:00:00:AA preset, or one saved on Android) is
+   *    meaningless on iPhone, so scan for the spectroscope and use its UUID.
+   */
+  async _resolveIosDeviceId(BleClient, deviceId) {
+    if (isIosDeviceId(deviceId)) {
+      try { await BleClient.getDevices([deviceId]); } catch (_) {}
+      return deviceId;
+    }
+    console.log(`[BLE] iOS cannot connect by MAC (${deviceId}); scanning for the spectroscope instead`);
+    return this._scanForSpectroscopeId(BleClient);
+  }
+
+  async _scanForSpectroscopeId(BleClient, timeoutMs = 8000) {
+    let foundId = null;
+    let finish;
+    const done = new Promise((resolve) => { finish = resolve; });
+    const timer = setTimeout(() => finish(), timeoutMs);
+    try {
+      await BleClient.requestLEScan({ allowDuplicates: false }, (result) => {
+        if (foundId || !result) return;
+        const dev = result.device || result;
+        if (looksLikeSpectroscope({ name: dev.name, localName: result.localName, uuids: result.uuids })) {
+          foundId = dev.deviceId;
+          finish();
+        }
+      });
+      await done;
+    } finally {
+      clearTimeout(timer);
+      try { await BleClient.stopLEScan(); } catch (_) {}
+    }
+    if (!foundId) {
+      throw new Error('Spectroscope not found nearby. Power it on (it advertises as "AgriSpectra_475"), keep it close to the iPhone and tap Re-scan.');
+    }
+    return foundId;
+  }
+
+  /**
    * Connect to physical hardware via Capacitor BLE or Web Bluetooth API.
    * If deviceId is provided (on native), connects directly to that device.
    * On Web Bluetooth, triggers native browser device picker (with acceptAllDevices: true).
@@ -739,8 +799,7 @@ export class LeafClipBluetoothDevice {
         try { await BleClient.stopLEScan(); } catch (_) {}
         // Fix #1: Add BleClient.initialize() call before every scan/connect
         const { BleClient: NativeBle } = await import('@capacitor-community/bluetooth-le');
-        await NativeBle.initialize({ androidNeverForLocation: true });
-        await ensureBleInitialized();
+        await this._initNativeBle(NativeBle);
         this.connectionStatus = 'PAIRING';
         this.emit('connectionChange', { status: 'PAIRING', simulated: false, backend: 'CAPACITOR_BLE' });
 
@@ -1007,7 +1066,8 @@ export class LeafClipBluetoothDevice {
         const savedRaw = localStorage.getItem('agri_last_spectro_device');
         if (savedRaw) {
           const savedDev = JSON.parse(savedRaw);
-          if (savedDev && (savedDev.deviceId || savedDev.id)) {
+          const savedId = savedDev && (savedDev.deviceId || savedDev.id);
+          if (savedId && (!isIosPlatform() || isIosDeviceId(savedId))) {
             addDevice({
               deviceId: savedDev.deviceId || savedDev.id,
               id: savedDev.deviceId || savedDev.id,
@@ -1033,29 +1093,35 @@ export class LeafClipBluetoothDevice {
         } catch (_) {}
         // Fix #1: Add BleClient.initialize() call before every scan/connect
         const { BleClient: InitBle } = await import('@capacitor-community/bluetooth-le');
-        await InitBle.initialize({ androidNeverForLocation: true });
-        await ensureBleInitialized();
+        await this._initNativeBle(InitBle);
+        const onIos = isIosPlatform();
         try {
           const isEnabled = await BleClient.isEnabled();
-          if (!isEnabled) {
+          if (!isEnabled && onIos) {
+            // iOS has no API to switch Bluetooth on; the system shows its own prompt.
+            console.warn("[BLE] Bluetooth is off or not yet authorised on this iPhone (Settings > Bluetooth / Settings > AgriSpectra).");
+          } else if (!isEnabled) {
             console.log("[BLE] Bluetooth is off. Requesting user to enable Bluetooth...");
             await BleClient.requestEnable();
           }
         } catch (enErr) {
           console.warn("[BLE] Request enable Bluetooth notice:", enErr.message);
         }
-        try {
-          const isLocEnabled = await BleClient.isLocationEnabled();
-          if (!isLocEnabled) {
-            console.log("[BLE] Location services disabled. Prompting to open location settings...");
-            await BleClient.openLocationSettings();
+        if (!onIos) {
+          // Android only: iOS needs no location services for BLE scanning.
+          try {
+            const isLocEnabled = await BleClient.isLocationEnabled();
+            if (!isLocEnabled) {
+              console.log("[BLE] Location services disabled. Prompting to open location settings...");
+              await BleClient.openLocationSettings();
+            }
+          } catch (locErr) {
+            console.warn("[BLE] Location check notice:", locErr.message);
           }
-        } catch (locErr) {
-          console.warn("[BLE] Location check notice:", locErr.message);
         }
 
         const bondedNameMap = new Map();
-        if (BleClient.getBondedDevices) {
+        if (!onIos && BleClient.getBondedDevices) {
           try {
             const bondedRes = await BleClient.getBondedDevices();
             if (bondedRes && bondedRes.devices) {
@@ -1113,8 +1179,10 @@ export class LeafClipBluetoothDevice {
 
         // Fix #2: Add stopLEScan() before starting a new scan
         try { await BleClient.stopLEScan(); } catch (_) {}
-        // Fix #1: Add BleClient.initialize() call before every scan/connect
-        await BleClient.initialize({ androidNeverForLocation: true });
+        // Fix #1: re-initialise before scanning (Android only; see _initNativeBle)
+        if (!onIos) {
+          await BleClient.initialize({ androidNeverForLocation: true });
+        }
 
         // Fix #3: Fix scan filter — scan with NO service filter first, then filter by device name or MAC 02:80:E1:00:00:AA
         await BleClient.requestLEScan(
@@ -1136,7 +1204,9 @@ export class LeafClipBluetoothDevice {
 
                 let name = detectedName;
                 const addr = deviceId.toLowerCase();
+                const advertisesSpectroscope = looksLikeSpectroscope({ name, localName: result.localName, uuids });
                 const isSpectroscope = 
+                  advertisesSpectroscope ||
                   name.toLowerCase().includes('bluenrg') ||
                   name.toLowerCase().includes('agrispectra') ||
                   name.toLowerCase().includes('leafclip') ||
@@ -1148,6 +1218,7 @@ export class LeafClipBluetoothDevice {
                 const isBlueNrg = Boolean(
                   /bluenrg/i.test(name) || 
                   /chat/i.test(name) || 
+                  /agrispectra_475/i.test(name) || 
                   addr === '02:80:e1:00:00:aa' ||
                   macUpper.startsWith('02:80') || 
                   macUpper.includes('02:80:E1') || 
@@ -1317,7 +1388,7 @@ export class LeafClipBluetoothDevice {
   async connectToDevice(deviceOrId, { preferredMtu = 247 } = {}) {
     if (!deviceOrId) throw new Error("No deviceId provided for connection");
 
-    const deviceId = typeof deviceOrId === 'string'
+    let deviceId = typeof deviceOrId === 'string'
       ? deviceOrId
       : (deviceOrId.deviceId || deviceOrId.id || deviceOrId.nativeDevice?.deviceId);
     const deviceName = typeof deviceOrId === 'object' ? (deviceOrId.name || deviceId) : deviceId;
@@ -1341,8 +1412,11 @@ export class LeafClipBluetoothDevice {
         if (ConnectionPriority && ConnectionPriority.HIGH === undefined) {
           ConnectionPriority.HIGH = ConnectionPriority.CONNECTION_PRIORITY_HIGH ?? 1;
         }
-        await BleClient.initialize({ androidNeverForLocation: true });
-        try { await ensureBleInitialized(); } catch (_) {}
+        await this._initNativeBle(BleClient);
+        const onIos = isIosPlatform();
+        if (onIos) {
+          deviceId = await this._resolveIosDeviceId(BleClient, deviceId);
+        }
 
         // Fix #4: Add proper disconnect + cleanup before reconnect
         if (this.device?.deviceId) {
@@ -1357,10 +1431,13 @@ export class LeafClipBluetoothDevice {
           this.emit('connectionChange', { status: 'DISCONNECTED', deviceId });
         }, { timeout: 20000 });
 
-        // Fix #5: Set GATT connection priority after connection
-        try {
-          await BleClient.requestConnectionPriority(deviceId, ConnectionPriority.HIGH);
-        } catch (_) {}
+        // Fix #5: Set GATT connection priority after connection (Android only;
+        // on iOS the spectroscope firmware requests faster connection params itself)
+        if (!onIos) {
+          try {
+            await BleClient.requestConnectionPriority(deviceId, ConnectionPriority.HIGH);
+          } catch (_) {}
+        }
 
         this.device = { deviceId, name: deviceName };
         this.isCapacitor = true;
@@ -1368,6 +1445,12 @@ export class LeafClipBluetoothDevice {
 
         // MTU Negotiation: Request MTU 247 after connection to avoid packet truncation
         try {
+          if (onIos) {
+            // iOS negotiates the ATT MTU on its own and has no requestMtu API.
+            // The BlueNRG chat characteristics take 20-byte values, so keep the
+            // 23-byte baseline that sendRaw() already chunks for.
+            throw new Error('requestMtu not available on iOS');
+          }
           await BleClient.requestMtu(deviceId, 247);
           this.negotiatedMtu = 247;
           console.log('[BLE] MTU 247 negotiated successfully');
@@ -1378,6 +1461,7 @@ export class LeafClipBluetoothDevice {
 
         const isBlueNrgDevice = Boolean(
           (typeof deviceName === 'string' && (deviceName.toLowerCase().includes('bluenrg') || deviceName === 'BlueNRG_Chat')) ||
+          (typeof deviceName === 'string' && /agrispectra_475/i.test(deviceName)) ||
           String(deviceId).toLowerCase().includes('02:80:e1') ||
           String(deviceId).toLowerCase().includes('bluenrg')
         );

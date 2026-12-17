@@ -9,15 +9,21 @@
 
 import { leafClipDevice } from '../hardware/webBluetoothLeafClip.js';
 import { escapeHtml } from '../utils/sanitizer.js';
+import { isIosPlatform, isIosDeviceId } from '../hardware/blePlatform.js';
 
 export function getInitialBlePresets() {
   const presets = [];
+  // iPhones only ever see CoreBluetooth UUIDs, never MAC addresses, so a
+  // MAC-based preset (or a device remembered on Android) can't be connected
+  // there. On iOS the list is built from the live scan instead.
+  const onIos = isIosPlatform();
   try {
     if (typeof localStorage !== 'undefined' && localStorage.getItem) {
       const raw = localStorage.getItem('agri_last_spectro_device');
       if (raw) {
         const saved = JSON.parse(raw);
-        if (saved && (saved.id || saved.deviceId || saved.mac)) {
+        const savedId = saved && (saved.deviceId || saved.id || saved.mac);
+        if (savedId && (!onIos || isIosDeviceId(saved.deviceId || saved.id))) {
           presets.push({
             ...saved,
             isRemembered: true,
@@ -32,7 +38,7 @@ export function getInitialBlePresets() {
   }
 
   // Pre-seed default BlueNRG_Chat spectroscope if not already present
-  if (!presets.some(p => p.isBlueNrg || /bluenrg|chat/i.test(p.name || ''))) {
+  if (!onIos && !presets.some(p => p.isBlueNrg || /bluenrg|chat/i.test(p.name || ''))) {
     presets.push({
       id: '02:80:E1:00:00:AA',
       deviceId: '02:80:E1:00:00:AA',
@@ -66,7 +72,9 @@ export function enrichDevice(dev) {
     macUpper.startsWith('02:80') || 
     macUpper.includes('02:80:E1') || 
     /b-l475e/i.test(name) ||
-    name === 'BlueNRG_Chat'
+    name === 'BlueNRG_Chat' ||
+    /agrispectra_475/i.test(name) ||
+    (dev.services || dev.uuids || []).some(u => /d973f2e0/i.test(String(u)))
   );
 
   const isNrf = !isBlueNrg && Boolean(dev.isNrf || /nrf|nordic/i.test(name));
@@ -100,7 +108,7 @@ export function enrichDevice(dev) {
   return {
     ...dev,
     name,
-    mac: dev.mac || (isBlueNrg ? '02:80:E1:00:00:AA' : (dev.id || dev.deviceId)),
+    mac: dev.mac || (isBlueNrg && !isIosPlatform() ? '02:80:E1:00:00:AA' : (dev.id || dev.deviceId)),
     isBlueNrg,
     isNrf,
     isRemembered,

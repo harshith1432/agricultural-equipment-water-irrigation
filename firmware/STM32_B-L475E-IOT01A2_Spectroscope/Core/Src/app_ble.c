@@ -22,6 +22,7 @@
 #include "bluenrg_gap_aci.h"
 #include "bluenrg_gatt_aci.h"
 #include "bluenrg_hal_aci.h"
+#include "bluenrg_l2cap_aci.h"
 #include "protocol_parser.h"
 #include "ble_service.h"
 #include "led_driver.h"
@@ -35,6 +36,28 @@ static volatile uint8_t  s_connected = FALSE;
 static volatile uint8_t  s_setConnectable = TRUE;
 static volatile uint16_t s_connectionHandle = 0;
 static volatile uint8_t  s_notificationsEnabled = FALSE;
+static volatile uint8_t  s_connParamUpdatePending = FALSE;
+static volatile uint32_t s_connectedAtTick = 0;
+
+/* Connection parameters the spectroscope asks the phone for once connected.
+   iOS ignores the central-side "connection priority" API that Android uses,
+   so on an iPhone the only way to get a faster link is for the peripheral to
+   request it. These values follow Apple's Accessory Design Guidelines
+   (interval min >= 15 ms, min + 15 ms <= max, latency <= 30,
+   2 s <= supervision timeout <= 6 s, max * (latency + 1) * 3 < timeout),
+   so iOS accepts them instead of silently keeping its 30 ms default.
+   Android accepts them as well. */
+#define CONN_PARAM_DELAY_MS        1500U  /* let iOS finish MTU exchange + discovery first */
+#define CONN_INTERVAL_MIN          12U    /* 12 x 1.25 ms = 15 ms */
+#define CONN_INTERVAL_MAX          24U    /* 24 x 1.25 ms = 30 ms */
+#define CONN_SLAVE_LATENCY         0U
+#define CONN_SUPERVISION_TIMEOUT   400U   /* 400 x 10 ms = 4 s */
+
+/* How long APP_BLE_SendData keeps retrying while the BlueNRG TX queue is full.
+   A $SPEC frame is sent as many 20-byte notifications back to back; at an
+   iPhone's 30 ms connection interval the queue fills long before the frame
+   is out, and every notification after that used to be dropped. */
+#define NOTIFY_RETRY_TIMEOUT_MS    1000U
 
 static uint8_t  s_bnrgBoard = IDB05A1;
 static uint16_t s_serviceHandle;
@@ -46,7 +69,16 @@ static void MakeDiscoverable(void)
   /* "AgriSpectra_475" complete local name, matches BLE_DEVICE_NAME in main.h */
   const char localName[] = { AD_TYPE_COMPLETE_LOCAL_NAME, 'A','g','r','i','S','p','e','c','t','r','a','_','4','7','5' };
 
-  hci_le_set_scan_resp_data(0, NULL);
+  /* Put the 128-bit chat service UUID in the scan response. It does not fit
+     in the advertising packet next to the name (31-byte limit). iPhones never
+     see the board's MAC address (02:80:E1:...), so this UUID is how the app
+     recognises the spectroscope on iOS, and it lets iOS find it with a
+     service-filtered scan. */
+  const uint8_t scanResp[18] = {
+    17, AD_TYPE_128_BIT_SERV_UUID_CMPLT_LIST,
+    0x66,0x9a,0x0c,0x20,0x00,0x08,0x96,0x9e,0xe2,0x11,0x9e,0xb1,0xe0,0xf2,0x73,0xd9
+  };
+  hci_le_set_scan_resp_data(sizeof(scanResp), scanResp);
 
   tBleStatus r = aci_gap_set_discoverable(ADV_DATA_TYPE, ADV_INTERV_MIN, ADV_INTERV_MAX, PUBLIC_ADDR,
                             NO_WHITE_LIST_USE, sizeof(localName), localName, 0, NULL, 0, 0);
@@ -88,6 +120,7 @@ static void HandleDisconnection(void)
 {
   s_connected = FALSE;
   s_notificationsEnabled = FALSE;
+  s_connParamUpdatePending = FALSE;
   s_setConnectable = TRUE;
   LED_Status_SetBleActive(false);
 }
@@ -96,6 +129,8 @@ static void HandleConnectionComplete(uint16_t handle)
 {
   s_connected = TRUE;
   s_connectionHandle = handle;
+  s_connectedAtTick = HAL_GetTick();
+  s_connParamUpdatePending = TRUE;
   LED_Status_SetBleActive(true);
 }
 
@@ -189,6 +224,15 @@ void APP_BLE_Process(void)
     s_setConnectable = FALSE;
   }
 
+  if (s_connected && s_connParamUpdatePending &&
+      (HAL_GetTick() - s_connectedAtTick) >= CONN_PARAM_DELAY_MS) {
+    s_connParamUpdatePending = FALSE;
+    tBleStatus r = aci_l2cap_connection_parameter_update_request(s_connectionHandle,
+                      CONN_INTERVAL_MIN, CONN_INTERVAL_MAX,
+                      CONN_SLAVE_LATENCY, CONN_SUPERVISION_TIMEOUT);
+    VCP_Printf("[APP_BLE] conn_param_update_req ret=0x%02X\r\n", r);
+  }
+
   hci_user_evt_proc();
 }
 
@@ -202,5 +246,21 @@ bool APP_BLE_SendData(const uint8_t *data, uint16_t len)
   if (!s_connected || !s_notificationsEnabled || len == 0) {
     return false;
   }
-  return aci_gatt_update_char_value(s_serviceHandle, s_txCharHandle, 0, len, (uint8_t *)data) == BLE_STATUS_SUCCESS;
+
+  /* Retry while the BlueNRG TX buffer is full instead of dropping the chunk
+     (pattern from the aci_gatt_update_char_value docs). The controller drains
+     the queue on its own each connection event, so no event pumping is
+     needed here - and pumping would re-enter the protocol parser. */
+  uint32_t start = HAL_GetTick();
+  tBleStatus r;
+  do {
+    r = aci_gatt_update_char_value(s_serviceHandle, s_txCharHandle, 0, len, (uint8_t *)data);
+    if (r != BLE_STATUS_INSUFFICIENT_RESOURCES) break;
+    HAL_Delay(2);
+  } while ((HAL_GetTick() - start) < NOTIFY_RETRY_TIMEOUT_MS);
+
+  if (r != BLE_STATUS_SUCCESS) {
+    VCP_Printf("[APP_BLE] notify failed ret=0x%02X\r\n", r);
+  }
+  return r == BLE_STATUS_SUCCESS;
 }
