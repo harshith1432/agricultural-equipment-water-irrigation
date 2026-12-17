@@ -340,6 +340,8 @@ test('asset upload checks type, magic bytes and size', async () => {
   assert.match(asset.ref, /^asset:img_[a-f0-9]{16}$/);
   assert.ok(await service.getAsset(asset.id));
   await assert.rejects(() => service.uploadAsset({ contentType: 'image/svg+xml', dataBase64: png }), /Only PNG/);
+  await assert.rejects(() => service.uploadAsset({ contentType: 'constructor', dataBase64: png }), /Only PNG/);
+  await assert.rejects(() => service.uploadAsset({ contentType: '__proto__', dataBase64: png }), /Only PNG/);
   await assert.rejects(() => service.uploadAsset({ contentType: 'image/jpeg', dataBase64: png }), /does not match/);
   const big = Buffer.alloc(300 * 1024, 1);
   big[0] = 0x89; big[1] = 0x50; big[2] = 0x4e; big[3] = 0x47;

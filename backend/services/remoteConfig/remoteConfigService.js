@@ -73,12 +73,14 @@ export function hasRemoteConfigPermission(role, permission) {
   return perms.includes(permission);
 }
 
-const ALLOWED_IMAGE_TYPES = {
-  'image/png': (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
-  'image/jpeg': (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-  'image/webp': (b) => b.length > 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP',
-  'image/gif': (b) => b.length > 6 && b.toString('ascii', 0, 3) === 'GIF'
-};
+// A Map (not an object literal) so a client-chosen content type such as
+// "constructor" or "__proto__" can never resolve to an inherited function.
+const ALLOWED_IMAGE_TYPES = new Map([
+  ['image/png', (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
+  ['image/jpeg', (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['image/webp', (b) => b.length > 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP'],
+  ['image/gif', (b) => b.length > 6 && b.toString('ascii', 0, 3) === 'GIF']
+]);
 export const MAX_ASSET_BYTES = 200 * 1024;
 const CLIENT_WRITE_THROTTLE_MS = 30 * 60 * 1000;
 const METRICS_FLUSH_MS = 60 * 1000;
@@ -742,12 +744,13 @@ export class RemoteConfigService {
   // -------------------------------------------------------------------------
 
   async uploadAsset({ name = 'image', contentType, dataBase64 }, { actor } = {}) {
-    if (!ALLOWED_IMAGE_TYPES[contentType]) throw httpError(415, 'Only PNG, JPEG, WebP or GIF images are allowed.');
+    const matchesType = typeof contentType === 'string' ? ALLOWED_IMAGE_TYPES.get(contentType) : undefined;
+    if (typeof matchesType !== 'function') throw httpError(415, 'Only PNG, JPEG, WebP or GIF images are allowed.');
     if (typeof dataBase64 !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(dataBase64)) throw httpError(400, 'Image data must be base64.');
     const bytes = Buffer.from(dataBase64, 'base64');
     if (!bytes.length) throw httpError(400, 'Image is empty.');
     if (bytes.length > MAX_ASSET_BYTES) throw httpError(413, `Images must be at most ${MAX_ASSET_BYTES / 1024} KB.`);
-    if (!ALLOWED_IMAGE_TYPES[contentType](bytes)) throw httpError(415, 'The file content does not match its image type.');
+    if (!matchesType(bytes)) throw httpError(415, 'The file content does not match its image type.');
     const id = `img_${crypto.randomBytes(8).toString('hex')}`;
     const asset = {
       id,
