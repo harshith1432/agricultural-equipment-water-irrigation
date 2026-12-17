@@ -7,9 +7,10 @@
 // Backend target (same Render backend the mobile app talks to)
 // ---------------------------------------------------------------------------
 const BACKEND_URL = 'https://agricultural-equipment-water-irrigation.onrender.com';
-// Firebase Hosting's free Spark plan rejects .apk files outright, so the
-// installable app is served from the Render backend instead.
-const APK_DOWNLOAD_PATH = `${BACKEND_URL}/downloads/agrispectra-flow-and-field.apk`;
+// The installable app is served by this same Vercel site (website/downloads/),
+// so the download starts instantly instead of waiting for the Render backend
+// to wake up from its free-tier sleep.
+const APK_DOWNLOAD_PATH = '/downloads/agrispectra-flow-and-field.apk';
 
 // ---------------------------------------------------------------------------
 // Cinematic hero parallax: layered sky/sun/hills/field move at different
