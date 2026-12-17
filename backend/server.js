@@ -176,10 +176,12 @@ app.use((req, res, next) => {
 // Enforce 500kb request payload limit to defend against memory exhaustion DoS attacks
 app.use(express.json({ limit: '500kb' }));
 
-// Public APK download. Firebase Hosting's free Spark plan rejects .apk files
-// outright ("Executable files are forbidden"), so the installable app is
-// served from here instead and linked to from the marketing website.
-app.use('/downloads', express.static(path.join(__dirname, 'public', 'downloads')));
+// Public APK download. The APK now lives on the Vercel marketing site
+// (website/downloads/). Old links to this backend still get the latest build.
+const PUBLIC_APK_URL = 'https://agricultural-equipment-water-irriga.vercel.app/downloads/agrispectra-flow-and-field.apk';
+app.get('/downloads/agrispectra-flow-and-field.apk', (_req, res) => {
+  res.redirect(302, PUBLIC_APK_URL);
+});
 
 // Optional static serving for local Super Admin Portal (/landing/admin.html + ES modules)
 const websiteLandingDir = path.resolve(__dirname, '../website/landing');
