@@ -18,6 +18,7 @@ import {
 } from '../../hardware/irrigationControllerAdapter.js';
 import { firestoreService } from '../../firebase/firestoreService.js';
 import { backendSyncService } from '../../firebase/backendSyncService.js';
+import { remoteConfig } from '../../remote-config/index.js';
 import { createLiveValveTelemetryGrid } from '../LiveValveTelemetryGrid.js';
 
 function escapeHtml(str) {
@@ -464,7 +465,9 @@ export function createIrrigationManagementView({
     `;
 
     const gridSlot = container.querySelector('#live-valve-telemetry-slot');
-    if (gridSlot) {
+    if (gridSlot && !remoteConfig.isFeatureEnabled('live_valve_grid')) {
+      gridSlot.remove();
+    } else if (gridSlot) {
       liveTelemetryGrid.updatePlots(activePlots);
       gridSlot.appendChild(liveTelemetryGrid);
     }

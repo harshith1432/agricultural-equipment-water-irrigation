@@ -54,7 +54,8 @@ const sectionModuleLoaders = {
   safety: () => import('./admin/sections/safety.js'),
   auditlogs: () => import('./admin/sections/auditlogs.js'),
   commercial: () => import('./admin/sections/commercial.js'),
-  system: () => import('./admin/sections/system.js')
+  system: () => import('./admin/sections/system.js'),
+  remoteconfig: () => import('./admin/sections/remoteconfig.js')
 };
 const sectionModuleCache = {};
 
@@ -105,6 +106,10 @@ const SECTION_META = {
   system: {
     title: 'System & OTA',
     subtitle: 'Staged firmware OTA rollouts, backend health telemetry, and global governance thresholds.'
+  },
+  remoteconfig: {
+    title: 'Remote App Management',
+    subtitle: 'Feature flags, dynamic UI, themes, content, targeting and versioned publishing for the mobile app.'
   }
 };
 
@@ -366,7 +371,8 @@ const sectionRenderers = {
   safety: async (c) => (await getSectionModule('safety')).renderSafetySection(c, { onOpenKillswitchModal: openKillswitchModal }),
   auditlogs: async (c) => (await getSectionModule('auditlogs')).renderAuditLogsSection(c),
   commercial: async (c) => (await getSectionModule('commercial')).renderCommercialSection(c),
-  system: async (c) => (await getSectionModule('system')).renderSystemSection(c)
+  system: async (c) => (await getSectionModule('system')).renderSystemSection(c),
+  remoteconfig: async (c) => (await getSectionModule('remoteconfig')).renderRemoteConfigSection(c)
 };
 
 // Only show the global loading banner when an actual network fetch is in flight

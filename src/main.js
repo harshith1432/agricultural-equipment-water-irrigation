@@ -37,13 +37,17 @@ import { spectrometerUSBAdapter } from './hardware/spectrometerUSBAdapter.js';
 import { tempHumiditySensorUSB } from './hardware/tempHumiditySensorUSB.js';
 import { irrigationControllerAdapter } from './hardware/irrigationControllerAdapter.js';
 import { locationService } from './services/locationService.js';
-import { onLocaleChange } from './utils/i18n.js';
+import { onLocaleChange, t } from './utils/i18n.js';
+import { remoteConfig, setRemoteConfigContextProvider } from './remote-config/index.js';
+import { resolveEffectiveTheme } from './remote-config/themeApplier.js';
 import { Capacitor } from '@capacitor/core';
 
 class AgriSpectraApp {
   constructor() {
     this.appEl = document.getElementById('app');
-    this.currentTheme = localStorage.getItem('agrispectra_theme') || 'creamy-agri';
+    // Theme = the user's own choice, within what remote config allows
+    // (admins can set the default, restrict choices, or force one theme).
+    this.currentTheme = resolveEffectiveTheme(remoteConfig.getTheme(), localStorage.getItem('agrispectra_theme'));
 
     // Robust detection for native Android / iOS Capacitor container & mobile screens
     const isNative = (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform()) ||
@@ -151,6 +155,22 @@ class AgriSpectraApp {
 
     // Apply the active theme
     this.applyTheme(this.currentTheme);
+
+    // Remote app configuration: boot already used the cached/built-in
+    // config; now check the server and keep in sync (timer, foreground,
+    // reconnect and server push). Changes apply live without a restart.
+    setRemoteConfigContextProvider(() => ({
+      uid: this.currentUser?.uid || '',
+      farmId: this.farmId || firestoreService.currentFarmId || ''
+    }));
+    remoteConfig.onChange((next) => {
+      const nextTheme = resolveEffectiveTheme(next.theme, localStorage.getItem('agrispectra_theme'));
+      if (nextTheme !== this.currentTheme) {
+        this.currentTheme = nextTheme;
+        this.applyTheme(nextTheme);
+      }
+    });
+    remoteConfig.start();
 
     // 1. Standby BLE state (clean initialization without unprompted Web Bluetooth user-gesture failure)
     this.bleState.connected = leafClipDevice.isConnected;
@@ -275,6 +295,7 @@ class AgriSpectraApp {
     // CASE 0: UN-AUTHENTICATED VISITOR -> Show Dedicated Full-Screen Login / Register
     // =========================================================================
     if (!this.currentUser) {
+      this.currentMobileApp?.destroyRemoteConfig?.();
       this.currentMobileApp = null;
       this.appEl.innerHTML = '';
       // Optional: on desktop web, if user explicitly visits the public marketing showcase
@@ -354,6 +375,7 @@ class AgriSpectraApp {
         return;
       }
 
+      this.currentMobileApp?.destroyRemoteConfig?.();
       this.appEl.innerHTML = '';
       const mobileApp = createNativeMobileAppView({
         initialTab: this.activeMobileTab || localStorage.getItem('agrispectra_mobile_tab') || 'dashboard',
@@ -749,6 +771,16 @@ class AgriSpectraApp {
    */
   async handleActuateValve({ plotId, gateId, action, durationMinutes }) {
     const farmId = this.farmId || firestoreService.currentFarmId;
+    // Remote behaviour options (Admin > Remote App Management > Settings).
+    const isOpen = String(action || '').toUpperCase() === 'OPEN';
+    if (isOpen && remoteConfig.getSetting('confirm_before_valve_open', false) && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (!window.confirm(t('rc_confirm_valve_open', 'Open this valve now?'))) return { cancelled: true };
+    }
+    const maxMinutes = Number(remoteConfig.getSetting('max_manual_valve_minutes', 0));
+    if (isOpen && Number.isFinite(Number(durationMinutes)) && maxMinutes > 0 && Number(durationMinutes) > maxMinutes) {
+      durationMinutes = maxMinutes;
+    }
+    remoteConfig.trackUsage('irrigation_control');
     try {
       // Dispatch through the real Express backend -> WebSocket command bridge
       // to the physical ESP32 (the same path the admin console's "Actuate
@@ -829,6 +861,11 @@ class AgriSpectraApp {
    * Set and persist visual theme
    */
   setTheme(themeId) {
+    const effective = resolveEffectiveTheme(remoteConfig.getTheme(), themeId);
+    if (effective !== themeId) {
+      // Forced or not allowed by the remote configuration.
+      return;
+    }
     this.currentTheme = themeId;
     try {
       localStorage.setItem('agrispectra_theme', themeId);
@@ -1018,6 +1055,11 @@ class AgriSpectraApp {
       liveValveTelemetryStore.reset();
       this.unsubscribeFarmEvents = backendSyncService.subscribeFarmEvents(activeFarmId, (eventName, payload) => {
         if (!payload) return;
+        if (eventName === 'app_config_published') {
+          // An admin just published: fetch it now instead of at the next poll.
+          remoteConfig.refresh({ reason: 'push', force: true });
+          return;
+        }
         // Feed the live valve telemetry grid, which updates itself in place.
         liveValveTelemetryStore.ingest(eventName, payload);
         if (eventName === 'device_telemetry' && payload.plotId) {

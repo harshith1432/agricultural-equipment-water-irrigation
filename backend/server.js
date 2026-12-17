@@ -24,6 +24,8 @@ import aiRoutes from './routes/aiRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import platformRoutes from './routes/platformRoutes.js';
 import valveDeviceRoutes from './routes/valveDeviceRoutes.js';
+import remoteConfigRoutes from './routes/remoteConfigRoutes.js';
+import { remoteConfigService } from './services/remoteConfig/remoteConfigService.js';
 import { adminCredentials } from './services/adminCredentials.js';
 import { authLimiter, standardApiLimiter } from './middleware/rateLimiter.js';
 import http from 'http';
@@ -235,6 +237,7 @@ app.use('/api/analytics', aiRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api', platformRoutes);
 app.use('/api', valveDeviceRoutes);
+app.use('/api', remoteConfigRoutes);
 
 // 404 Handler
 app.use((req, res) => {
@@ -292,6 +295,10 @@ if (isMainModule || process.env.START_SERVER === 'true') {
     // 4. Start the irrigation schedule executor - polls Firestore every 30s
     // and fires real VALVE_COMMAND open/close actuations at configured times.
     scheduleRunner.start();
+
+    // 5. Remote app configuration: promote scheduled config versions when
+    // due and flush delivery/usage counters to Firestore once a minute.
+    remoteConfigService.startBackgroundJobs();
 
     serverInstance = httpServer.listen(PORT, '0.0.0.0', () => {
       // Pre-compute the default Command Overview in the background so the

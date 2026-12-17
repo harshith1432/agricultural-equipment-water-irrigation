@@ -197,6 +197,8 @@ rules_version = '2';
 //    - telemetry_logs/{logId}
 //    - irrigation_schedules/{scheduleId}
 //    - peripherals/{peripheralId}
+//    - remote_config_versions/{v}, remote_config_assets/{id},
+//      remote_config_clients/{deviceId}, remote_config_metrics/{day}
 //
 // 12. Health Probe / Unknown Collections:
 //    - _healthCheck and any unmapped collection paths remain denied by root default-deny.
@@ -1193,6 +1195,29 @@ service cloud.firestore {
     }
 
     match /peripherals/{peripheralId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Remote app configuration (backend-only writes via the Admin SDK; the
+    // published config reaches apps through GET /api/app-config, never
+    // through client SDK reads).
+    match /remote_config_versions/{versionId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /remote_config_assets/{assetId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /remote_config_clients/{deviceId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /remote_config_metrics/{day} {
       allow read: if isAdmin();
       allow write: if false;
     }

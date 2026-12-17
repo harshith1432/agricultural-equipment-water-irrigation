@@ -12,6 +12,7 @@
  *       5. Farm Profile
  */
 
+import { remoteConfig } from '../remote-config/index.js';
 import { icon } from '../utils/icons.js';
 import { t, getLocale, setLocale, SUPPORTED_LOCALES, onLocaleChange } from '../utils/i18n.js';
 import { createBluetoothDevicePickerModal } from './BluetoothDevicePickerModal.js';
@@ -367,7 +368,30 @@ export function createAppNavigationHeader({
       </div>
     `;
 
+    applyRemoteMenuConfig();
     attachEvents();
+  }
+
+  // Remote config: menu entries can be hidden or disabled from the admin
+  // dashboard. The emergency stop is safety critical and never affected.
+  function applyRemoteMenuConfig() {
+    const items = {
+      ble_scanner: '#menu-btn-ble-scanner',
+      crop_zone_manager: '#menu-btn-crop-zone-manager',
+      calibration: '#menu-btn-calibration'
+    };
+    for (const [id, selector] of Object.entries(items)) {
+      const btn = header.querySelector(selector);
+      if (!btn) continue;
+      const cfg = remoteConfig.getMenuItem(id);
+      if (!cfg.visible) {
+        btn.remove();
+      } else if (!cfg.enabled) {
+        btn.setAttribute('disabled', 'disabled');
+        btn.setAttribute('aria-disabled', 'true');
+        btn.classList.add('opacity-50', 'pointer-events-none');
+      }
+    }
   }
 
   function attachEvents() {
@@ -500,6 +524,10 @@ export function createAppNavigationHeader({
 
   onLocaleChange(() => {
     render();
+  });
+
+  header.destroyRemoteConfig = remoteConfig.onChange(() => {
+    if (!isMoreMenuOpen && !isConfirmShutoffOpen) render();
   });
 
   header.updatePlots = function(nextPlots = []) {

@@ -56,7 +56,11 @@ export const ALLOWED_ROOT_COLLECTIONS = new Set([
   'ota_jobs',
   'peripherals',
   'environment_readings',
-  'adminSessions'
+  'adminSessions',
+  'remote_config_versions',
+  'remote_config_assets',
+  'remote_config_clients',
+  'remote_config_metrics'
 ]);
 
 function toMillis(v) {

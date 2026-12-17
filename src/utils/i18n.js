@@ -4533,6 +4533,24 @@ export function setLocale(localeCode) {
   }
 }
 
+let remoteLabelResolver = null;
+
+/** Register a (key, locale) => text|null lookup for remotely managed labels. */
+export function setRemoteLabelResolver(fn) {
+  remoteLabelResolver = typeof fn === 'function' ? fn : null;
+}
+
+/** Re-render every locale-aware view, e.g. after remote labels changed. */
+export function refreshTranslations() {
+  listeners.forEach(fn => {
+    try {
+      fn(currentLocale);
+    } catch (err) {
+      console.warn('[i18n] Listener callback error:', err);
+    }
+  });
+}
+
 export function t(key, fallbackOrParams = '', params = {}) {
   let fallback = '';
   let vars = {};
@@ -4545,7 +4563,13 @@ export function t(key, fallbackOrParams = '', params = {}) {
     }
   }
   const dict = DICTIONARY[currentLocale] || DICTIONARY.en;
-  let str = dict[key] || DICTIONARY.en[key] || fallback || key;
+  // Remotely managed text (admin dashboard > Dynamic UI > Text & labels)
+  // wins over the bundled dictionary. It is sanitized before it gets here.
+  let remote = null;
+  if (remoteLabelResolver) {
+    try { remote = remoteLabelResolver(key, currentLocale); } catch (e) { remote = null; }
+  }
+  let str = remote || dict[key] || DICTIONARY.en[key] || fallback || key;
   if (typeof str === 'string' && Object.keys(vars).length > 0) {
     Object.entries(vars).forEach(([k, v]) => {
       str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), v);
