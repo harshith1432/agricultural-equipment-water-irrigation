@@ -59,6 +59,15 @@ static volatile uint32_t s_connectedAtTick = 0;
    is out, and every notification after that used to be dropped. */
 #define NOTIFY_RETRY_TIMEOUT_MS    1000U
 
+/* While APP_BLE_SendData is pushing a long frame it keeps the HCI event queue
+   drained (see PumpHciEvents). Writes from the phone that arrive meanwhile are
+   parked here and handed to the protocol parser from APP_BLE_Process, so the
+   parser is never re-entered from inside a send. */
+#define RX_PENDING_MAX             256U
+static uint8_t           s_rxPending[RX_PENDING_MAX];
+static volatile uint16_t s_rxPendingLen = 0;
+static volatile uint8_t  s_inSend = FALSE;
+
 static uint8_t  s_bnrgBoard = IDB05A1;
 static uint16_t s_serviceHandle;
 static uint16_t s_txCharHandle;
@@ -110,7 +119,14 @@ static tBleStatus AddChatService(void)
 static void HandleAttributeModified(uint16_t handle, uint8_t dataLength, uint8_t *attData)
 {
   if (handle == s_rxCharHandle + 1) {
-    Protocol_Parser_Feed(attData, dataLength);
+    if (s_inSend) {
+      uint16_t room = RX_PENDING_MAX - s_rxPendingLen;
+      uint16_t n = (dataLength < room) ? dataLength : room;
+      memcpy(&s_rxPending[s_rxPendingLen], attData, n);
+      s_rxPendingLen += n;
+    } else {
+      Protocol_Parser_Feed(attData, dataLength);
+    }
   } else if (handle == s_txCharHandle + 2) {
     s_notificationsEnabled = (attData[0] == 0x01);
   }
@@ -217,6 +233,35 @@ void APP_BLE_Init(void)
   s_setConnectable = TRUE;
 }
 
+/* Keep the BlueNRG HCI transport alive during long notification bursts.
+   The HCI layer has only 5 receive buffers and reads the chip from a
+   rising-edge interrupt. Each notification makes the chip queue events
+   (TX-pool-available, completed packets); if nobody processes them the
+   buffers run out, the interrupt handler gives up with the IRQ line still
+   high, no new edge ever comes, and every following ACI command times out
+   with 0xFF (seen on the second scan to an iPhone: "notify failed ret=0xFF").
+   So: process queued events, then read anything the chip is still holding. */
+static void PumpHciEvents(void)
+{
+  hci_user_evt_proc();
+
+  HAL_NVIC_DisableIRQ(HCI_TL_SPI_EXTI_IRQn);
+  if (HAL_GPIO_ReadPin(HCI_TL_SPI_EXTI_PORT, HCI_TL_SPI_EXTI_PIN) == GPIO_PIN_SET) {
+    hci_tl_lowlevel_isr();
+  }
+  HAL_NVIC_EnableIRQ(HCI_TL_SPI_EXTI_IRQn);
+}
+
+static void FlushPendingRx(void)
+{
+  if (s_inSend || s_rxPendingLen == 0) return;
+  uint8_t local[RX_PENDING_MAX];
+  uint16_t n = s_rxPendingLen;
+  memcpy(local, s_rxPending, n);
+  s_rxPendingLen = 0;
+  Protocol_Parser_Feed(local, n);
+}
+
 void APP_BLE_Process(void)
 {
   if (s_setConnectable) {
@@ -233,7 +278,8 @@ void APP_BLE_Process(void)
     VCP_Printf("[APP_BLE] conn_param_update_req ret=0x%02X\r\n", r);
   }
 
-  hci_user_evt_proc();
+  PumpHciEvents();
+  FlushPendingRx();
 }
 
 bool APP_BLE_IsConnected(void)
@@ -251,13 +297,18 @@ bool APP_BLE_SendData(const uint8_t *data, uint16_t len)
      (pattern from the aci_gatt_update_char_value docs). The controller drains
      the queue on its own each connection event, so no event pumping is
      needed here - and pumping would re-enter the protocol parser. */
+  uint8_t wasInSend = s_inSend;
+  s_inSend = TRUE;
   uint32_t start = HAL_GetTick();
   tBleStatus r;
   do {
+    PumpHciEvents();  /* free HCI buffers so this command's reply can be read */
+    if (!s_connected) { r = BLE_STATUS_ERROR; break; }
     r = aci_gatt_update_char_value(s_serviceHandle, s_txCharHandle, 0, len, (uint8_t *)data);
     if (r != BLE_STATUS_INSUFFICIENT_RESOURCES) break;
     HAL_Delay(2);
   } while ((HAL_GetTick() - start) < NOTIFY_RETRY_TIMEOUT_MS);
+  s_inSend = wasInSend;
 
   if (r != BLE_STATUS_SUCCESS) {
     VCP_Printf("[APP_BLE] notify failed ret=0x%02X\r\n", r);
